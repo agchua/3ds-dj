@@ -3,7 +3,6 @@ typedef union { f32 f; u32 u; i32 i; } fu;
 static f32 g_sin[1025]; static bool ready;
 static f32 poly_sin(f32 x) { f32 y = x * 6.283185307f, y2 = y * y; return y * (1 + y2 * (-1.6666654611e-1f + y2 * (8.3321608736e-3f + y2 * -1.9515295891e-4f))); } // |x| <= 1/8 .. 1/4 good
 static void tab(void) { for (int i = 0; i <= 1024; i++) { f32 x = i / 1024.0f; if (x > 0.75f) x -= 1; else if (x > 0.25f) x = 0.5f - x; g_sin[i] = poly_sin(x); } ready = true; }
-f32 mx_floor(f32 x) { i32 i = (i32)x; f32 r = (f32)i; return r > x ? r - 1 : r; }
 f32 mx_sin(f32 t) { if (!ready) tab(); t -= mx_floor(t); f32 p = t * 1024; int i = (int)p; if (i > 1023) i = 1023; f32 f = p - i; return g_sin[i] + (g_sin[i + 1] - g_sin[i]) * f; }
 f32 mx_cos(f32 t) { return mx_sin(t + 0.25f); }
 f32 mx_exp2(f32 x) { if (x < -126) return 0; if (x > 127) x = 127; f32 fl = mx_floor(x), f = x - fl; fu a; a.i = ((i32)fl + 127) << 23; return a.f * (1 + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f + f * (0.0096181f + f * 0.0013334f))))); }

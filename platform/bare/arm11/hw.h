@@ -20,14 +20,14 @@ static inline void irq_back(u32 c) { __asm__ volatile("msr cpsr_c,%0" :: "r"(c) 
 // ---- sys.c: MMU, interrupts, time, threads, mutexes
 #define TICK 131072u                   // timer steps per tick (0.978 ms); 8 ticks are exactly BLK frames (section 4.3)
 #define HZ 134055928u                  // timer input
-enum { T_AUDIO, T_MAIN, T_VIZ, T_LOADER, T_IDLE, T_COUNT }; // number = priority, 0 first
+enum { T_AUDIO, T_MAIN, T_VIZ, T_LOADER, T_AHEAD, T_IDLE, T_COUNT }; // number = priority, 0 first
 extern bool sys_crashed; extern volatile u32 sys_ticks, sys_switches; extern u32 clk_mul;
 void mmu_setup(void); void sys_init(void);
 void clk_set(u32 mul);                 // 1 = 268 MHz; 2 or 3 when the loader left a faster New 3DS clock on
 u64  ticks64(void);                    // timer steps since start, 134 MHz
 void udelay(u32 us);                   // busy wait, works everywhere, also with interrupts off
 void msleep(u32 ms);                   // gives the CPU to other threads
-void thr_start(int id, void (*fn)(void), void *stack, u32 bytes); void thr_yield_tick(void); void thr_wait_block(void); int thr_self(void);
+void thr_start(int id, void (*fn)(void), void *stack, u32 bytes); void thr_yield_tick(void); void thr_wait_block(void); int thr_self(void); extern volatile bool thr_ahead_first; // T_AHEAD goes before the loader
 u32  thr_stack_left(int id);
 typedef struct { volatile u32 held; } mtx; bool mtx_lock(mtx *m, u32 ms /*0 = for ever*/); void mtx_unlock(mtx *m);
 void cache_clean_all(void);

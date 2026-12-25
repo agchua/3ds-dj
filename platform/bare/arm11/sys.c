@@ -31,12 +31,14 @@ enum { DEAD, READY, SLEEP, BLOCK };
 static struct { u32 *sp; u32 state, until; u32 *lo; } thr[T_COUNT];
 static volatile int cur = T_MAIN; volatile u32 sys_ticks, sys_switches; u32 clk_mul = 1;
 int thr_self(void) { return cur; }
+volatile bool thr_ahead_first;
 static void resched(void) { // interrupts masked
   int n = T_IDLE;
   for (int i = 0; i < T_IDLE; i++) {
     if (thr[i].state == SLEEP && (i32)(sys_ticks - thr[i].until) >= 0) thr[i].state = READY;
     if (thr[i].state == READY) { n = i; break; }
   }
+  if (n == T_LOADER && thr_ahead_first && (thr[T_AHEAD].state == READY || (thr[T_AHEAD].state == SLEEP && (i32)(sys_ticks - thr[T_AHEAD].until) >= 0))) { n = T_AHEAD; thr[n].state = READY; }
   if (n != cur) { int o = cur; cur = n; sys_switches++; ctx_switch(&thr[o].sp, thr[n].sp); }
 }
 bool sys_crashed;            // set by the exception screen: no thread may run any more, waiting means counting

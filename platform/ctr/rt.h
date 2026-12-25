@@ -3,7 +3,7 @@
 #include "dj.h"
 // ---- kernel (svc.S). Results: negative = error
 void svc_exit_process(void) __attribute__((noreturn)); void svc_exit_thread(void) __attribute__((noreturn)); void svc_sleep(i64 ns); i32 svc_release_mutex(u32 h); i32 svc_signal_event(u32 h); i32 svc_clear_event(u32 h);
-i32 svc_map_block(u32 h, u32 addr, u32 mine, u32 other); i32 svc_unmap_block(u32 h, u32 addr); i32 svc_close(u32 h); u64 svc_tick(void); i32 svc_send(u32 session);
+i32 svc_map_block(u32 h, u32 addr, u32 mine, u32 other); i32 svc_unmap_block(u32 h, u32 addr); i32 svc_close(u32 h); i32 svc_set_priority(u32 h, i32 prio); u64 svc_tick(void); i32 svc_send(u32 session);
 i32 svc_limit_max(i64 *out, u32 h, const u32 *types, i32 n); i32 svc_limit_now(i64 *out, u32 h, const u32 *types, i32 n); void svc_debug(const char *s, u32 n);
 i32 svc_wait(u32 h, u32 unused, i64 ns); i32 svc_create_mutex(u32 *out, u32 locked); i32 svc_create_event(u32 *out, u32 reset); i32 svc_connect_port(u32 *out, const char *name); i32 svc_resource_limit(u32 *out, u32 process);
 i32 svc_control_memory(u32 *out, u32 a0, u32 a1, u32 size, u32 op, u32 perm); i32 svc_create_thread(u32 *out, void (*entry)(void *), void *arg, void *stack_top, i32 prio, i32 core); i32 svc_create_block(u32 *out, u32 addr, u32 size, u32 mine, u32 other);

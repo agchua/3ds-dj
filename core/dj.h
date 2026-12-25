@@ -20,7 +20,7 @@ f32 mx_sin(f32 turns);        // argument in TURNS (1.0 = full circle), any size
 f32 mx_cos(f32 turns);
 f32 mx_exp2(f32 x); f32 mx_log2(f32 x); f32 mx_pow(f32 a, f32 b); f32 mx_sqrt(f32 x); f32 mx_atan2(f32 y, f32 x); // atan2 returns TURNS, -0.5..0.5
 f32 mx_tanh(f32 x);           // smooth soft clip, exact enough for audio
-f32 mx_floor(f32 x);
+static inline f32 mx_floor(f32 x) { i32 i = (i32)x; f32 r = (f32)i; return r > x ? r - 1 : r; }
 f32 mx_db(f32 db);            // decibels to gain
 f32 mx_note_hz(f32 midi);     // 69 -> 440
 u32 mx_rand(u32 *state); f32 mx_randf(u32 *state); // -1..1
@@ -196,8 +196,8 @@ int  g_text(surf_t *s, int x, int y, const char *str, u16 c, int size /*1 = 6x8,
 enum { K_A=1, K_B=2, K_SELECT=4, K_START=8, K_RIGHT=16, K_LEFT=32, K_UP=64, K_DOWN=128, K_R=256, K_L=512, K_X=1024, K_Y=2048, K_ZL=1<<14, K_ZR=1<<15 }; // the console's own bits
 typedef struct { u32 held; i16 cx, cy; bool touch; i16 tx, ty; i16 ax, ay, az; f32 slider3d; u64 us; } input_t; // circle pad about +-155; accelerometer raw, 0 when absent
 void ui_init(void); void ui_input(const input_t *in);                // every video frame, turns input into eng_cmd
-void ui_draw(surf_t *bottom); bool ui_wants_exit(void); int ui_viz_mode(void); // draws only what changed when it can
+void ui_draw(surf_t *bottom); bool ui_wants_exit(void); int ui_viz_mode(void); int ui_viz_next(int i); // draws only what changed when it can
 // viz.c : top screen
-void viz_init(void); void viz_threaded(void); bool viz_work(void); bool viz_busy(void); u32 viz_longest(void); int viz_total(void);                            // the visuals themselves: viz.h
+void viz_init(void); void viz_threads(void (*boost)(bool)); bool viz_work(bool ahead); void viz_hints(const int *modes, int n); u32 viz_longest(void); int viz_slots(void); bool viz_waiting(void); int viz_total(void);                            // the visuals themselves: viz.h
 const char *viz_title(int mode, const char **set, const char **credit);
 void viz_draw(surf_t *left, surf_t *right /*NULL when 3D is off*/, const eng_view *v, int mode, f32 depth, u32 frame, u64 us);

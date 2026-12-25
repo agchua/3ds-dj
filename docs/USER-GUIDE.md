@@ -80,4 +80,4 @@ Hot cues and grid changes are saved next to the track in a small `.cue3` file. S
 - Hold SELECT while the program starts: a test page checks sound, touch, buttons, SD card and microphone. Let it run about ten seconds.
 - The results are saved on the SD card: `3ds/dj3/log.txt` (app) or `3ds/dj3/bootlog.txt` (boot-from-SD version). The last line of `log.txt` after leaving should be `leaving`.
 - The folder `3ds/dj3` must exist on the card, or nothing can be saved. The boot-from-SD version does not create it.
-- On an Old 3DS some visuals run below 60 pictures a second. Some need up to about three seconds to appear: the top screen shows their name meanwhile, and the sound, touch and buttons go on. `log.txt` records the longest wait.
+- On an Old 3DS some visuals run below 60 pictures a second. The next visual, the ones in sight in the list and the last ones you saw are prepared in advance and appear at once. One picked right after scrolling can need up to about two seconds: the top screen shows its name meanwhile, and the sound, touch and buttons go on. `log.txt` records the longest wait.

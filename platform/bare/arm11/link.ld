@@ -21,9 +21,23 @@ SECTIONS {
   .axibss (NOLOAD) : ALIGN(16384) { __axibss = .; *(.tables) *bare_*.o(.bss .bss.* COMMON) . = ALIGN(32); __axibss_end = .; } > AXI :NONE
   .axistack (NOLOAD) : ALIGN(32) { *(.axistack) } > AXI :NONE
   __axi_end = .;
-  .fcram : ALIGN(32) { *(.text .text.*) *(.rodata .rodata.*) *(.data .data.*) . = ALIGN(32); } > FCRAM :fcram
-  .bss (NOLOAD) : ALIGN(32) { __bss = .; *(.bss .bss.* COMMON) . = ALIGN(32); __bss_end = .; } > FCRAM :NONE
+  .fcram : ALIGN(32) { *(.text .text.*) *(.rodata .rodata.*) __vd = .; *core_viz_*.o(.data .data.*) __vde = .; *(.data .data.*) . = ALIGN(32); } > FCRAM :fcram
+  .bss (NOLOAD) : ALIGN(32) { __bss = .;
+    /* the variables of each set of visuals, together: viz.c keeps one copy per prepared visual */
+    . = ALIGN(8); __vb_scope = .; *core_viz_scope*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_scope = .;
+    . = ALIGN(8); __vb_zobel = .; *core_viz_zobel*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_zobel = .;
+    . = ALIGN(8); __vb_ocampo = .; *core_viz_ocampo*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_ocampo = .;
+    . = ALIGN(8); __vb_saguil = .; *core_viz_saguil*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_saguil = .;
+    . = ALIGN(8); __vb_sanso = .; *core_viz_sanso*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_sanso = .;
+    . = ALIGN(8); __vb_magi = .; *core_viz_magi*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_magi = .;
+    . = ALIGN(8); __vb_mecha = .; *core_viz_mecha*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_mecha = .;
+    . = ALIGN(8); __vb_tape = .; *core_viz_tape*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_tape = .;
+    . = ALIGN(8); __vb_race = .; *core_viz_race*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_race = .;
+    . = ALIGN(8); __vb_gen = .; *core_viz_gen*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_gen = .;
+    . = ALIGN(8); __vb_glass = .; *core_viz_glass*.o(.bss .bss.* COMMON) . = ALIGN(8); __ve_glass = .;
+    *(.bss .bss.* COMMON) . = ALIGN(32); __bss_end = .; } > FCRAM :NONE
   .stacks (NOLOAD) : ALIGN(32) { *(.stacks) *(.fcbss) } > FCRAM :NONE
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment) *(.note*) }
 }
 ASSERT(_start < __axi_end, "entry not in AXI")
+ASSERT(__vd == __vde, "a visual has an initialised variable: see viz.h")

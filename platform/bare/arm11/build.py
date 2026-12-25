@@ -3,7 +3,7 @@ Result: build/bare11/arm11.elf and one flat file per FIRM section: arm11_axi.bin
 Compiles only what changed. --all: everything again."""
 import sys,subprocess,pathlib,glob,re,struct
 R=pathlib.Path(__file__).resolve().parents[3]; H=R/'platform/bare/arm11'; B=R/'build/bare11'; B.mkdir(parents=True,exist_ok=True); T=str(R.parent/'pico-scope/.toolchain/arm/bin/arm-none-eabi-')
-F='-c -std=gnu11 -O2 -Wall -Wextra -Wdouble-promotion -Wno-misleading-indentation -ffreestanding -fno-common -march=armv6k -mtune=mpcore -marm -mfloat-abi=hard -mfpu=vfp -mtp=soft'.split()+['-I'+str(R/'core'),'-I'+str(H)]
+F='-c -std=gnu11 -O2 -Wall -Wextra -Wdouble-promotion -Wno-misleading-indentation -ffreestanding -fno-common -march=armv6k -mtune=mpcore -marm -mfloat-abi=hard -mfpu=vfp -mtp=soft -DVIZ_SLOTS'.split()+['-I'+str(R/'core'),'-I'+str(H)]
 def sh(c,quiet=False):
     r=subprocess.run(c,capture_output=True,text=True)
     if not quiet and (r.stdout.strip() or r.stderr.strip()): print((r.stdout+r.stderr).strip()[:6000])

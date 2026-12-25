@@ -13,7 +13,10 @@ static thread_t loader; static u8 loader_stack[98304] __attribute__((aligned(8))
 static thread_t loader2; static u8 loader2_stack[98304] __attribute__((aligned(8))); static u32 work_lock; static volatile bool on_core0;
 
 // Prepares visuals: core 0, below the main thread, so that buttons and the lower screen stay alive meanwhile
-static thread_t vizt; static u8 viz_stack[32768] __attribute__((aligned(8))); static void viz_prep(void *arg) { (void)arg; while (!loader_quit) if (!viz_work()) svc_sleep(MS(4)); }
+static thread_t vizt; static u8 viz_stack[32768] __attribute__((aligned(8))); static void viz_prep(void *arg) { (void)arg; while (!loader_quit) if (!viz_work(false)) svc_sleep(MS(4)); }
+// and those that will probably be chosen next: below everything else, even the loader, unless somebody is waiting for that one already
+static thread_t aheadt; static u8 ahead_stack[32768] __attribute__((aligned(8))); static void viz_ahead(void *arg) { (void)arg; while (!loader_quit) if (!viz_work(true)) svc_sleep(MS(8)); }
+static void viz_boost(bool on) { svc_set_priority(aheadt.handle, on ? 0x31 : 0x33); }
 
 static volatile bool init_done; static void init(void *arg) { (void)arg; app_init(); hal_dmb(); init_done = true; }
 static void work(void *arg) { bool me0 = arg != NULL; while (!loader_quit) { if (loader2.handle && me0 != on_core0) { svc_sleep(MS(8)); continue; }
@@ -57,6 +60,7 @@ static i32 memory(void) { // linear memory for pictures and sound, the rest as o
 
 static void leave(void) {
   loader_quit = true; if (loader.handle) { svc_wait(loader.handle, 0, MS(3000)); svc_close(loader.handle); } if (loader2.handle) { svc_wait(loader2.handle, 0, MS(3000)); svc_close(loader2.handle); }
+  if (aheadt.handle) { viz_boost(true); svc_wait(aheadt.handle, 0, MS(4000)); svc_close(aheadt.handle); }
   if (vizt.handle) { svc_wait(vizt.handle, 0, MS(4000)); svc_close(vizt.handle); }
   if (nsteps) log_text("leaving"); snd_exit(); mic_exit(); log_close(); fs_exit();                  // from here on no file is open
   if (exit_kind == EXIT_REBOOT || exit_kind == EXIT_OFF) { if (ptm_power(exit_kind == EXIT_OFF) >= 0) svc_sleep(MS(10000)); exit_kind = EXIT_BACK; }
@@ -91,14 +95,14 @@ void ctr_main(void) {
   if (r < 0) r = thread_start(&loader, work, loader_stack, sizeof loader_stack, 0x32, -2);
   vid.loader_core = loader.core; if (r >= 0 && loader.core == 1) log_step("second loader thread", thread_start_arg(&loader2, work, (void *)1, loader2_stack, sizeof loader2_stack, 0x32, -2)); log_step("loader thread", r); if (r < 0) { error_page("loader thread", r, false); leave(); }
 
-  r = thread_start(&vizt, viz_prep, viz_stack, sizeof viz_stack, 0x31, -2); log_step("visuals thread", r); if (r >= 0) viz_threaded();
+  r = thread_start(&vizt, viz_prep, viz_stack, sizeof viz_stack, 0x31, -2); if (r >= 0) r = thread_start(&aheadt, viz_ahead, ahead_stack, sizeof ahead_stack, 0x33, -2); log_step("visuals threads", r); if (r >= 0) viz_threads(viz_boost); log_step("places for visuals", viz_slots());
   static eng_view v; u32 frame = 0, avg = 16000; int blanks = 1, calm = 0; bool shared = loader.core == -2; u64 next_log = hal_us() + 10000000; u32 late0 = 0, shown = 0; u64 since = hal_us();
   while (apt_step() && !exit_asked && !ui_wants_exit()) {
     vid_begin(); ui_input(&vid.in); eng_read(&v); apt_busy = v.d[0].playing || v.d[1].playing || v.seq_run || v.recording || v.autodj;
     ui_draw(&vid.bot); f32 depth = vid.in.slider3d * ui_depth(); if (depth < 0.03f) vid.stereo = false;
-    viz_draw(&vid.top, vid.stereo ? &vid.topr : NULL, &v, ui_viz_mode(), depth, frame++, vid.in.us);
+    viz_draw(&vid.top, vid.stereo ? &vid.topr : NULL, &v, ui_viz_mode(), depth, frame++, vid.in.us); { int h[14]; for (int i = 0; i < 14; i++) h[i] = ui_viz_next(i); viz_hints(h, 14); }
     // Picture rate: as many vertical blanks per picture as drawing needs, plus room for the loader and for a busy audio engine on the same core
-    vid_end(blanks); u32 d = vid.draw_us; if (d > avg * 2 + 4000) d = avg * 2 + 4000; avg += ((i32)d - (i32)avg) / 4; // one slow picture (a folder being read) must not lower the rate for long
+    vid_end(blanks < 2 && !vid.n3ds && viz_waiting() ? 2 : blanks); u32 d = vid.draw_us; if (d > avg * 2 + 4000) d = avg * 2 + 4000; avg += ((i32)d - (i32)avg) / 4; // one slow picture (a folder being read) must not lower the rate for long
     f32 idle = 1 - (f32)avg / (f32)(blanks * 16715) - (snd.core == 2 ? 0 : v.cpu); if (idle > 0.45f) on_core0 = true; else if (idle < 0.3f) on_core0 = false;
     u32 room = 15500; bool tight = snd.core != 2 && v.cpu > 0.7f; u32 cost = avg + (shared && loader_busy ? 5000 : 0) + (tight ? 4000 : 0) + (snd.late != late0 ? 8000 : 0); late0 = snd.late;
     int want = (int)((cost + room - 1) / room); if (want < 1) want = 1; if (want > 6) want = 6;

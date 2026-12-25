@@ -1,13 +1,18 @@
 // Visuals browser, games and apps, settings, help, power.
 #include "ui_int.h"
 // ---- visuals
-static list_t vl; static u16 *vx; static int vn; static u32 lastbar; static f32 idle; static u32 rng = 77;
+static list_t vl; static u16 *vx; static int vn; static u32 lastbar; static f32 idle; static u32 rng = 77; static int lucky = -1; // the next one of SHUFFLE, chosen early so that it can be prepared
 static const int AB[4] = { 0, 8, 16, 32 };
 static bool fav(int i) { return i < 256 && G.fav[i >> 3] >> (i & 7) & 1; }
 static void filter(void) { static u16 buf[256]; vx = buf; int n = viz_total(); vn = 0; for (int i = 0; i < n && i < 256; i++) if (!G.favonly || fav(i)) vx[vn++] = (u16)i; vl.n = vn; for (int i = 0; i < vn; i++) if (vx[i] == G.viz) { vl.sel = i; vl.top = i > 3 ? i - 3 : 0; } }
-static void step(int d) { if (!vx) filter(); if (!vn) return; int k = 0; for (int i = 0; i < vn; i++) if (vx[i] == G.viz) k = i; if (G.shuffle && vn > 1) { int o = k; while (k == o) k = (int)(mx_rand(&rng) % (u32)vn); } else k = (k + d + vn) % vn; G.viz = vx[k]; vl.sel = k; if (k < vl.top || k >= vl.top + 7) vl.top = k > 3 ? k - 3 : 0; idle = 0; }
+static void step(int d) { if (!vx) filter(); if (!vn) return; int k = 0; for (int i = 0; i < vn; i++) if (vx[i] == G.viz) k = i; if (G.shuffle && vn > 1) { int o = k; if (lucky >= 0 && lucky < vn) k = lucky; while (k == o) k = (int)(mx_rand(&rng) % (u32)vn); lucky = -1; } else k = (k + d + vn) % vn; G.viz = vx[k]; vl.sel = k; if (k < vl.top || k >= vl.top + 7) vl.top = k > 3 ? k - 3 : 0; idle = 0; }
 void ui_vis_tick(void) { int n = AB[G.vauto]; if (!n) return; bool run = U.v.d[0].playing || U.v.d[1].playing || U.v.seq_run; if (run) { idle = 0; if (U.v.bar / (u32)n != lastbar / (u32)n) step(1); lastbar = U.v.bar; } else { idle += U.dt; if (idle > (f32)n * 2) step(1); } } // without music a bar counts as 2 seconds
 int ui_viz_mode(void) { return G.viz; }
+int ui_viz_next(int i) { // what will probably be shown next, the likeliest first; -1: nothing. NEXT or AUTO, the rows in sight, then the neighbours
+  if (!vx) filter(); if (vn < 2) return -1; int k = 0; while (k < vn - 1 && vx[k] != G.viz) k++; int o = k;
+  if (i < 10 && (k < vl.top || k >= vl.top + 7)) i = i < 7 ? i + 3 : i - 7; // scrolled away from it: somebody is choosing, the rows in sight come first
+  if (i == 0) { if (G.shuffle) { while (lucky < 0 || lucky >= vn || lucky == k) lucky = (int)(mx_rand(&rng) % (u32)vn); k = lucky; } else k++; } else if (i < 3) k += G.shuffle ? 0 : i + 1; else if (i < 10) k = vl.top + i - 3; else k += i == 10 ? -1 : i - 7;
+  k = i < 3 || i > 9 ? (k + vn) % vn : k; return k == o || k < 0 || k >= vn ? -1 : vx[k]; }
 static void vrow(int k, int x, int y, int w, int h, bool sel) { const char *s, *c, *t = viz_title(vx[k], &s, &c); if (!t) t = "?"; if (!s) s = ""; bool both = c && *c, on = vx[k] == G.viz; // name and set, below them the credit; without a credit the set goes below
   if (lrow(x, y, w, h, t, both ? c : s, NULL, on ? ORA : WHT, sel) && both && strlen(t) + strlen(s) < 30) g_text(U.s, x + w - 6 - g_textw(s, 1), y + 4, s, FAINT, 1); bool f = fav(vx[k]); if (fresh(x + w, y, 28, h, hi(hi(81, f), sel))) { g_rect(U.s, x + w, y, 28, h - 1, sel ? PAN2 : PAN); g_rect(U.s, x + w, y + h - 1, 28, 1, BG); ic(IC_STAR, x + w + 13, y + 13, f ? ORA : FAINT, BG); } }
 static const char *setof(int k) { const char *s = "", *c; viz_title(vx[k], &s, &c); return s ? s : ""; }

@@ -31,6 +31,7 @@
     PLAIN svc_clear_event, 0x19
     PLAIN svc_map_block, 0x1F     @ handle, address, my permission, other permission
     PLAIN svc_unmap_block, 0x20
+    PLAIN svc_set_priority, 0x0C  @ thread handle, priority
     PLAIN svc_close, 0x23
     PLAIN svc_tick, 0x28          @ -> r0:r1
     PLAIN svc_send, 0x32

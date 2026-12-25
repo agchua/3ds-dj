@@ -7,7 +7,7 @@ File formats: docs/facts-app.md sections 1 and 14. Relocations are found twice, 
 import sys,os,re,struct,subprocess,pathlib,hashlib,math
 R=pathlib.Path(__file__).resolve().parent.parent; T=R.parent/'pico-scope/.toolchain/arm/bin'; P=R/'platform/ctr'; O=R/'build/ctr'; OUT=R/'out/ctr'
 CC=str(T/'arm-none-eabi-gcc.exe'); NAME,LONG,WHO='DJ3','DJ player, synth and visualizer','homebrew'; TID=0x000400000FD30100; CODE=b'CTR-P-CDJ3'
-F=['-O2','-ffreestanding','-march=armv6k','-mtune=mpcore','-mfloat-abi=hard','-mfpu=vfp','-mtp=soft','-marm','-ffunction-sections','-fdata-sections','-fno-tree-loop-distribute-patterns','-fno-unwind-tables','-fno-asynchronous-unwind-tables','-fno-common','-DVIZ_N3DS']
+F=['-O2','-ffreestanding','-march=armv6k','-mtune=mpcore','-mfloat-abi=hard','-mfpu=vfp','-mtp=soft','-marm','-ffunction-sections','-fdata-sections','-fno-tree-loop-distribute-patterns','-fno-unwind-tables','-fno-asynchronous-unwind-tables','-fno-common','-DVIZ_N3DS','-DVIZ_SLOTS']
 W=['-Wall','-Wextra','-Wdouble-promotion','-Wno-misleading-indentation','-Werror=implicit-function-declaration','-Werror=int-conversion','-Werror=incompatible-pointer-types','-fstack-usage','-std=gnu11']
 BASE=0x100000; PAGE=4096
 up=lambda v,a:(v+a-1)//a*a

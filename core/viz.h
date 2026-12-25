@@ -15,8 +15,11 @@ typedef struct {
   void *mem; u32 rng;
   int eye; f32 depth;                // draw(): 0 left, 1 right; depth 0..1 from the 3D slider
   bool n3ds;                         // faster console
+  bool ahead;                        // init(): made in the background for later, nobody waits. So do everything now
 } vctx;
 typedef struct { const char *name, *set, *credit; void (*init)(vctx *); void (*step)(vctx *); void (*draw)(vctx *, surf_t *); } viz_t;
+// init() may run long before the first step(), and long pauses may lie between two steps: other visuals are shown meanwhile. t goes on where it stopped, beat jumps.
+// Variables of a set file must start as zero (no initialisers): on the console every visual has its own copy of them.
 // step() runs once per frame (move things), draw() once per eye (full repaint of 400x240, no state changes). Any of init/step may be NULL.
 static inline int vz_px(const vctx *c, f32 z) { f32 s = z * c->depth * 6.0f; return (int)(c->eye ? -s : s); } // stereo shift in px: z>0 comes out, z<0 goes in; add to x
 extern const viz_t *const viz_sets[]; // NULL ended

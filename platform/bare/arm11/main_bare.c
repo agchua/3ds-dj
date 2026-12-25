@@ -112,7 +112,9 @@ static int menu(const char *title, const char *l1) { // -1 back, else as hal_pow
 // ---- threads
 static volatile bool ld_busy;
 static void loader_thread(void) { for (;;) { bool a = loader_poll(), b = eng_background(); ld_busy = a || b; if (!ld_busy) msleep(4); } }
-static u8 viz_stack[32768] __attribute__((aligned(8))); static void viz_thread(void) { for (;;) if (!viz_work()) msleep(4); } // prepares visuals below the main thread, so that buttons and the lower screen stay alive
+static u8 viz_stack[32768] __attribute__((aligned(8))); static void viz_thread(void) { for (;;) if (!viz_work(false)) msleep(4); }
+static u8 ahead_stack[32768] __attribute__((aligned(8))); static void ahead_thread(void) { for (;;) if (!viz_work(true)) msleep(8); } static void ahead_boost(bool on) { thr_ahead_first = on; } // those that will probably be chosen next
+ // prepares visuals below the main thread, so that buttons and the lower screen stay alive
 static void run(void) {
   static eng_view v; u32 frame = 0; int leave = 0; bool dark = false, told = false; input_t in; memset(&in, 0, sizeof in); u32 next = sys_ticks;
   u32 swallow = 0xFFF;                                                              // keys held during start-up or a menu do not count until released
@@ -128,7 +130,7 @@ static void run(void) {
     if (dark) { surf_t s = lcd_back(BOT, 0); ui_draw(&s); lcd_show(BOT); msleep(30); next = sys_ticks; continue; }
     lcd_wait(BOT); surf_t s = lcd_back(BOT, 0); ui_draw(&s); lcd_show(BOT);
     f32 depth = in.slider3d * ui_depth(); bool want3 = has3d() && depth > (lcd_is3d ? 0.03f : 0.08f); if (want3 != lcd_is3d) lcd_3d(want3);
-    eng_read(&v); lcd_wait(TOP); surf_t l = lcd_back(TOP, 0), r = lcd_back(TOP, 1); viz_draw(&l, lcd_is3d ? &r : NULL, &v, ui_viz_mode(), depth, frame++, in.us); lcd_show(TOP);
+    eng_read(&v); lcd_wait(TOP); surf_t l = lcd_back(TOP, 0), r = lcd_back(TOP, 1); viz_draw(&l, lcd_is3d ? &r : NULL, &v, ui_viz_mode(), depth, frame++, in.us); lcd_show(TOP); { int h[14]; for (int i = 0; i < 14; i++) h[i] = ui_viz_next(i); viz_hints(h, 14); }
     next += 34; i32 rest = (i32)(next - sys_ticks), least = ld_busy ? 4 : 1; if (rest < least) { rest = least; next = sys_ticks + (u32)rest; } // 30 pictures a second; the loader always gets some time
     while (rest-- > 0) thr_yield_tick();
   }
@@ -155,7 +157,7 @@ void main_bare(void) {
   if (test) { boot_done = true; lcd_over_show(false); self_test(); boot_done = false; blog("test page done", 1); }
   blog("loading the player ...", 0);
   arena_init((void *)0x22000000, 64u << 20); app_init();
-  snd_fill = eng_render; thr_start(T_LOADER, loader_thread, loader_stack, (u32)(loader_stack_end - loader_stack)); thr_start(T_VIZ, viz_thread, viz_stack, sizeof viz_stack); viz_threaded();
+  snd_fill = eng_render; thr_start(T_LOADER, loader_thread, loader_stack, (u32)(loader_stack_end - loader_stack)); thr_start(T_VIZ, viz_thread, viz_stack, sizeof viz_stack); thr_start(T_AHEAD, ahead_thread, ahead_stack, sizeof ahead_stack); viz_threads(ahead_boost);
   for (int i = 0; i < 2; i++) { surf_t s = lcd_back(BOT, 0); g_rect(&s, 0, 0, 320, 240, 0); lcd_show(BOT); lcd_wait(BOT); s = lcd_back(TOP, 0); g_rect(&s, 0, 0, 400, 240, 0); lcd_show(TOP); lcd_wait(TOP); }
   boot_done = true; lcd_over_show(false); if (m) mcu_led(0, 0, 0);
   run();

@@ -9,3 +9,8 @@ Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`
 - Tests: `tests/test_<module>.c`, host program that exits non-zero on failure and prints the measured numbers. Build and run ONLY with `python tools/cc.py` (it holds a lock so that this PC runs one job at a time; the PC loses power under load). Keep every run under 60 s. Also compile-check with `python tools/cc.py --arm core/<file>.c`, no warnings.
 - No personal music, names or paths of the owner in the repository. Test sounds are generated.
 - Only edit the files you own. If an interface cannot work, say so in your result instead of changing dj.h.
+
+## External synth (added later: engine, mixer, seq, ui and integration must include it)
+- `OUT_MIDI`: the mixer treats it like OUT_SYNC without pulses (left = mono music, right = silent), then the engine calls `midi_render`, which writes the data signal to the right channel. The recording and the visuals still get the plain stereo master.
+- The engine calls `midi_init`, `midi_route` for C_MIDI, `midi_run` once per block next to `seq_run`, `midi_panic` on C_PANIC. Every note that goes to `syn_note` also goes to `midi_note`; when `midi_local(part)` is false the internal voice stays silent.
+- UI: output mode "MIDI cable" in Settings with a one-line explanation, and per synth part an "External" choice (off, channel 1-16, external only).

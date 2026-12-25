@@ -111,9 +111,9 @@ enum { // op: a, b, f meanings
   C_PAD /*a pad, f velocity, 0 = release*/, C_PAD_MODE /*a, b 0 one shot 1 gate 2 loop 3 reverse*/, C_PAD_SLICE /*a source pad, b slices: spread over all pads*/, C_PAD_GRAB /*a pad, b deck, f beats: sample from the deck*/, C_PAD_CLEAR,
   C_MIC_REC /*a pad, b 1 start 0 stop*/, C_RESAMPLE /*a pad, b 1 start 0 stop: record the master*/,
   // global
-  C_TEMPO /*f bpm, when no deck is master*/, C_MASTER /*a 0,1 deck, -1 auto, -2 internal clock*/, C_NUDGE /*f beats, internal clock*/, C_AUTODJ /*b*/, C_OUTMODE /*b OUT_* */, C_PANIC, C_REC /*b master recording 0 1*/, C_XY /*a 0 deck fx 1 synth, f = x (0..1) ; b = y * 1000*/, C_COUNT
+  C_TEMPO /*f bpm, when no deck is master*/, C_MASTER /*a 0,1 deck, -1 auto, -2 internal clock*/, C_NUDGE /*f beats, internal clock*/, C_AUTODJ /*b*/, C_OUTMODE /*b OUT_* */, C_PANIC, C_REC /*b master recording 0 1*/, C_XY /*a 0 deck fx 1 synth, f = x (0..1) ; b = y * 1000*/, C_MIDI /*a part 0..3, b = MIDI channel 1..16, 0 = off, +32 = external only (own voice silent)*/, C_COUNT
 };
-enum { OUT_STEREO, OUT_SPLIT_CUE /*L master mono, R headphones mono*/, OUT_SYNC /*L music mono, R 2 pulses per beat for Pocket Operator, Volca, EP-133*/ };
+enum { OUT_STEREO, OUT_SPLIT_CUE /*L master mono, R headphones mono*/, OUT_SYNC /*L music mono, R 2 pulses per beat for Pocket Operator, Volca, EP-133*/, OUT_MIDI /*L music mono, R MIDI as an audio data signal for the bridge in bridge/, see midi.c*/, OUT_COUNT };
 enum { CH_A, CH_B, CH_SYNTH, CH_PADS, CH_MASTER, CH_FX0, CH_FX1, CH_PART0, CH_PART1, CH_PART2, CH_PART3, NCH };
 enum { // all 0..1 with 0.5 = neutral where it has a middle, unless noted
   P_GAIN /*trim, 0.5 = 0 dB, 0 = off, 1 = +12 dB*/, P_LOW, P_MID, P_HIGH /*EQ: 0 = kill, 0.5 flat, 1 = +6 dB*/, P_FILTER /*below 0.5 low pass, above high pass*/, P_VOL, P_CUE /*headphone listen 0/1*/,
@@ -177,6 +177,12 @@ int  smp_load_dir(const char *dir);                                   // start-u
 void seq_init(void); void seq_cmd(int op, int a, int b, f32 f); void seq_live(int part, int note, f32 vel); // live notes go through here: arp, scale, record
 void seq_run(double beat0, double beats_per_frame, int n); void seq_view(eng_view *v);
 int  seq_save(const char *path); int seq_load(const char *path);
+
+// midi.c : notes and clock for an external synth (M-VAVE FM-1 and others) as a data signal on the right output channel
+void midi_init(void); void midi_route(int part, int b /*as C_MIDI*/); bool midi_local(int part);   // false = do not play the internal voice
+void midi_note(int part, int note, f32 vel, int offset);              // called wherever syn_note is called (vel 0 = off)
+void midi_run(double beat0, double beats_per_frame, int n, bool running); // clock 24 per beat, start, stop, continue
+void midi_panic(void); void midi_render(i16 *lr, int n);              // mode OUT_MIDI only: overwrites the right channel
 
 // ------------------------------------------------------------------ drawing. The surface IS the 3DS frame buffer: RGB565, column major, bottom up.
 typedef struct { u16 *px; int w, h; } surf_t;                        // pixel (x,y), y down = px[x*h + (h-1-y)]. top 400x240, bottom 320x240

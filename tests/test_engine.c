@@ -3,6 +3,7 @@
 #include "dj.h"
 #include "sampler.h"
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 void app_init(void);
 static int fails;
@@ -19,8 +20,9 @@ int hal_open(const char *p, int w) { int i = 0; while (i < nfs && sx_cmp_nocase(
 i32 hal_read(int f, u32 o, void *b, u32 n) { if (o >= fs[f].n) return 0; if (n > fs[f].n - o) n = fs[f].n - o; memcpy(b, fs[f].d + o, n); return (i32)n; }
 i32 hal_write(int f, u32 o, const void *b, u32 n) { file_t *x = &fs[f]; if (o + n > x->n && (disk_left -= (i32)(o + n - x->n)) < 0) return -1; if (o + n > x->cap) x->d = realloc(x->d, x->cap = (o + n) * 2); memcpy(x->d + o, b, n); if (o + n > x->n) x->n = o + n; return (i32)n; }
 u32 hal_size(int f) { return fs[f].n; } void hal_close(int f) { (void)f; } int hal_mkdir(const char *p) { (void)p; return 0; }
-static bool mic_open; static i16 mic_v; int hal_mic_start(void) { mic_open = true; return 0; } void hal_mic_stop(void) { mic_open = false; }
-int hal_mic_read(i16 *o, int m) { if (m > 300) m = 300; for (int i = 0; i < m; i++) o[i] = mic_v++; return m; }
+static double click_bpm, click_ph; static i64 mic_rd, mic_fr; static bool mic_open; static i16 mic_v; int hal_mic_start(void) { mic_open = true; return 0; } void hal_mic_stop(void) { mic_open = false; }
+int hal_mic_read(i16 *o, int m) { if (click_bpm > 0) { i64 can = mic_fr / 1024 * 1024 - mic_rd; if (can < m) m = can > 0 ? (int)can : 0; for (int i = 0; i < m; i++) { double per = 30.0 * SR / click_bpm, x = fmod((double)mic_rd++ - click_ph + per * 9, per); o[i] = (i16)(x < 200 ? 9000 * exp(-x / 40) * sin(x * 0.7) : 0); } return m; } if (m > 300) m = 300; // clicks arrive in lumps of 1024
+  for (int i = 0; i < m; i++) o[i] = mic_v++; return m; }
 
 // ------------------------------------------------------------------ decks: ideal players that follow the clock like a real one
 typedef struct { double pos; f32 set, speed, level; bool play, sync; u32 gen; } sdeck; static sdeck D[2]; static track_t T[2]; static f32 cbpm; static double cbeat; static int cmaster;
@@ -54,7 +56,7 @@ void fx_run(int u, f32 *l, f32 *r, f32 bpm, double beat) { (void)bpm; (void)beat
 static f32 synth_v = 0, pad_v = 0; static int notes, offs, midis, midi_runs, midi_starts; static f32 synp[4][P_COUNT];
 void syn_init(void) { } void syn_note(int p, int n, f32 v, int o) { (void)p; (void)n; (void)v; (void)o; } void syn_alloff(int p) { (void)p; offs++; } void syn_patch(int p, int n) { (void)p; (void)n; } void syn_param(int p, int q, f32 v) { synp[p][q] = v; } static u32 burn; void syn_render(f32 *l, f32 *r) { fill(l, r, synth_v); now_us += burn; } int syn_voices(void) { return 3; } f32 syn_level(int p) { return p; }
 static i16 mic_next; static int mic_got, mic_gaps; static u32 vtick;
-void smp_init(void) { } void smp_pad(int p, f32 v, int o) { (void)p; (void)v; (void)o; } void smp_cmd(int op, int a, int b, f32 f) { (void)op; (void)a; (void)b; (void)f; } void smp_mic(const i16 *m, int n) { for (int i = 0; i < n; i++) { if (mic_got && m[i] != mic_next) mic_gaps++; mic_next = m[i] + 1; mic_got++; } } void smp_master(const i16 *l, int n) { (void)l; (void)n; } void smp_render(f32 *l, f32 *r) { fill(l, r, pad_v); } bool smp_background(void) { return false; } int smp_load_dir(const char *d) { (void)d; return 0; }
+void syn_lock(int p, f32 v) { (void)p; (void)v; } void smp_init(void) { } void smp_pad(int p, f32 v, int o) { (void)p; (void)v; (void)o; } void smp_cmd(int op, int a, int b, f32 f) { (void)op; (void)a; (void)b; (void)f; } void smp_mic(const i16 *m, int n) { for (int i = 0; i < n; i++) { if (mic_got && m[i] != mic_next) mic_gaps++; mic_next = m[i] + 1; mic_got++; } } void smp_master(const i16 *l, int n) { (void)l; (void)n; } void smp_render(f32 *l, f32 *r) { fill(l, r, pad_v); } bool smp_background(void) { return false; } int smp_load_dir(const char *d) { (void)d; return 0; }
 void smp_view(eng_view *v) { v->voices = 0; v->pad_full = (u16)vtick; v->param[CH_PART3][P_PSEND] = (f32)(vtick & 0xFFFFF); }
 static bool srun; static double send, sjump; static bool sseen;
 void seq_init(void) { srun = false; } void seq_cmd(int op, int a, int b, f32 f) { (void)a; (void)f; if (op == C_SEQ_RUN) srun = b == 2 ? !srun : b; } void seq_live(int p, int n, f32 v) { (void)p; (void)n; (void)v; notes++; }
@@ -145,6 +147,15 @@ static void t_rec(void) {
   disk_left = 100000; u32 x = v.xruns; for (int i = 0; i < 600; i++) { run(1); if (i % 5 == 0) eng_background(); } CHECK(!v.recording, "card full: recording must stop"); CHECK(v.xruns == x, "xruns %u", v.xruns - x); disk_left = 1 << 30;
   eng_cmd(C_REC, 0, 1, 0); run(5); while (eng_background()) { } run(1); CHECK(v.recording, "no recording after an error"); count_mode = false;
 }
+static void hear(int blocks) { while (blocks--) { mic_fr += BLK; run(1); eng_background(); } }
+static double late(double want) { double p = v.beat * 2 - ((double)mic_fr - click_ph - want) * click_bpm / (30.0 * SR); return (p - floor(p + 0.5)) * 30000 / click_bpm; } // ms between the engine's beat and the clicks
+static void t_listen(void) { // tempo and beat from the microphone
+  static const f32 B[3] = { 117.3f, 88, 152 }; for (int k = 0; k < 3; k++) { reset(); mic_rd = mic_fr = 0; click_bpm = (double)B[k]; click_ph = 700 + 2111 * k; eng_cmd(C_MASTER, -2, 0, 0); eng_cmd(C_SEQ_RUN, 0, 1, 0); eng_cmd(C_LISTEN, 2, 1, 0); hear(30); CHECK(v.listen == 1, "searching at first"); hear(2470); double e0 = late(0), w = 0; for (int i = 0; i < 1000; i++) { hear(1); double e = fab(late(0) - e0); if (e > w) w = e; }
+    printf("listening: %.1f bpm heard as %.2f, clock %.2f, beat %.1f ms from the click and steady within %.1f ms\n", (double)B[k], (double)v.listen_bpm, (double)v.bpm, e0, w); CHECK(v.listen == 2 && fab((double)(v.listen_bpm - B[k])) < .2 && fab((double)(v.bpm - B[k])) < .2 && fab(e0) < 40 && w < 6, "listen");
+    for (int i = 0; i < 4; i++) eng_cmd(C_NUDGE, 0, 0, .02f); hear(1000); CHECK(fab(late(0) - e0 - 20) < 6, "four taps on > move the beat 20 ms: %.1f", late(0) - e0); CHECK(sjump < .02, "the beat never jumps: %.3f", sjump);
+    f32 b = v.bpm; eng_cmd(C_LISTEN, 2, 0, 0); hear(200); CHECK(!v.listen && !mic_open && fab((double)(v.bpm - b)) < .2, "off: tempo stays"); }
+  click_bpm = 0;
+}
 static void t_misc(void) {
   reset(); eng_cmd(C_MIC_REC, 3, 1, 0); for (int i = 0; i < 400; i++) { run(1); eng_background(); } CHECK(mic_open && mic_got > 300 * BLK && !mic_gaps, "mic: %d samples, %d gaps", mic_got, mic_gaps); eng_cmd(C_MIC_REC, 3, 0, 0); run(1); eng_background(); CHECK(!mic_open, "mic stays on"); printf("microphone: %d samples passed on, %d gaps\n", mic_got, mic_gaps);
   eng_cmd(C_XY, 0, 300, .8f); run(1); CHECK(v.fx_on[0] && v.param[CH_FX0][P_FXA] == .8f && fab((double)v.param[CH_FX0][P_WET] - .3) < 1e-6, "xy deck fx"); run(60); CHECK(!v.fx_on[0], "xy release"); eng_cmd(C_FX_ON, 1, 1, 0); eng_cmd(C_XY, 0, 500, .3f); run(100); CHECK(v.fx_on[1] && !v.fx_on[0] && v.param[CH_FX1][P_FXA] == .3f, "xy on unit 1");
@@ -216,4 +227,4 @@ static void t_autodj_user(void) { // the user does something at every stage
 static void t_app(void) {
   u32 mb[] = { 64, 40, 30, 16 }; for (int i = 0; i < 4; i++) { u8 *m = malloc((size_t)mb[i] << 20); arena_init(m, mb[i] << 20); seq_no = 0; app_init(); t_eng = arena_left(); printf("app_init with %u MB: %.2f MB per deck, %.2f MB left for effects, synth, sampler, decoder\n", mb[i], init_bytes / 1048576.0, t_eng / 1048576.0); if (mb[i] >= 40) CHECK(init_bytes == 16 << 20, "deck size"); CHECK(t_eng > (u32)(mb[i] >> 3) << 20 && t_viz < t_loader && t_loader < t_ui, "order or memory"); free(m); }
 }
-int main(void) { setvbuf(stdout, 0, _IONBF, 0); static u8 m[1 << 16]; arena_init(m, sizeof m); t_ring(); t_fx(); t_clock(); t_threads(); t_rec(); t_misc(); t_autodj(); t_edges(); t_autodj_user(); t_app(); printf(fails ? "%d FAILED\n" : "all passed\n", fails); return fails != 0; }
+int main(void) { setvbuf(stdout, 0, _IONBF, 0); static u8 m[1 << 16]; arena_init(m, sizeof m); t_ring(); t_fx(); t_clock(); t_threads(); t_rec(); t_listen(); t_misc(); t_autodj(); t_edges(); t_autodj_user(); t_app(); printf(fails ? "%d FAILED\n" : "all passed\n", fails); return fails != 0; }

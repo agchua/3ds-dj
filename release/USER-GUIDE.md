@@ -31,7 +31,7 @@ The D-pad belongs to deck A, the A B X Y buttons to deck B.
 | Group | Pages |
 |---|---|
 | DJ | **DECKS** platters (SCR = scratch), pitch, waveforms, **MIXER** faders, three-band EQ, filter, CUE preview, RECORD, **LOOPS** hot cues, loops, beat jump, rolls, **TRICKS** key lock, key shift, slip, reverse, brake, who leads the tempo, **FX** two effect units with an XY pad, **MUSIC** files, auto DJ |
-| Play | **KEYS** and **XY** play the synths, **SOUND** shapes them, **DRUMS** 16 drum pads, **SAMPLE** 16 sampler pads, **SEQ** step sequencer for all parts |
+| Play | **KEYS** and **XY** play the synths, **SOUND** shapes them, **DRUMS** 16 drum pads, **SAMPLE** 16 sampler pads, **SEQ** step sequencer for all parts, **PUNCH** effects to hold |
 | More | **VISUAL** picture for the top screen, **APPS**, **POWER** |
 | Settings | **OUTPUT** what the headphone socket carries, **SETUP**, **GRID** repair a wrong beat grid, **CLOCK** tempo without a deck, **MIDI** channels, **HELP** |
 
@@ -40,6 +40,15 @@ The D-pad belongs to deck A, the A B X Y buttons to deck B.
 - Patterns are kept only if you save them: SEQ, **TOOLS**, SAVE. LOAD brings them back after a restart.
 - While **SYNC** is lit the tempo follows the other deck and the pitch fader does nothing. Switch SYNC off and the fader goes on from the tempo you hear.
 - If sync sounds wrong, the track's beat grid is wrong: on GRID, tap the tempo and press **BEAT 1** on the first beat of a bar.
+
+## Pocket sampler functions
+
+- **Trim and filter a pad:** SAMPLE, tap the pad, **SHAPE**. START and END cut the take, FILTER to the left removes highs, to the right lows. Double tap a slider to reset it.
+- **Play one pad as notes:** SAMPLE, SHAPE, **KEYS**. The 16 pads become 16 pitches of the chosen SCALE; `0` is the take as recorded. With REC on, the notes go into the pattern.
+- **Change one step only:** SEQ, hold a step. The sliders PITCH, START and FILTER lock a value for that step; **OWN** removes the lock. Pads have all three, drums pitch and filter, synths filter. Locked steps carry a small white mark.
+- **Effects:** PUNCH, hold one of the 15 fields. They act on synths and pads, not on the decks. With REC on they are written into the current pattern of the pads, one per step; ERASE held with REC on removes them.
+- **Chain patterns:** SEQ, choose the patterns, **CHAIN**, ADD. Repeat, up to 128 lines of 1 to 8 bars each, then CHAIN IS ON. SONG SAVE in TOOLS stores patterns, chain, effects and pad settings, but not the sounds themselves.
+- **Follow another machine:** CLOCK, **LISTEN**. The microphone hears clicks, for example from the sync output of a pocket synth played over a small speaker. Choose how many clicks there are per beat (pocket synths: 2). Wear headphones on the 3DS, or it hears itself. If it sounds early or late, `<` and `>` shift it by 5 ms per tap. It follows clicks, not full songs, and works only while no deck leads.
 
 ## Output modes
 The console has one stereo socket. On its plug the tip is the left channel, the ring the right one.

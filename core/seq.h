@@ -5,9 +5,10 @@ typedef struct { u8 trig, pitch, start, filter; } seq_cell;
 // trig: bit 0 on, bit 1 accent, bits 2-3 hits-1, bits 4-6 chance index i -> (i+1)/8 (7 = always),
 //       bit 7: synth part: joined to the step before (on + new note = slide, on + same note = tie, off = hold the note)
 //              pad: on = soft hit, off = hold the pad one step longer
-// pitch: 0 none, synth: MIDI note, pads: semitones + 64 (kept, but smp_pad has no pitch, so not played)
-// start: 0 own, else 1 + half percent. Synth and drums: velocity. Pads: sample start (kept, not played)
-// filter: 0 own, else value + 128. Synth: chord, value 1 triad 2 seventh 3 major seventh. Pads: kept, not played
+// pitch: 0 none, synth: MIDI note, pads and drums: semitones + 64
+// start: 0 own, else 1 + half percent. Synth and drums: velocity. Pads: sample start
+// filter: 0 own. Pads and drums: 1 + half percent. Synth: 128 + chord (1 triad 2 seventh 3 major seventh) + 4 * cutoff (1..31, 0 = own)
+// A drum's or synth's filter lock moves the filter of its whole part until the next note
 #define SEQ_LINK (1 << 25)                 // add to b of C_SEQ_CELL: sets trig bit 7
 // b of C_SEQ_CLEAR: 0 = clear the current pattern of the part, or one of these. voice = drum voice or pad, note for synth parts
 #define SEQ_EUCLID(hits, rot, voice) (1 | (hits) << 8 | (voice) << 16 | (rot) << 24)  // replaces that lane
@@ -19,5 +20,7 @@ typedef struct { u8 trig, pitch, start, filter; } seq_cell;
 extern const char *const seq_scale_name[8];
 extern const char *const seq_factory_name[12];
 u32 seq_cell_get(int part, int step, int voice);   // UI: trig | pitch<<8 | start<<16 | filter<<24 of the current pattern
+#define NCHAIN 128 // entries of the pattern chain
+int seq_chain_get(int i, u8 e[6]); /* UI: number of entries; e = patterns of the 5 parts, bars */ int seq_punch_get(int step); /* UI: effect recorded at a step of the current PADS pattern */
 int seq_pending(int part);                         // UI: pattern waiting for the bar, or the current one
 // seq_save: 0 = saved. seq_load: 0 = loaded; -1 cannot read, -2 damaged or another version; the song in memory then stays as it was.

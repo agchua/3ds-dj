@@ -59,7 +59,7 @@ static i32 L[BLK], R[BLK], CB[BLK], ML[BLK], MR[BLK], B[CH], M[4][CH], MM[CH], C
 
 // ------------------------------------------------------------------ parts, knobs, events
 typedef struct { i16 note, off; f32 vel; } ev_t;
-typedef struct { ev_t ev[EV]; int nev, patch, cn; f32 k[P_COUNT], t[P_COUNT]; bool move; f32 lfo; i32 rl, rr; f32 vol, level; i16 held[8]; int nheld; f32 co[14]; i32 f[4], h[2]; bool filt; f32 dg, dq; } part_t; // f h: filters over the whole part, filt: in use; dg dq: drive in and out, 0 = not set yet
+typedef struct { ev_t ev[EV]; int nev, patch, cn; f32 k[P_COUNT], t[P_COUNT]; bool move; f32 lock /*P_CUTOFF for a while, 0 = none, else 1 + value*/; f32 lfo; i32 rl, rr; f32 vol, level; i16 held[8]; int nheld; f32 co[14]; i32 f[4], h[2]; bool filt; f32 dg, dq; } part_t; // f h: filters over the whole part, filt: in use; dg dq: drive in and out, 0 = not set yet
 static part_t P[NPART];
 typedef struct { f32 v; u8 st; } env_t;   // st 0 off 1 attack 2 decay/sustain 3 release
 AI f32 cof(f32 t, int n, f32 k) { return 1 - mx_exp2(-k * n / (maxf(t, 0.0005f) * SR)); } // share of the way done in n frames
@@ -383,11 +383,11 @@ static void dtone(i32 *b, const i32 *m, int n, u32 *ph, i32 inc, i32 di, i32 a, 
   else UNROLL for (int i = 0; i < n; i++) { p += (u32)inc; inc += di; a += d; b[i] += mulwt(sine(p), a) >> 3; }
   *ph = p;
 }
-static void dr_note(part_t *p, int v, f32 vel) {
+static void dr_note(part_t *p, int v, f32 vel, int semi) {
   const kit_t *q = &KIT[p->patch]; const f32 *k = p->k; drv_t *x = &dv[v]; int st = v == V_KICK ? q->kick : v == V_SNARE || v == V_CLAP || v == V_RIM ? q->snare : v == V_CH || v == V_OH || v == V_CRASH || v == V_RIDE || v == V_SHAKER ? q->hat : q->rest; const dr_t *d = &DR[st][v];
   residue(p, &x->ll, &x->lr); bool hat = v == V_CH || v == V_OH || v == V_CRASH || v == V_RIDE; f32 dec = q->dec * span(k[P_DECAY], 5) * (hat ? q->hatd * span(k[P_RELEASE], 4) : 1);
   *x = (drv_t){ .on = 1, .d = d, .vel = vel * vel * 0.85f + vel * 0.15f, .np = mx_rand(&seed) & (TBL - 1), .ck = 1, .gain = q->gain * (v == V_KICK ? 0.62f : 0.42f), .noise = q->noise }; // a kit change leaves sounding voices alone
-  x->f = d->f * mx_exp2((q->tune * (v == V_KICK ? 0.4f : 1) + (k[P_RATIO] - 0.5f) * 24 + mx_randf(&seed) * 0.03f) * (1 / 12.0f)); x->sw = d->sw * q->sweep * 2 * k[P_ENV]; x->td = d->td * dec; x->nd = d->nd * dec;
+  x->f = d->f * mx_exp2((q->tune * (v == V_KICK ? 0.4f : 1) + (k[P_RATIO] - 0.5f) * 24 + (f32)semi + mx_randf(&seed) * 0.03f) * (1 / 12.0f)); x->sw = d->sw * q->sweep * 2 * k[P_ENV]; x->td = d->td * dec; x->nd = d->nd * dec;
   x->inc = (i32)(minf(x->f * mx_exp2(x->sw), 15000) * (4294967296.0f / SR)); if (v == V_CH && dv[V_OH].on) dv[V_OH].choke = 1; if (d->fl & SQUARE) x->p2 = 0x80000000u;
 }
 static void dr_chunk(part_t *p, int at, int n) {
@@ -453,7 +453,7 @@ static void note_ev(int part, int note, f32 vel) {
     if (part == 3) for (int i = 0; i < 16; i++) dv[i].choke = 2;
     return;
   }
-  if (part == 3) { if (vel > 0) dr_note(p, note & 15, minf(vel, 1)); return; }
+  if (part == 3) { if (vel > 0) dr_note(p, note & 15, minf(vel, 1), note >> 8 ? (note >> 8) - 64 : 0); return; }
   note = mx_iclamp(note, 0, 127); if (vel > 1) vel = 1; if (is_mono(part)) { mono_note(p, part, note, vel); return; }
   if (part == 0) {
     if (vel <= 0) { for (int i = 0; i < NV; i++) if (va[i].on && va[i].gate && va[i].note == note) va[i].gate = 0, va[i].a.st = va[i].f.st = 3; return; }
@@ -497,7 +497,7 @@ void syn_init(void) {
 static void add_ev(int part, int note, f32 vel, int offset); // note -1: all off
 void syn_note(int part, int note, f32 vel, int offset) {
   if (part < 0 || part >= NPART) return;
-  add_ev(part, part == 3 ? note & 15 : mx_iclamp(note, 0, 127), vel > 0 ? minf(vel, 1) : 0, offset);
+  add_ev(part, part == 3 ? note & 0x7F0F /*drum | (semitones + 64) << 8*/ : mx_iclamp(note, 0, 127), vel > 0 ? minf(vel, 1) : 0, offset);
 }
 static void add_ev(int part, int note, f32 vel, int offset) {
   part_t *p = &P[part]; offset = mx_iclamp(offset, 0, BLK - 1); if (part == 3 && vel <= 0 && note >= 0) return; // drums end by themselves
@@ -516,6 +516,7 @@ void syn_patch(int part, int n) {
   if (part == 2) { if (ac.on) residue(p, &ac.ll, &ac.lr); ac.on = 0; }
 }
 void syn_param(int part, int k, f32 v) { if (part >= 0 && part < NPART && k >= 0 && k < P_COUNT && v == v) { P[part].t[k] = mx_clamp(v, 0, 1); P[part].move = true; } }
+void syn_lock(int part, f32 v) { if (part < 0 || part >= NPART) return; f32 l = v >= 0 ? 1 + minf(v, 1) : 0; if (P[part].lock != l) { P[part].lock = l; P[part].move = true; } }
 #ifdef SYN_TEST
 int syn_cost(void) { return cost_now; }
 static bool sounding(int part);
@@ -528,7 +529,7 @@ f32 syn_level(int part) { return part >= 0 && part < NPART ? P[part].level : 0; 
 static bool sounding(int part) { if (P[part].rl | P[part].rr) return true; if (part == 2) return ac.on; if (part == 3) { for (int i = 0; i < 16; i++) if (dv[i].on) return true; return false; } for (int i = 0; i < NV; i++) if (part ? fv[i].on : va[i].on) return true; return false; }
 static void knobs(part_t *p, int n) { // move towards the targets, about 8 ms
   if (!p->move) return;
-  bool m = false; f32 c = minf(1, n * (1 / 200.0f)); for (int i = 0; i < P_COUNT; i++) { f32 d = p->t[i] - p->k[i]; if (d > 0.0005f || d < -0.0005f) { p->k[i] += d * c; m = true; } else p->k[i] = p->t[i]; } p->cn = 0; p->move = m;
+  bool m = false; f32 c = minf(1, n * (1 / 200.0f)); for (int i = 0; i < P_COUNT; i++) { f32 t = i == P_CUTOFF && p->lock > 0 ? p->lock - 1 : p->t[i], d = t - p->k[i]; if (d > 0.0005f || d < -0.0005f) { p->k[i] += d * c; m = true; } else p->k[i] = t; } p->cn = 0; p->move = m;
 }
 static void span_run(int part, int at, int end) {
   static void (*const F[NPART])(part_t *, int, int) = { va_chunk, fm_chunk, ac_chunk, dr_chunk }; static const u8 SZ[NPART] = { CH, CH, 16, 32 }; part_t *p = &P[part];
@@ -553,7 +554,7 @@ static int load(const int *nw, u32 dn) { // cycles per frame in this block; nw: 
 }
 static void govern(void) {
   static const int PR[NPART] = { COST_VA, COST_FM, 0, COST_DR + COST_NZ }; int nw[NPART] = { 0 }, c; u32 dn = 0;
-  for (int p = 0; p < NPART; p++) for (int e = 0; e < P[p].nev; e++) if (P[p].ev[e].vel > 0) { nw[p]++; if (p == 3) dn |= 1u << P[p].ev[e].note; }
+  for (int p = 0; p < NPART; p++) for (int e = 0; e < P[p].nev; e++) if (P[p].ev[e].vel > 0) { nw[p]++; if (p == 3) dn |= 1u << (P[p].ev[e].note & 15); }
   while ((c = load(nw, dn)) > BUDGET) {
     f32 best = 1e9f, z; int kind = -1, at = 0;
     for (int i = 0; i < NV; i++) {
@@ -565,7 +566,7 @@ static void govern(void) {
     else { // only new notes are left: refuse some now, that is cleaner than cutting them 8 ms later
       int q = -1; for (int p = 0; p < NPART; p++) if (nw[p] * PR[p] > (q < 0 ? 0 : nw[q] * PR[q])) q = p; if (q < 0) break;
       part_t *p = &P[q]; int j = p->nev - 1; while (p->ev[j].vel <= 0) j--; int gone = p->ev[j].note; nw[q]--; p->nev--; for (int i = j; i < p->nev; i++) p->ev[i] = p->ev[i + 1];
-      if (q == 3) { dn &= ~(1u << gone); for (int i = 0; i < p->nev; i++) if (p->ev[i].vel > 0) dn |= 1u << p->ev[i].note; }
+      if (q == 3) { dn &= ~(1u << (gone & 15)); for (int i = 0; i < p->nev; i++) if (p->ev[i].vel > 0) dn |= 1u << (p->ev[i].note & 15); }
     }
   }
   cost_now = c;

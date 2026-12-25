@@ -15,5 +15,11 @@ Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`
 - The engine calls `midi_init`, `midi_route` for C_MIDI, `midi_run` once per block next to `seq_run`, `midi_panic` on C_PANIC. Every note that goes to `syn_note` also goes to `midi_note`; when `midi_local(part)` is false the internal voice stays silent.
 - UI: output mode "MIDI cable" in Settings with a one-line explanation, and per synth part an "External" choice (off, channel 1-16, external only).
 
+## Pocket sampler functions (punch.c, listen.c, seq.c, sampler.c)
+- Step locks live in spare bytes of `seq_cell`; the encoding is described at the top of `seq.c`. `C_SEQ_LOCK` sets them, `smp_hit` and `syn_lock` receive them.
+- The chain holds 128 entries of five pattern numbers and a bar count. Effects are stored per step with the PADS pattern. Song files are version 2; version 1 still loads.
+- `punch.c` keeps the last 2 seconds of the synth and pad buses (1 MB) and plays them back with moving read positions and 128-frame crossfades. 6/8 and retrigger are done in the sequencer.
+- `listen.c` finds onsets in the microphone signal and fits a line through them; the engine slews its own clock towards it and never jumps.
+
 ## Flash safety (all visuals)
 At most 3 flashes a second, over the whole picture and in every eighth of it (4 x 2 tiles). A flash is a pair of opposite luminance changes of 10 % or more where the darker one is below 0.8. No full-screen beat strobes: move, grow or recolour instead. `tests/flash.c` measures it.

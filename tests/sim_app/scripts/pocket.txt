@@ -1,0 +1,44 @@
+#! -t 27
+# pocket sampler functions on top of two playing tracks: a filtered loop, held effects, the chain, listening through the microphone
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.0 touch 100 111 150
+6.4 touch 286 84 150
+8.0 touch 67 226 150
+8.5 touch 25 188 150
+9.0 touch 295 188 150
+9.5 press START 100
+10.0 touch 199 70 150
+11.0 touch 25 190 150
+11.4 touch 230 30 150
+11.8 touch 230 30 150
+12.2 touch 25 190 150
+12.8 load start
+13.8 load loop
+13.9 touch 290 30 150
+14.3 drag 260 130 220 130 300
+14.9 load -
+15.8 load filtered loop
+15.9 shot shape
+16.0 touch 298 226 150
+16.6 touch 30 90 1500
+16.9 load -
+17.3 shot punch
+17.9 load unison
+18.4 touch 210 40 900
+18.5 load -
+19.2 load buzz
+19.5 touch 259 226 150
+19.9 touch 258 60 150
+20.3 touch 262 78 150
+20.7 touch 262 78 150
+21.1 touch 262 146 150
+22.0 shot chain
+22.2 touch 283 215 150
+22.6 touch 20 226 150
+23.0 touch 199 156 150
+23.5 touch 206 226 150
+24.0 touch 160 193 150
+26.0 shot listen

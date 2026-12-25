@@ -202,12 +202,28 @@ static void t_stress(void) {
   smp_cmd(C_PANIC, 0, 0, 0); for (int p = 0; p < NPAD; p++) smp_cmd(C_PAD_CLEAR, p, 0, 0); settle(); settle(); u32 left = pool_free(); f32 q = 0; run_blocks(4); for (int j = 0; j < 4 * BLK; j++) q += fabsf(out[j]);
   OK(fin && live_max <= LIVE && left == pool_n && q == 0, "stress: %d blocks of random commands, peak %.1f, up to %d voices, least free %u KB, all memory back at the end", i, top, live_max, low / 512);
 }
+static double amp(const f32 *x, int n, double f) { double a = 0, b = 0; for (int i = 0; i < n; i++) { a += x[i] * cos(2 * M_PI * f * i / SR); b += x[i] * sin(2 * M_PI * f * i / SR); } return 2 * sqrt(a * a + b * b) / n; }
+static void t_shape(void) { // trim, filter, scale, settings
+  fresh(); i16 *x = give(0, 40000, 1); for (int i = 0; i < 40000; i++) x[i] = (i16)(i / 2); smp_cmd(C_PAD_MODE, 0, SMP_START, 0.5f); smp_cmd(C_PAD_MODE, 0, SMP_END, 0.75f); smp_pad(0, 1, 0); run_blocks(60); int last = 0; for (int i = 0; i < 60 * BLK; i++) if (out[i] != 0) last = i;
+  OK(fabsf(out[100] * 32768 - 10050) < 2 && last > 9900 && last < 10000, "trim: starts at %.0f, %d frames long", out[100] * 32768 * 2, last); smp_cmd(C_PAD_MODE, 0, SMP_START, 0.9f); OK(pads[0].t0 < pads[0].t1, "start stays before the end");
+  smp_hit(0, 1, 0, 21u << 8); run_blocks(110); OK(fabsf(out[100] * 32768 - 2050) < 2, "a locked start: %.0f", out[100] * 32768 * 2); smp_cmd(C_PAD_MODE, 0, REVERSE, 0); smp_cmd(C_PAD_MODE, 0, SMP_START, 0.5f); smp_pad(0, 1, 0); run_blocks(60); OK(fabsf(out[100] * 32768 - 14950) < 2, "reverse from the trimmed end: %.0f", out[100] * 32768 * 2);
+  fresh(); x = give(1, 40000, 1); for (int i = 0; i < 40000; i++) x[i] = (i16)(8000 * sin(2 * M_PI * 200 * i / SR) + 8000 * sin(2 * M_PI * 5000 * i / SR)); smp_pad(1, 1, 0); run_blocks(80); double lo = amp(out + 8192, 8192, 200), hi = amp(out + 8192, 8192, 5000);
+  smp_cmd(C_PAD_MODE, 1, SMP_FILTER, 0.2f); smp_pad(1, 1, 0); run_blocks(80); double l2 = amp(out + 8192, 8192, 200), h2 = amp(out + 8192, 8192, 5000); smp_cmd(C_PAD_MODE, 1, SMP_FILTER, 0.8f); smp_pad(1, 1, 0); run_blocks(80); double l3 = amp(out + 8192, 8192, 200), h3 = amp(out + 8192, 8192, 5000);
+  OK(l2 > 0.8 * lo && h2 < 0.1 * hi && l3 < 0.15 * lo && h3 > 0.7 * hi, "filter: low pass keeps %.2f of 200 Hz, %.3f of 5 kHz; high pass %.3f and %.2f", l2 / lo, h2 / hi, l3 / lo, h3 / hi);
+  smp_cmd(C_PAD_MODE, 1, SMP_FILTER, 0.5f); smp_hit(1, 1, 0, 41u << 16); run_blocks(80); OK(fabs(amp(out + 8192, 8192, 5000) - h2) < 0.02 * hi, "a locked filter equals the pad's"); smp_hit(1, 1, 0, 64 + 12); run_blocks(40); OK(amp(out + 4096, 4096, 400) > 0.9 * lo, "played an octave up");
+  // sweeps, resonance and stops leave no clicks: 200 Hz only, so every jump would show
+  fresh(); x = give(2, 200000, 1); for (int i = 0; i < 200000; i++) x[i] = (i16)(12000 * sin(2 * M_PI * 200 * i / SR)); smp_cmd(C_PAD_MODE, 2, LOOP, 0); smp_cmd(C_PAD_MODE, 2, SMP_RESO, 0.4f); f32 w = 0, pk = 0, prev = 0; srand(9);
+  for (int k = 0; k < 1500; k++) { int r = rand() % 12; if (k % 9 == 0) smp_hit(2, 1, rand() % 200, r < 4 ? (u32)(1 + rand() % 201) << 16 : 0); else if (r == 0) smp_cmd(C_PAD_MODE, 2, SMP_FILTER, (f32)(rand() % 101) * 0.01f); else if (r == 1) smp_cmd(C_ALLOFF, 0, 0, 0); smp_render(L, R); f32 s = fmaxf(step_max(L, BLK), fabsf(L[0] - prev)); prev = L[BLK - 1]; if (s > w) w = s; for (int i = 0; i < BLK; i++) pk = fmaxf(pk, fabsf(L[i])); }
+  OK(w < 0.09f && pk < 2.5f, "filter sweeps, locks and stops: largest step %.3f, peak %.2f", w, pk);
+  fresh(); give(3, 9000, 1); smp_cmd(C_PAD_MODE, 3, LOOP, 0); smp_hit(3, 1, 0, 70); run_blocks(4); smp_hit(3, 1, 0, 72); run_blocks(4); int a = used(); smp_hit(3, 0, 0, 72); run_blocks(4); OK(a == 1 && !used(), "a loop played as a scale sounds while held");
+  u8 s0[SMP_NPSET], s1[SMP_NPSET]; bool same = true; for (int i = 0; i < 500; i++) { for (int j = 0; j < SMP_NPSET; j++) s0[j] = (u8)(rand() % 201); s0[0] &= 3; s0[1] = (u8)(40 + rand() % 49); s0[4] %= 16; s0[7] = (u8)(rand() % 100); s0[8] = (u8)(110 + rand() % 91); smp_put_set(3, s0); smp_get_set(3, s1); if (memcmp(s0, s1, SMP_NPSET)) same = false; } OK(same, "pad settings survive the song file"); u8 junk[SMP_NPSET]; memset(junk, 255, sizeof junk); smp_put_set(3, junk); smp_pad(3, 1, 0); run_blocks(9); OK(isfinite(out[5]), "damaged settings do no harm");
+}
 static void t_speed(void) { // host time only, as a warning against accidents
   fresh(); for (int p = 0; p < 12; p++) { give(p, 100000, 2); smp_cmd(C_PAD_MODE, p, LOOP, 0); smp_cmd(C_PAD_MODE, p, SMP_CHOKE, 0); smp_cmd(C_PAD_MODE, p, SMP_PITCH, 3); smp_pad(p, 1, 0); }
   clock_t t = clock(); for (int i = 0; i < 20000; i++) smp_render(L, R); double ns = 1e9 * (clock() - t) / CLOCKS_PER_SEC / 20000 / BLK; int n = 0; for (int i = 0; i < NVOICE; i++) n += live(&vs[i]); OK(n == 12 && ns < 1000, "12 stereo loops with pitch: %.0f ns per frame on this PC", ns);
 }
 int main(int c, char **v) {
   static u8 mem[7 * 1024 * 1024]; arena_init(mem, sizeof mem);
-  t_kit(c > 1 ? v[1] : NULL); t_wav(); t_modes(); t_click(); t_slice(); t_record(); t_review(); t_stress(); t_speed();
+  t_kit(c > 1 ? v[1] : NULL); t_wav(); t_modes(); t_click(); t_slice(); t_record(); t_review(); t_stress(); t_shape(); t_speed();
   printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
 }

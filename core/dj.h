@@ -108,11 +108,14 @@ enum { // op: a, b, f meanings
   C_NOTE /*b midi note, f velocity 0..1, 0 = off. drums: b = voice 0..15*/, C_ALLOFF, C_PATCH /*b preset*/, C_ARP /*b mode 0 off,1 up,2 down,3 updown,4 random,5 chord*/, C_SCALE /*a root 0..11, b scale 0..7*/,
   C_SEQ_RUN /*b 0 1 2 toggle*/, C_SEQ_REC /*b*/, C_SEQ_PAT /*a part, b pattern, takes effect at the bar*/, C_SEQ_STEP /*a part, b = step | note<<8 | on<<16, f velocity*/, C_SEQ_CLEAR /*a part*/, C_SEQ_LEN /*a part, b steps*/, C_SEQ_CELL /*a part, b = step | voice<<8 | hits 1..4<<16 | chance 0..7<<20 (7 = always) | accent<<24*/, C_SWING /*f 0..0.6*/,
   // sampler
-  C_PAD /*a pad, f velocity, 0 = release*/, C_PAD_MODE /*a, b 0 one shot 1 gate 2 loop 3 reverse*/, C_PAD_SLICE /*a source pad, b slices: spread over all pads*/, C_PAD_GRAB /*a pad, b deck, f beats: sample from the deck*/, C_PAD_CLEAR,
+  C_PAD /*a pad, f velocity, 0 = release; b = semitones + 64: played as a scale, 0 = plain*/, C_PAD_MODE /*a, b 0 one shot 1 gate 2 loop 3 reverse*/, C_PAD_SLICE /*a source pad, b slices: spread over all pads*/, C_PAD_GRAB /*a pad, b deck, f beats: sample from the deck*/, C_PAD_CLEAR,
   C_MIC_REC /*a pad, b 1 start 0 stop*/, C_RESAMPLE /*a pad, b 1 start 0 stop: record the master*/,
   // global
-  C_TEMPO /*f bpm, when no deck is master*/, C_MASTER /*a 0,1 deck, -1 auto, -2 internal clock*/, C_NUDGE /*f beats, internal clock*/, C_AUTODJ /*b*/, C_OUTMODE /*b OUT_* */, C_PANIC, C_REC /*b master recording 0 1*/, C_XY /*a 0 deck fx 1 synth, f = x (0..1) ; b = y * 1000*/, C_MIDI /*a part 0..3, b = MIDI channel 1..16, 0 = off, +32 = external only (own voice silent)*/, C_COUNT
+  C_TEMPO /*f bpm, when no deck is master*/, C_MASTER /*a 0,1 deck, -1 auto, -2 internal clock*/, C_NUDGE /*f beats, internal clock*/, C_AUTODJ /*b*/, C_OUTMODE /*b OUT_* */, C_PANIC, C_REC /*b master recording 0 1*/, C_XY /*a 0 deck fx 1 synth, f = x (0..1) ; b = y * 1000*/, C_MIDI /*a part 0..3, b = MIDI channel 1..16, 0 = off, +32 = external only (own voice silent)*/,
+  C_SEQ_LOCK /*a part, b = step | voice<<8 | what<<16 (0 pitch, 1 start, 2 filter; +8 = back to its own), f semitones or 0..1*/, C_CHAIN /*a CHAIN_*, b*/, C_PUNCH /*b 1..15 effect while held, 16 erases recorded ones, 0 release*/, C_LISTEN /*b 0 1 2 toggle: tempo from a click heard by the microphone, a pulses per beat 1 2 4, 0 as before*/, C_COUNT
 };
+enum { CHAIN_ON /*b 0 1 2 toggle*/, CHAIN_ADD /*the patterns of all parts as they are now; b bars, 0 = as long as they are*/, CHAIN_DEL /*b entry*/, CHAIN_CLEAR, CHAIN_BARS /*b entry | bars<<8*/, CHAIN_JUMP /*b entry, at the next bar*/ };
+enum { PU_LOOP16 = 1, PU_LOOP12, PU_LOOP32, PU_LOOP64, PU_UNISON, PU_UNILOW, PU_OCTUP, PU_OCTDOWN, PU_STUT4, PU_STUT3, PU_SCRATCH, PU_SCRFAST, PU_SIX /*6/8, in seq.c*/, PU_RETRIG /*in seq.c*/, PU_REVERSE, PU_CLEAR };
 enum { OUT_STEREO, OUT_SPLIT_CUE /*L master mono, R headphones mono*/, OUT_SYNC /*L music mono, R 2 pulses per beat for Pocket Operator, Volca, EP-133*/, OUT_MIDI /*L music mono, R MIDI as an audio data signal for the bridge in bridge/, see midi.c*/, OUT_COUNT };
 enum { CH_A, CH_B, CH_SYNTH, CH_PADS, CH_MASTER, CH_FX0, CH_FX1, CH_PART0, CH_PART1, CH_PART2, CH_PART3, NCH };
 enum { // all 0..1 with 0.5 = neutral where it has a middle, unless noted
@@ -135,7 +138,7 @@ typedef struct { // copied under a sequence counter once per block
   u8 seq_run, seq_rec, autodj, recording, mic_rec, outmode, master; i8 armed_pad; u8 step[5], pattern[5], pat_len[5], arp[NPART], patch[NPART], fx_type[2], fx_on[2], fx_assign[2], scale, root;
   f32 fx_beats[2], swing, level[NCH], peak_l, peak_r, limiter_gain, cpu; // cpu: share of real time used by audio, 0..1
   f32 param[NCH][P_COUNT];
-  u16 pad_on, pad_full; u8 pad_mode[NPAD], voices; u32 rec_frames, xruns;
+  u16 pad_on, pad_full; u8 pad_mode[NPAD], pad_set[NPAD][9] /*smp_get_set*/, punch, chain_on, chain_n, chain_pos, listen /*0 off, 1 searching, 2 locked*/, voices; f32 listen_bpm; u32 rec_frames, xruns;
 } eng_view;
 void eng_init(void);                                         // after arena_init and loader_init
 void eng_cmd(int op, int a, int b, f32 f);                   // UI thread: single producer ring, never blocks
@@ -178,6 +181,11 @@ void seq_init(void); void seq_cmd(int op, int a, int b, f32 f); void seq_live(in
 void seq_run(double beat0, double beats_per_frame, int n); void seq_view(eng_view *v);
 int  seq_save(const char *path); int seq_load(const char *path);
 
+// punch.c : effects held with a finger on the instruments (synths, drums, pads), not on the decks
+void punch_init(void); void punch_set(int fx /*PU_*, 0 off*/, int offset); void punch_run(f32 *sl, f32 *sr, f32 *pl, f32 *pr, double beat, double beats_per_frame);
+// listen.c : tempo and phase from clicks or drum hits heard by the microphone
+void listen_reset(int pulses_per_beat); void listen_put(const i16 *mono, int n, i32 now /*engine frames at the end of these samples*/); bool listen_get(f32 *bpm, i32 *pulse_at /*engine frames of the last pulse*/, i32 now);
+void syn_lock(int part, f32 cutoff /*0..1 instead of the knob, below 0 = the knob again*/);
 // midi.c : notes and clock for an external synth (M-VAVE FM-1 and others) as a data signal on the right output channel
 void midi_init(void); void midi_route(int part, int b /*as C_MIDI*/); bool midi_local(int part);   // false = do not play the internal voice
 void midi_note(int part, int note, f32 vel, int offset);              // called wherever syn_note is called (vel 0 = off)

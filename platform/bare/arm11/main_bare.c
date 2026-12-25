@@ -112,6 +112,7 @@ static int menu(const char *title, const char *l1) { // -1 back, else as hal_pow
 // ---- threads
 static volatile bool ld_busy;
 static void loader_thread(void) { for (;;) { bool a = loader_poll(), b = eng_background(); ld_busy = a || b; if (!ld_busy) msleep(4); } }
+static u8 viz_stack[32768] __attribute__((aligned(8))); static void viz_thread(void) { for (;;) if (!viz_work()) msleep(4); } // prepares visuals below the main thread, so that buttons and the lower screen stay alive
 static void run(void) {
   static eng_view v; u32 frame = 0; int leave = 0; bool dark = false, told = false; input_t in; memset(&in, 0, sizeof in); u32 next = sys_ticks;
   u32 swallow = 0xFFF;                                                              // keys held during start-up or a menu do not count until released
@@ -154,7 +155,7 @@ void main_bare(void) {
   if (test) { boot_done = true; lcd_over_show(false); self_test(); boot_done = false; blog("test page done", 1); }
   blog("loading the player ...", 0);
   arena_init((void *)0x22000000, 64u << 20); app_init();
-  snd_fill = eng_render; thr_start(T_LOADER, loader_thread, loader_stack, (u32)(loader_stack_end - loader_stack));
+  snd_fill = eng_render; thr_start(T_LOADER, loader_thread, loader_stack, (u32)(loader_stack_end - loader_stack)); thr_start(T_VIZ, viz_thread, viz_stack, sizeof viz_stack); viz_threaded();
   for (int i = 0; i < 2; i++) { surf_t s = lcd_back(BOT, 0); g_rect(&s, 0, 0, 320, 240, 0); lcd_show(BOT); lcd_wait(BOT); s = lcd_back(TOP, 0); g_rect(&s, 0, 0, 400, 240, 0); lcd_show(TOP); lcd_wait(TOP); }
   boot_done = true; lcd_over_show(false); if (m) mcu_led(0, 0, 0);
   run();

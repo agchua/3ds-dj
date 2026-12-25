@@ -1,0 +1,23 @@
+#! -t 22
+# power menu, exit to the launcher, while a visual is being prepared
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.0 touch 100 111 150
+6.4 touch 286 84 150
+8.0 touch 67 226 150
+8.5 touch 25 188 150
+9.0 touch 295 188 150
+9.5 press START 100
+10.0 touch 41 156 150
+11.0 touch 304 33 150
+11.4 touch 304 33 150
+11.8 touch 304 33 150
+12.2 touch 304 33 150
+14.4 load before
+14.5 touch 100 168 80
+14.7 touch 303 227 80
+14.9 shot power
+15.0 touch 160 49 80
+15.3 touch 216 145 80

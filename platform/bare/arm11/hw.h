@@ -20,7 +20,7 @@ static inline void irq_back(u32 c) { __asm__ volatile("msr cpsr_c,%0" :: "r"(c) 
 // ---- sys.c: MMU, interrupts, time, threads, mutexes
 #define TICK 131072u                   // timer steps per tick (0.978 ms); 8 ticks are exactly BLK frames (section 4.3)
 #define HZ 134055928u                  // timer input
-enum { T_AUDIO, T_MAIN, T_LOADER, T_IDLE, T_COUNT }; // number = priority, 0 first
+enum { T_AUDIO, T_MAIN, T_VIZ, T_LOADER, T_IDLE, T_COUNT }; // number = priority, 0 first
 extern bool sys_crashed; extern volatile u32 sys_ticks, sys_switches; extern u32 clk_mul;
 void mmu_setup(void); void sys_init(void);
 void clk_set(u32 mul);                 // 1 = 268 MHz; 2 or 3 when the loader left a faster New 3DS clock on

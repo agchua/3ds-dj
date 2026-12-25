@@ -1,0 +1,90 @@
+#! -t 74
+# the last sets (from the ninth on), as in visuals2
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.0 touch 100 111 150
+6.4 touch 286 84 150
+8.0 touch 67 226 150
+8.5 touch 25 188 150
+9.0 touch 295 188 150
+9.5 press START 100
+10.0 touch 41 156 150
+11.00 touch 304 33 150
+11.35 touch 304 33 150
+11.70 touch 304 33 150
+12.05 touch 304 33 150
+12.40 touch 304 33 150
+12.75 touch 304 33 150
+13.10 touch 304 33 150
+13.45 touch 304 33 150
+14.0 touch 100 28 200
+16.00 load 0
+16.01 touch 288 72 300
+17.61 load 1
+17.62 touch 288 72 300
+19.22 load 2
+19.23 touch 288 72 300
+20.83 load 3
+20.84 touch 288 72 300
+22.44 load 4
+22.45 touch 288 72 300
+24.05 load 5
+24.06 touch 288 72 300
+25.66 load 6
+25.67 touch 288 72 300
+27.27 load 7
+27.28 touch 288 72 300
+28.88 load 8
+28.89 touch 288 72 300
+30.49 load 9
+30.50 touch 288 72 300
+32.10 load 10
+32.11 touch 288 72 300
+33.71 load 11
+33.72 touch 288 72 300
+35.32 load 12
+35.33 touch 288 72 300
+36.93 load 13
+36.94 touch 288 72 300
+38.54 load 14
+38.55 touch 288 72 300
+40.15 load 15
+40.16 touch 288 72 300
+41.76 load 16
+41.77 touch 288 72 300
+43.37 load 17
+43.38 touch 288 72 300
+44.98 load 18
+44.99 touch 288 72 300
+46.59 load 19
+46.60 touch 288 72 300
+48.20 load 20
+48.21 touch 288 72 300
+49.81 load 21
+49.82 touch 288 72 300
+51.42 load 22
+51.43 touch 288 72 300
+53.03 load 23
+53.04 touch 288 72 300
+54.64 load 24
+54.65 touch 288 72 300
+56.25 load 25
+56.26 touch 288 72 300
+57.86 load 26
+57.87 touch 288 72 300
+59.47 load 27
+59.48 touch 288 72 300
+61.08 load 28
+61.09 touch 288 72 300
+62.69 load 29
+62.70 touch 288 72 300
+64.30 load 30
+64.31 touch 288 72 300
+65.91 load 31
+65.92 touch 288 72 300
+67.52 load 32
+67.53 touch 288 72 300
+69.13 load 33
+69.14 touch 288 72 300

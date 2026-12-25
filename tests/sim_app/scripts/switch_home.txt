@@ -1,0 +1,26 @@
+#! -t 22
+# HOME while a visual is being prepared, back again, then closed from the HOME menu during the next one
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.0 touch 100 111 150
+6.4 touch 286 84 150
+8.0 touch 67 226 150
+8.5 touch 25 188 150
+9.0 touch 295 188 150
+9.5 press START 100
+10.0 touch 41 156 150
+11.0 touch 304 33 150
+11.4 touch 304 33 150
+11.8 touch 304 33 150
+12.2 touch 304 33 150
+14.4 load before
+14.5 touch 100 168 80
+14.7 home
+16.5 resume
+17.0 shot back
+19.5 shot later
+19.6 touch 288 72 80
+19.7 home
+20.5 resume 12

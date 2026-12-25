@@ -198,6 +198,6 @@ typedef struct { u32 held; i16 cx, cy; bool touch; i16 tx, ty; i16 ax, ay, az; f
 void ui_init(void); void ui_input(const input_t *in);                // every video frame, turns input into eng_cmd
 void ui_draw(surf_t *bottom); bool ui_wants_exit(void); int ui_viz_mode(void); // draws only what changed when it can
 // viz.c : top screen
-void viz_init(void); int viz_total(void);                            // the visuals themselves: viz.h
+void viz_init(void); void viz_threaded(void); bool viz_work(void); bool viz_busy(void); u32 viz_longest(void); int viz_total(void);                            // the visuals themselves: viz.h
 const char *viz_title(int mode, const char **set, const char **credit);
 void viz_draw(surf_t *left, surf_t *right /*NULL when 3D is off*/, const eng_view *v, int mode, f32 depth, u32 frame, u64 us);

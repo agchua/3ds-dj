@@ -12,6 +12,9 @@ static thread_t loader; static u8 loader_stack[98304] __attribute__((aligned(8))
 // Old 3DS: a second worker on core 0, below the main thread. Only one of the two works at a time (lock); the main loop chooses by how idle core 0 is
 static thread_t loader2; static u8 loader2_stack[98304] __attribute__((aligned(8))); static u32 work_lock; static volatile bool on_core0;
 
+// Prepares visuals: core 0, below the main thread, so that buttons and the lower screen stay alive meanwhile
+static thread_t vizt; static u8 viz_stack[32768] __attribute__((aligned(8))); static void viz_prep(void *arg) { (void)arg; while (!loader_quit) if (!viz_work()) svc_sleep(MS(4)); }
+
 static volatile bool init_done; static void init(void *arg) { (void)arg; app_init(); hal_dmb(); init_done = true; }
 static void work(void *arg) { bool me0 = arg != NULL; while (!loader_quit) { if (loader2.handle && me0 != on_core0) { svc_sleep(MS(8)); continue; }
   svc_wait(work_lock, 0, FOREVER); hal_dmb(); bool a = loader_poll(), b = eng_background(); loader_busy = a || b; hal_dmb(); svc_release_mutex(work_lock); if (!(a || b)) svc_sleep(MS(5)); } }
@@ -54,6 +57,7 @@ static i32 memory(void) { // linear memory for pictures and sound, the rest as o
 
 static void leave(void) {
   loader_quit = true; if (loader.handle) { svc_wait(loader.handle, 0, MS(3000)); svc_close(loader.handle); } if (loader2.handle) { svc_wait(loader2.handle, 0, MS(3000)); svc_close(loader2.handle); }
+  if (vizt.handle) { svc_wait(vizt.handle, 0, MS(4000)); svc_close(vizt.handle); }
   if (nsteps) log_text("leaving"); snd_exit(); mic_exit(); log_close(); fs_exit();                  // from here on no file is open
   if (exit_kind == EXIT_REBOOT || exit_kind == EXIT_OFF) { if (ptm_power(exit_kind == EXIT_OFF) >= 0) svc_sleep(MS(10000)); exit_kind = EXIT_BACK; }
   hid_exit(); gsp_exit(); ptm_exit();
@@ -87,6 +91,7 @@ void ctr_main(void) {
   if (r < 0) r = thread_start(&loader, work, loader_stack, sizeof loader_stack, 0x32, -2);
   vid.loader_core = loader.core; if (r >= 0 && loader.core == 1) log_step("second loader thread", thread_start_arg(&loader2, work, (void *)1, loader2_stack, sizeof loader2_stack, 0x32, -2)); log_step("loader thread", r); if (r < 0) { error_page("loader thread", r, false); leave(); }
 
+  r = thread_start(&vizt, viz_prep, viz_stack, sizeof viz_stack, 0x31, -2); log_step("visuals thread", r); if (r >= 0) viz_threaded();
   static eng_view v; u32 frame = 0, avg = 16000; int blanks = 1, calm = 0; bool shared = loader.core == -2; u64 next_log = hal_us() + 10000000; u32 late0 = 0, shown = 0; u64 since = hal_us();
   while (apt_step() && !exit_asked && !ui_wants_exit()) {
     vid_begin(); ui_input(&vid.in); eng_read(&v); apt_busy = v.d[0].playing || v.d[1].playing || v.seq_run || v.recording || v.autodj;
@@ -99,7 +104,7 @@ void ctr_main(void) {
     int want = (int)((cost + room - 1) / room); if (want < 1) want = 1; if (want > 6) want = 6;
     if (want > blanks) { blanks = want; calm = 0; } else if (want < blanks) { if (++calm > 15) { blanks--; calm = 0; } } else calm = 0;
     if (cost > 90000) svc_sleep(MS(3));
-    if (vid.in.us > next_log) { static int logs; next_log = vid.in.us + (logs < 6 ? 10000000u : 120000000u); logs++; char b[120], *e = cat(b, "draw us "); e = sx_int(e, (i32)avg); e = cat(e, " blanks "); e = sx_int(e, blanks); e = cat(e, " audio % "); e = sx_int(e, (i32)(v.cpu * 100)); e = cat(e, " late "); e = sx_int(e, (i32)snd.late); e = cat(e, " lead "); e = sx_int(e, (i32)snd.lead); e = cat(e, " picture "); e = sx_int(e, ui_viz_mode()); e = cat(e, " per 10 s "); sx_int(e, (i32)((u64)(frame - shown) * 10000000u / (vid.in.us - since + 1))); shown = frame; since = vid.in.us; log_text(b); } }
+    if (vid.in.us > next_log) { static int logs; next_log = vid.in.us + (logs < 6 ? 10000000u : 120000000u); logs++; char b[160], *e = cat(b, "draw us "); e = sx_int(e, (i32)avg); e = cat(e, " blanks "); e = sx_int(e, blanks); e = cat(e, " audio % "); e = sx_int(e, (i32)(v.cpu * 100)); e = cat(e, " late "); e = sx_int(e, (i32)snd.late); e = cat(e, " lead "); e = sx_int(e, (i32)snd.lead); e = cat(e, " picture "); e = sx_int(e, ui_viz_mode()); e = cat(e, " per 10 s "); sx_int(e, (i32)((u64)(frame - shown) * 10000000u / (vid.in.us - since + 1))); e = b; while (*e) e++; e = cat(e, " longest wait ms "); sx_int(e, (i32)viz_longest()); shown = frame; since = vid.in.us; log_text(b); } }
   // Orderly end: close a running recording, let the settings page write its file (it waits 2 s after a change), then leave
   if (v.recording) eng_cmd(C_REC, 0, 0, 0); input_t none = { .us = hal_us() + 4000000 }; ui_input(&none); svc_sleep(MS(60)); for (int i = 0; i < 80 && loader_busy; i++) svc_sleep(MS(50));
   leave(); }

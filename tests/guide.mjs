@@ -1,0 +1,29 @@
+// node tests/guide.mjs [lesson,lesson]   Acts out every lesson of the animated guide on the real program and checks that each step has the effect its text promises, then jumps to every step.
+import fs from 'fs';
+const {LESSONS,Acting,Machine,begin}=new Function(fs.readFileSync('platform/web/guide.js','utf8')+';return{LESSONS,Acting,Machine,begin}')(),mod=new WebAssembly.Module(fs.readFileSync('build/device.wasm')),part=process.argv[2];
+let bad=0,good=0;const ok=(c,t)=>{c?good++:(bad++,console.log('  WRONG',t))};
+const wrap=m=>{const x=m.x,a={n:0,e:0,h:0};m.snd=a;m.x={...x,audio:n=>{const p=x.audio(n),s=new Int16Array(x.memory.buffer,p,n*2);for(const v of s){a.e+=v*v;a.n++;a.h=(a.h*31+v)|0}return p}};return m};
+const px=(m,x,y)=>{const u=new Uint8Array(m.x.memory.buffer,m.x.bottom()+(y*320+x)*4,3);return[...u]},area=(m,x,y,w,h)=>{let s='';for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++)s+=px(m,i,j).join();return s},is=(c,r,g,b)=>Math.abs(c[0]-r)+Math.abs(c[1]-g)+Math.abs(c[2]-b)<60;
+const ORANGE=[255,140,24],RED=[255,60,50],count=(m,x,y,w,h,c)=>{let n=0;for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++)n+=is(px(m,i,j),...c);return n};
+const base=wrap(new Machine(mod));base.load();while(!base.prepare(1000));
+// play(lesson, each) calls each(step, facts) when a step ends; "most" sees every frame
+const play=(id,each,most=()=>{},skip)=>{const l=LESSONS.find(l=>l.id===id),m=l.fresh?wrap(new Machine(mod)):base,a=begin(m,l);let s=a.s,n=0,p0=[m.x.pos(0),m.x.pos(1)],t0=m.title();m.snd.e=m.snd.n=m.snd.h=0;const F=()=>({p0,p:[m.x.pos(0),m.x.pos(1)],t0,t:m.title(),rms:Math.sqrt(m.snd.e/Math.max(1,m.snd.n)),h:m.snd.h});
+ while(!a.done&&n++<12000){const i=a.next(1/60);if(skip&&skip(a,i))i.t=0;m.run(1/60,i,true,3);most(a.s,m,i);if(a.s!==s){each(s,F(),m);s=a.s;p0=[m.x.pos(0),m.x.pos(1)];t0=m.title();m.snd.e=m.snd.n=m.snd.h=0}}ok(n<12000,id+' never ends');return n/60};
+const T={
+ load(){play('load',(s,f,m)=>{if(s===2)ok(m.state(0)!==2,'deck A empty before Y');if(s===3)ok(m.state(0)===2&&m.state(1)!==2,'Y loads A only');if(s===4)ok(m.state(1)===2,'A loads B')})},
+ mix(){play('mix',(s,f,m)=>{const d=[f.p[0]-f.p0[0],f.p[1]-f.p0[1]];if(s===0)ok(d[0]>1e5&&d[1]===0,'down plays A');if(s===1)ok(d[1]===0,'sync alone does not play B');if(s===2)ok(d[1]>1e5,'B plays');if(s===4)ok(count(m,277,183,28,20,[214,218,230])>250&&count(m,146,183,28,20,[214,218,230])<50,'crossfader at the right');if(s===5)ok(d[1]>1e5&&d[0]<d[1]*.7,'A stopped, B goes on')})},
+ mixer(){let k0,saw=0;play('mixer',(s,f,m)=>{const k=area(m,2,110,28,22);if(s===0)k0=k;if(s===1)ok(k!==k0,'LOW turned');if(s===2)ok(k===k0,'LOW back in the middle');if(s===4)ok(saw>30,'recording shown')},(s,m)=>{if(s===4&&count(m,258,146,58,4,RED)>100)saw++})},
+ loops(){let lo=1e12,hi=0;play('loops',(s,f)=>{if(s===2)ok(f.p[0]<f.p0[0],'cue 1 jumps back');if(s===3)ok(hi-lo<32728*2.2,'loop is 4 beats, not '+((hi-lo)/32728).toFixed(2)+' s');if(s===4)ok(f.p[0]<f.p0[0],'L and up jumps back')},(s,m)=>{if(s===3&&count(m,42,115,70,26,ORANGE)>900){const p=m.x.pos(0);lo=Math.min(lo,p);hi=Math.max(hi,p)}});ok(hi>lo,'loop seen')},
+ fx(){const saw={};let back=0,last=0;play('fx',(s,f,m)=>{if(s===1)ok(saw[1]>60&&count(m,105,17,50,8,RED)===0,'effect on while touched, off after');if(s===2)ok(count(m,32,150,30,26,[34,200,250])<200,'B switched off');if(s===3)ok(saw[3]>60,'second effect on')},(s,m)=>{if(count(m,105,17,50,8,RED)>100)saw[s]=(saw[s]||0)+1;const p=m.x.pos(0);if(s===4&&p<last)back++;last=p});ok(back>30,'reverse runs backwards')},
+ auto(){play('auto',(s,f,m)=>{if(s===0)ok(f.p[0]>f.p0[0],'auto DJ starts a track');if(s===2)ok(count(m,258,180,60,6,[214,218,230])<50,'auto DJ off again')})},
+ synth(){play('synth',(s,f,m)=>{if(s>0)ok(s===2||f.rms>60,'sound in synth step '+s+': '+f.rms.toFixed(0));if(s===4)ok(count(m,192,47,46,4,[214,218,230])>80,'ARP lit')})},
+ beat(){play('beat',(s,f,m)=>{ok(f.rms>200,'pattern heard in step '+s);if(s===2)ok(count(m,162,80,36,26,ORANGE)>500&&count(m,162,112,36,26,ORANGE)>500,'steps 5 and 13 set');if(s===4)ok(count(m,120,1,190,9,[214,218,230])>1000,'saved message')})},
+ punch(){const a={},b={};play('punch',(s,f)=>a[s]=f);play('punch',(s,f)=>b[s]=f,undefined,(x)=>x.s===1||x.s===2);ok(a[0].h===b[0].h,'same start');ok(a[1].h!==b[1].h,'LOOP 16 changes the sound');ok(a[2].h!==b[2].h,'the others change it');ok(a[0].rms>200,'pattern heard')},
+ sample(){const a={},b={},c={};play('sample',(s,f)=>a[s]=f);play('sample',(s,f)=>b[s]=f,undefined,x=>x.s===4);play('sample',(s,f)=>c[s]=f,undefined,x=>x.s===2);ok(a[3].rms>200&&a[3].h!==c[3].h,'GRAB changes pad 1');ok(a[5].h!==b[5].h&&a[5].rms>100,'SLICE changes the other pads');ok(a[2].p[0]>a[2].p0[0]&&a[4].p[0]===a[4].p0[0],'deck plays, then stopped')},
+ visuals(){play('visuals',(s,f,m)=>{ok(s===3||s===0?f.t===f.t0:f.t!==f.t0,'picture in step '+s);if(s===3)ok(count(m,203,40,16,16,ORANGE)>15,'star lit')})},
+ output(){const dot=(m,y)=>count(m,8,y-8,18,18,[255,255,255])>40;let hit={};play('output',(s,f,m)=>{if(s===1)ok(dot(m,33)&&!dot(m,68),'stereo');if(s===2)ok(dot(m,68)&&!dot(m,33),'split cue');if(s===4)ok(dot(m,33),'back to stereo')},(s,m)=>{if(s===3){if(dot(m,103))hit.p=1;if(dot(m,138))hit.m=1}});ok(hit.p&&hit.m,'sync pulse and MIDI chosen')},
+ leave(){play('leave',(s,f,m)=>{if(s===1)ok(count(m,276,214,42,24,[214,218,230])>400,'POWER page')})}
+};
+const ids=LESSONS.map(l=>l.id).filter((_,i)=>!part||part.split(',').includes(LESSONS[i].id));ok(LESSONS.every(l=>T[l.id]),'a lesson without a test');
+for(const id of ids){const g=good,b=bad;T[id]();const l=LESSONS.find(l=>l.id===id);let worst=0;for(let s=0;s<l.steps.length;s++){const t=performance.now(),a=begin(l.fresh?wrap(new Machine(mod)):base,l,s);worst=Math.max(worst,performance.now()-t);ok(a.s===s&&!a.fast&&!a.done,`jump to ${id} ${s}`)}console.log(id,good-g,'right',bad-b,'wrong','slowest jump',worst|0,'ms')}
+console.log(bad?'WRONG '+bad:'ALL GOOD',good);process.exit(bad?1:0);

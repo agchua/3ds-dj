@@ -4,7 +4,7 @@ DJ player, mixer, synth, sampler, sequencer and light show for the Nintendo 3DS.
 **State: tested on a PC, in a browser build and in an emulator. It has not run on a real console yet.** Speed on an Old 3DS is estimated, not measured.
 
 ## Try it without a console
-`python tools/build_page.py` makes `out/player.html` (the whole player with both screens) and `out/viewer.html` (all visuals).
+`python tools/build_page.py` makes `out/player.html` (the whole player with both screens) and `out/viewer.html` (all visuals). After it, `python tools/build_guide.py` makes `out/guide.html`, the animated user guide; `node tests/guide.mjs` checks its lessons.
 
 ## Put it on a 3DS (normal app, start with this one)
 Needs a console with custom firmware and the Homebrew Launcher.

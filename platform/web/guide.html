@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>DJ3 user guide</title>
+<meta name="claude:search" content="Animated user guide for DJ3, a DJ player, synth, sampler and visualizer for the Nintendo 3DS. Thirteen short lessons play on a drawn handheld running the real program: a stylus taps the touch screen and the buttons light up. Pause, step through, turn the sound on or take over. Also: tutorial, manual, button map.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1518);--ink:light-dark(#06222b,#e9f6f9);--sea:light-dark(#37b8d3,#0c5265);--deep:light-dark(#06222b,#04171d);--soft:light-dark(#d9f1f7,#12303a);--line:light-dark(#b9dde6,#24474f);--a:#ff8c1a;--b:#25c4f5}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.5 'M PLUS Rounded 1c',ui-rounded,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(18px,2.6vw,36px) max(4vw,16px)}.in{max-width:1180px;margin:auto}
+h1,h2,h3{font-weight:800;line-height:1.1;margin:0}h1{font-size:clamp(30px,3.6vw,44px)}h2{font-size:clamp(25px,2.6vw,34px)}h3{font-size:19px;margin-bottom:8px}p{margin:0;max-width:66ch}
+#stage{background:var(--sea)}.top{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:baseline;margin-bottom:14px}
+nav{display:flex;gap:8px;overflow-x:auto;padding:4px 2px;margin-bottom:14px;scrollbar-width:none}
+button{font:inherit;font-weight:800;color:inherit;border:0;cursor:pointer;min-height:44px;touch-action:manipulation}:focus-visible{outline:3px solid var(--a);outline-offset:2px}
+nav button{flex:none;padding:0 16px;border-radius:22px;background:color-mix(in srgb,var(--bg) 45%,transparent)}nav button[aria-current=true]{background:var(--deep);color:#fff}
+#play{display:grid;grid-template-columns:minmax(0,1.32fr) minmax(0,1fr);gap:14px 36px;grid-template-areas:'con les' 'con ctl';grid-template-rows:auto 1fr}
+#con{grid-area:con;user-select:none;-webkit-user-select:none;width:100%;max-width:660px;justify-self:center}#les{grid-area:les}#ctl{grid-area:ctl}
+#lid,#base{background:linear-gradient(#26343b,#161f24);box-shadow:inset 0 2px 0 #46575f,0 14px 24px -12px #0217 }
+#lid{border-radius:26px 26px 8px 8px;padding:3.2% 11% 3%}#base{border-radius:8px 8px 30px 30px;margin-top:5px;padding:2.4% 2.6% 3%;display:grid;grid-template-columns:minmax(0,1fr) 58% minmax(0,1fr);gap:0 2.4%;align-items:center;position:relative}
+canvas{display:block;width:100%;image-rendering:pixelated;background:#000;border-radius:3px}#top{aspect-ratio:5/3}#bot{aspect-ratio:4/3;touch-action:none;cursor:pointer}
+#touch{position:relative}#base button{background:#3a4a52;color:#eef6f8;min-height:0;padding:0;line-height:1;touch-action:none;transition:transform .08s}
+#base button.on{background:var(--a);color:#1d0d00;transform:scale(.92)}.soon{animation:soon .5s infinite alternate}@keyframes soon{to{box-shadow:0 0 0 6px var(--a)}}
+.side{display:grid;gap:14%;justify-items:center;align-content:center;height:100%}#pad{width:74%;aspect-ratio:1;border-radius:50%;background:#0d1417;position:relative;touch-action:none}#nub{position:absolute;inset:17%;border-radius:50%;background:radial-gradient(circle,#53666f 45%,#7d929b 48%,#5e727b)}#nub.on{background:var(--a)}
+.four{display:grid;grid-template:repeat(3,1fr)/repeat(3,1fr);width:88%;aspect-ratio:1}.four button{font-size:clamp(12px,1.6vw,19px)}.four :nth-child(1){grid-area:1/2}.four :nth-child(2){grid-area:2/1}.four :nth-child(3){grid-area:2/3}.four :nth-child(4){grid-area:3/2}.r button{border-radius:50%;margin:3%}.d button{border-radius:5px}.d:after{content:'';grid-area:2/2;background:#3a4a52}
+.sh{grid-column:1/-1;display:flex;justify-content:space-between;margin-bottom:8px}#base .sh button{width:17%;height:26px;font-size:14px;border-radius:12px 5px 5px 5px}#base .sh button:last-child{border-radius:5px 12px 5px 5px}
+.un{grid-column:2;display:flex;gap:5%;justify-content:center;margin-top:9px}#base .un button{font-size:12px;width:34%;height:25px;border-radius:5px}
+#pen{position:absolute;left:0;top:0;width:32%;pointer-events:none;opacity:0;transition:opacity .25s;overflow:visible}#ring{position:absolute;left:0;top:0;width:34px;height:34px;margin:-17px;border:4px solid var(--a);border-radius:50%;pointer-events:none;opacity:0;box-shadow:0 0 0 2px #fff9}
+#les ol{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:4px}#les li button{width:100%;text-align:left;background:none;font-weight:500;line-height:1.35;padding:9px 14px;border-radius:12px;font-size:17px}#les li.was button{opacity:.78}#les li.now button{background:var(--deep);color:#fff;font-weight:800;font-size:19px;opacity:1}
+#ctl{display:flex;flex-wrap:wrap;gap:8px;align-content:start}#ctl button{padding:0 18px;border-radius:12px;background:var(--bg)}#ctl #go{background:var(--deep);color:#fff;min-width:104px}#ctl button[aria-pressed=true]{background:var(--a);color:#1d0d00}#msg{flex-basis:100%;min-height:24px;font-size:15px}
+#ref .in{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(24px,3.4vw,48px)}#ref h2,.wide{grid-column:1/-1}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px 12px 9px 0;border-bottom:1px solid var(--line);vertical-align:top}thead th{font-weight:800}tbody th{font-weight:800;white-space:nowrap}.A{color:light-dark(#a84f00,#ffa64d)}.B{color:light-dark(#00708f,#5cd6fa)}
+dl{margin:0;display:grid;gap:10px}dt{font-weight:800}dd{margin:0}code{font:500 14px/1.4 ui-monospace,Consolas,monospace;background:var(--soft);border-radius:5px;padding:1px 6px;overflow-wrap:anywhere}#note{background:var(--soft)}a{color:inherit}
+@media(min-width:881px){#con{max-width:clamp(430px,calc((100svh - 225px)*.96),660px)}}
+@media(max-width:880px){#stage{padding-top:14px}.top{margin-bottom:8px}h1{font-size:26px}.top p{font-size:15px}nav{margin-bottom:8px}#name{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}#play{grid-template-columns:minmax(0,1fr);grid-template-areas:'les' 'con' 'ctl';grid-template-rows:auto;gap:10px}#les ol{margin:0}#les li:not(.now){display:none}#les li button,#les li.now button{min-height:84px;display:flex;align-items:center;font-size:18px}#con{max-width:600px}#ref .in{grid-template-columns:minmax(0,1fr)}#ctl{justify-content:center}#msg{text-align:center}}
+@media(max-width:520px){#stage .top p{display:none}#lid{padding:2.5% 18%}#base .sh,.un{grid-row:1}#base{padding:2.5% 4% 3%;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0}#touch{grid-column:1/-1;grid-row:2;width:80%;justify-self:center}.side{grid-row:3;display:flex;gap:14px;justify-content:center;align-items:center;padding-top:8px}.four{width:84px;flex:none}.four button{font-size:14px}#pad{width:58px;flex:none}#base .sh{margin-bottom:6px}.un{grid-column:1/-1;margin:0 0 6px;justify-self:center;width:56%;align-items:center}#ctl{position:sticky;bottom:0;background:var(--sea);padding:8px 0;margin-bottom:-14px}#msg:empty{display:none}table{font-size:14px}th,td{padding-right:8px}#base .un button{width:44%;font-size:11px;height:26px}#ctl{gap:6px;flex-wrap:nowrap}#ctl button{padding:0 9px;font-size:14px;flex:auto}#ctl #go{min-width:62px}#ctl:has(#msg:not(:empty)){flex-wrap:wrap}#ctl.free{flex-wrap:nowrap!important}#ctl.free #msg{position:absolute;clip-path:inset(50%)}tbody th{white-space:normal}}
+@media(prefers-reduced-motion:reduce){.soon{animation:none;box-shadow:0 0 0 5px var(--a)}}
+</style></head><body>
+<section id="stage" class="band"><div class="in">
+<div class="top"><h1>DJ3 user guide</h1><p>Watch it being played, or touch the console to take over.</p></div>
+<nav id="nav" aria-label="Lessons"></nav>
+<div id="play">
+<div id="con"><div id="lid"><canvas id="top" width="400" height="240" aria-label="Top screen of the console"></canvas></div>
+<div id="base"><div class="sh"><button data-k="512">L</button><button data-k="256">R</button></div>
+<div class="side"><div id="pad" aria-label="Circle pad"><div id="nub"></div></div><div class="four d"><button data-k="64" aria-label="D-pad up">↑</button><button data-k="32" aria-label="D-pad left">←</button><button data-k="16" aria-label="D-pad right">→</button><button data-k="128" aria-label="D-pad down">↓</button></div></div>
+<div id="touch"><canvas id="bot" width="320" height="240" aria-label="Touch screen of the console"></canvas><div id="ring"></div>
+<svg id="pen" viewBox="0 0 100 150" aria-hidden="true"><path d="M0 0 13 13 86 118Q92 130 82 137 72 143 64 133L6 20Z" fill="#fff" stroke="#06222b" stroke-width="3" stroke-linejoin="round"/><path d="M0 0 13 13 6 20Z" fill="#06222b"/><path d="M58 78 86 118Q92 130 82 137 72 143 64 133L43 91Z" fill="#ff8c1a"/></svg></div>
+<div class="side"><div class="four r"><button data-k="1024">X</button><button data-k="2048">Y</button><button data-k="1">A</button><button data-k="2">B</button></div></div>
+<div class="un"><button data-k="4">SELECT</button><button data-k="8">START</button></div></div></div>
+<div id="les"><h2 id="name">Load two tracks</h2><ol id="steps"></ol></div>
+<div id="ctl"><button id="prev">Back</button><button id="go">Pause</button><button id="next">Next</button><button id="snd" aria-pressed="false">Sound on</button><button id="try" aria-pressed="false">Try it yourself</button><p id="msg" role="status">Starting DJ3</p></div>
+</div></div></section>
+<section id="ref" class="band"><div class="in">
+<h2>Every button</h2>
+<div><table><thead><tr><th></th><th class="A">Deck A</th><th class="B">Deck B</th><th>Holding L (A) or R (B)</th></tr></thead><tbody>
+<tr><th>Play, pause</th><td>D-pad down</td><td>B</td><td>Roll</td></tr><tr><th>Sync</th><td>D-pad up</td><td>X</td><td>Hot cue 1</td></tr><tr><th>Loop 4 beats</th><td>D-pad right</td><td>A</td><td>Faster</td></tr><tr><th>Cue</th><td>D-pad left</td><td>Y</td><td>Slower</td></tr></tbody></table></div>
+<div><table><tbody>
+<tr><th>Circle pad</th><td>Left and right: crossfader. Up and down: filter.</td></tr><tr><th>L or R + circle pad</th><td>Scratch and filter that deck.</td></tr><tr><th>SELECT</th><td>Tap the tempo.</td></tr><tr><th>START</th><td>Menu and back.</td></tr><tr><th>ZL, ZR</th><td>Effects 1 and 2 while held. New 3DS only.</td></tr><tr><th>In the track list</th><td>D-pad moves, Y loads deck A, A loads deck B, X changes the order.</td></tr></tbody></table></div>
+<h2>Good to know</h2>
+<div><h3>On the SD card</h3><dl><div><dt><code>music</code></dt><dd>Your MP3 and WAV files, up to 700 in a folder. A deck holds about 8 minutes of a track.</dd></div><div><dt><code>3ds/dj3/samples</code></dt><dd>Your own pad sounds, named 01.wav to 16.wav.</dd></div><div><dt><code>3ds/dj3/rec</code></dt><dd>Your recorded mixes.</dd></div></dl></div>
+<div><h3>When something is off</h3><dl><div><dt>Two synced decks drift or clash</dt><dd>The beat grid is wrong. Under SETTINGS, GRID, tap the tempo and press BEAT 1 on the first beat of a bar.</dd></div><div><dt>The pitch fader does nothing</dt><dd>SYNC is lit. Switch it off to change the tempo by hand.</dd></div><div><dt>A beat is gone after a restart</dt><dd>Patterns are kept only if you save them: SEQ, TOOLS, SAVE.</dd></div><div><dt>DJ3 freezes</dt><dd>Hold the power button to switch off. What happened is in <code>3ds/dj3/log.txt</code>.</dd></div></dl></div>
+<div><h3>Play along with a pocket synth</h3><p>Under SETTINGS, CLOCK, tap LISTEN. The microphone follows clicks from another machine's sync output, played over a small speaker. Wear headphones on the 3DS, or it hears itself.</p></div>
+<div><h3>First start on your 3DS</h3><p>Hold SELECT while DJ3 opens. A test page checks sound, touch, buttons, SD card and microphone in about ten seconds.</p></div>
+</div></section>
+<section id="note" class="band"><div class="in"><p>The console above runs the same program as the 3DS version, with three generated songs. DJ3 has been tested on a PC and in an emulator, not yet on a real 3DS, where some pictures will move more slowly.</p></div></section>
+<script>
+{
+@@GUIDE@@
+const B64="@@WASM@@",$=i=>document.getElementById(i),SR=32728,N=512,calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const T=$('top').getContext('2d'),B=$('bot').getContext('2d'),say=t=>{if($('msg').textContent!==t)$('msg').textContent=t},keysEl=[...document.querySelectorAll('[data-k]')];
+let mod,base,m,act,li=0,want=null,run=!calm,trying=false,dead=false,was=performance.now(),rest=0,ac=null,gain,on=false,next=0,due=0,shown=-1,user={k:0,cx:0,cy:0,t:0,x:0,y:0},lift=false,fresh=0,tid=null,hold=0;
+$('nav').innerHTML=LESSONS.map((l,i)=>`<button data-l="${i}">${l.name}</button>`).join('');
+const list=()=>{const l=LESSONS[li];$('name').textContent=l.name;$('steps').innerHTML=l.steps.map((s,i)=>`<li><button data-s="${i}">${s[0]}</button></li>`).join('');shown=-1;document.querySelectorAll('[data-l]').forEach((b,i)=>{b.setAttribute('aria-current',i===li);if(i===li){const n=$('nav');n.scrollTo({left:b.offsetLeft-n.offsetLeft-(n.clientWidth-b.offsetWidth)/2,behavior:calm?'auto':'smooth'})}})};
+const mark=s=>{if(s===shown)return;shown=s;[...$('steps').children].forEach((e,i)=>{e.className=i===s?'now':i<s?'was':'';e.firstChild.setAttribute('aria-current',i===s?'step':'false')})};
+const labels=()=>{$('go').textContent=run?'Pause':'Play';$('try').setAttribute('aria-pressed',trying);$('ctl').classList.toggle('free',trying);$('try').textContent=trying?'Back to lesson':'Try it yourself';say(trying?'You are playing. Use the touch screen and the buttons.':run?'':'Paused')};
+const jump=(l,s=0,play=true)=>{if(l!==li||!$('steps').children.length){li=l;list()}want=s;trying=false;if(play)run=true;user={k:0,cx:0,cy:0,t:0,x:0,y:0};const h='#'+LESSONS[li].id;if(location.hash!==h&&(l||location.hash))history.replaceState(null,'',h);mark(s);labels()};
+const start=()=>{const l=LESSONS[li];if(l.fresh)m=new Machine(mod);else{if(!base.ready){say('Getting two songs ready');base.prepare(40);if(!base.ready)return false}m=base}act=begin(m,l,want);want=null;rest=0;labels();return true};
+const take=()=>{if(trying||!act)return;trying=true;run=true;labels()};
+const put=(c,p,w)=>c.putImageData(new ImageData(new Uint8ClampedArray(m.x.memory.buffer,p,w*960).slice(),w,240),0,0);
+const block=()=>{const p=m.x.audio(N);return new Int16Array(m.x.memory.buffer,p,N*2)};
+const sound=(now,dt)=>{if(on&&ac.state==='running'){if(next<ac.currentTime+.01)next=ac.currentTime+.05;let g=0;while(next<ac.currentTime+.11&&g++<20){const a=block(),b=ac.createBuffer(2,N,SR),l=b.getChannelData(0),r=b.getChannelData(1);for(let i=0;i<N;i++){l[i]=a[i*2]/32768;r[i]=a[i*2+1]/32768}const s=ac.createBufferSource();s.buffer=b;s.connect(gain);s.start(next);next+=N/SR}due=0}else{due+=dt*SR;while(due>=N){block();due-=N}}};
+const hands=i=>{const k=trying?user.k:i.k;for(const b of keysEl){b.classList.toggle('on',!!(k&b.dataset.k));b.classList.toggle('soon',!trying&&!!(i.soon&b.dataset.k))}
+ const cx=trying?user.cx:i.cx,cy=trying?user.cy:i.cy,w=$('pad').clientWidth*.16/150;$('nub').style.transform=`translate(${cx*w}px,${-cy*w}px)`;$('nub').classList.toggle('on',!!(cx||cy));$('pad').classList.toggle('soon',!trying&&!!i.sx);
+ const s=$('touch').clientWidth/320,vis=!trying&&i.finger,p=`translate(${i.fx*s}px,${i.fy*s}px)`;$('pen').style.opacity=vis?1:0;if(!trying&&i.fx!==undefined){$('pen').style.transform=p+(i.t?'':' translate(5px,7px)');$('ring').style.transform=p}$('ring').style.opacity=!trying&&i.t?1:0};
+function tick(now){if(dead)return;requestAnimationFrame(tick);const dt=Math.min(.1,Math.max(0,(now-was)/1000));was=now;try{
+ if(want!==null){if(LESSONS[li].fresh&&want>3&&!hold){hold=1;say('Loading the songs');return}if(!start())return;hold=0}if(!base.ready)base.prepare(4);
+ if(!run){if(shown>=0&&!m.drawn){m.run(1/60,m.idle);put(T,m.x.top(),400);put(B,m.x.bottom(),320);m.drawn=1}return}
+ let i;if(trying){i=user;if(fresh)fresh--}else i=act.next(dt);
+ sound(now,dt);m.run(dt,i,false,8);if(trying&&lift&&!fresh){user.t=0;lift=false}
+ put(T,m.x.top(),400);put(B,m.x.bottom(),320);m.drawn=1;hands(i);
+ if(!trying){if(act.done){rest+=dt;if(rest>1.6){if(li+1<LESSONS.length)jump(li+1);else{run=false;labels();say('That was the last lesson. Pick any lesson above to see it again.');rest=0;want=null;act.done=false;act.over=true}}}else mark(act.s)}
+}catch(e){dead=true;say('The guide stopped: '+e.message+'. Reload the page to start again.')}}
+$('nav').onclick=e=>{const b=e.target.closest('[data-l]');if(b)jump(+b.dataset.l)};$('steps').onclick=e=>{const b=e.target.closest('[data-s]');if(b)jump(li,+b.dataset.s)};
+const now=()=>want??Math.min(act?act.s:0,LESSONS[li].steps.length-1);
+$('prev').onclick=()=>{const s=now();if(s)jump(li,s-1);else if(li)jump(li-1);else jump(0)};$('next').onclick=()=>{const s=now();if(s+1<LESSONS[li].steps.length)jump(li,s+1);else if(li+1<LESSONS.length)jump(li+1)};
+$('go').onclick=()=>{if(act&&act.over){jump(li);return}if(trying){run=!run;labels();return}run=!run;labels()};$('try').onclick=()=>trying?jump(li,Math.min(now(),LESSONS[li].steps.length-1)):take();
+$('snd').onclick=async()=>{if(!ac){ac=new(window.AudioContext||webkitAudioContext)({latencyHint:'interactive'});gain=ac.createGain();gain.connect(ac.destination)}on=!on;$('snd').setAttribute('aria-pressed',on);$('snd').textContent=on?'Sound off':'Sound on';gain.gain.value=on?1:0;try{await ac.resume()}catch{}};
+const press=(k,v)=>{user.k=v?user.k|k:user.k&~k};
+for(const b of keysEl){const k=+b.dataset.k;b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);take();press(k,1)};b.onpointerup=b.onpointercancel=()=>press(k,0);b.onkeydown=e=>{if(e.key===' '&&!e.repeat){e.preventDefault();take();press(k,1)}};b.onkeyup=e=>{if(e.key===' ')press(k,0)}}
+const at=e=>{const r=$('bot').getBoundingClientRect();user.x=Math.max(0,Math.min(319,(e.clientX-r.left)/r.width*320))|0;user.y=Math.max(0,Math.min(239,(e.clientY-r.top)/r.height*240))|0};
+$('bot').onpointerdown=e=>{e.preventDefault();if(tid!==null)return;tid=e.pointerId;$('bot').setPointerCapture(tid);take();at(e);user.t=1;lift=false;fresh=2};$('bot').onpointermove=e=>{if(e.pointerId===tid)at(e)};$('bot').onpointerup=$('bot').onpointercancel=e=>{if(e.pointerId===tid){tid=null;lift=true}};
+const P=$('pad');P.onpointerdown=e=>{P.setPointerCapture(e.pointerId);take();P.onpointermove(e)};P.onpointermove=e=>{if(!P.hasPointerCapture(e.pointerId))return;const r=P.getBoundingClientRect();let a=(e.clientX-r.left)/r.width*2-1,b=(e.clientY-r.top)/r.height*2-1;const d=Math.max(1,Math.hypot(a,b));user.cx=a/d*155|0;user.cy=-b/d*155|0};P.onpointerup=P.onpointercancel=()=>{user.cx=user.cy=0};
+const from=()=>Math.max(0,LESSONS.findIndex(l=>'#'+l.id===location.hash));addEventListener('hashchange',()=>{const l=from();if(l!==li)jump(l)});addEventListener('blur',()=>{user.k=0;user.cx=user.cy=0});
+li=from();list();mark(0);
+WebAssembly.compile(Uint8Array.from(atob(B64),c=>c.charCodeAt(0))).then(c=>{mod=c;base=new Machine(mod);base.load();jump(li,0,false);requestAnimationFrame(tick);window.guide={get m(){return m},get act(){return act},get base(){return base},get li(){return li},jump,LESSONS}}).catch(e=>say('The guide could not start: '+e.message));
+}
+</script></body></html>

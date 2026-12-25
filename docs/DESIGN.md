@@ -14,3 +14,6 @@ Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`
 - `OUT_MIDI`: the mixer treats it like OUT_SYNC without pulses (left = mono music, right = silent), then the engine calls `midi_render`, which writes the data signal to the right channel. The recording and the visuals still get the plain stereo master.
 - The engine calls `midi_init`, `midi_route` for C_MIDI, `midi_run` once per block next to `seq_run`, `midi_panic` on C_PANIC. Every note that goes to `syn_note` also goes to `midi_note`; when `midi_local(part)` is false the internal voice stays silent.
 - UI: output mode "MIDI cable" in Settings with a one-line explanation, and per synth part an "External" choice (off, channel 1-16, external only).
+
+## Flash safety (all visuals)
+At most 3 flashes a second, over the whole picture and in every eighth of it (4 x 2 tiles). A flash is a pair of opposite luminance changes of 10 % or more where the darker one is below 0.8. No full-screen beat strobes: move, grow or recolour instead. `tests/flash.c` measures it.

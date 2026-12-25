@@ -4,3 +4,4 @@ out/frames/
 *.o
 *.elf
 __pycache__/
+.tools/

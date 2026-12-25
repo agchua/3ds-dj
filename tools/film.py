@@ -1,8 +1,8 @@
 """python tools/film.py [seconds per piece] [index ...]   Draws the demo film with the real drawing code: out/demo.mp4 (1920x1080, 30 fps, with sound). Without indexes: all visuals."""
 import subprocess,sys,pathlib,os
 R=pathlib.Path(__file__).resolve().parent.parent; B=R/'build'; FF=os.environ.get('FFMPEG') or str(pathlib.Path.home()/'.stacher/ffmpeg.exe')
-inc=B/'web'; sets=[l[2:-1] for l in (inc/'viz_sets.inc').read_text().split()]
-src=['tests/film.c','platform/demo/demo.c',str(inc/'viz.c'),'core/gfx.c','core/mathx.c',*[f'core/viz_{s}.c' for s in sets]]
+inc=B/'web'; D=os.environ.get('SETDIR') or 'core'; sets=[l[2:-1] for l in (inc/'viz_sets.inc').read_text().split()]
+src=['tests/film.c','platform/demo/demo.c',str(inc/'viz.c'),'core/gfx.c','core/mathx.c',*[f'{D}/viz_{s}.c' for s in sets]]
 if subprocess.run([sys.executable,'tools/cc.py','film.exe',*src],cwd=R).returncode: sys.exit(1)
 if subprocess.run([sys.executable,'tools/cc.py','filmsound.exe','tests/film_sound.c','platform/demo/demo.c','core/mathx.c'],cwd=R).returncode: sys.exit(1)
 al=[l.split('|') for l in subprocess.run([str(B/'film.exe'),'list'],capture_output=True,text=True).stdout.splitlines()]

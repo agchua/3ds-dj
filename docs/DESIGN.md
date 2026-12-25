@@ -17,9 +17,19 @@ Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`
 
 ## Pocket sampler functions (punch.c, listen.c, seq.c, sampler.c)
 - Step locks live in spare bytes of `seq_cell`; the encoding is described at the top of `seq.c`. `C_SEQ_LOCK` sets them, `smp_hit` and `syn_lock` receive them.
-- The chain holds 128 entries of five pattern numbers and a bar count. Effects are stored per step with the PADS pattern. Song files are version 2; version 1 still loads.
+- The chain holds 128 entries of five pattern numbers and a bar count. Effects are stored per step with the PADS pattern. Song files are version 3; versions 1 and 2 still load.
 - `punch.c` keeps the last 2 seconds of the synth and pad buses (1 MB) and plays them back with moving read positions and 128-frame crossfades. 6/8 and retrigger are done in the sequencer.
 - `listen.c` finds onsets in the microphone signal and fits a line through them; the engine slews its own clock towards it and never jumps.
+
+## Beat machine functions (sampler.c, kits.c, seq.c, fx.c, ui_play.c)
+- Pads are numbered bank * 16 + 0..15. A pattern has 16 pad lanes; a map gives the pad of each lane, so 128 pads cost no more cells than 16.
+- A cell has a small time offset (1/126 step x 2, bit 0 = exactly on the grid). `C_LOOSE` scales it when it plays, so timing can be changed afterwards.
+- Knob recording: up to 48 lanes of one value per step, for parts, pads and effects; `seq_knob` in, `eng_auto` out.
+- Recall: the engine writes the master into a ring all the time. `C_RECALL` copies from the last bar line back.
+- Warp: overlapping pieces, placed so that hits are never cut or doubled. No Fourier transform, so sustained chords sound rougher than drums.
+- Kits are calculated on the loader thread by `kit_render` from tables, one pad after the other.
+- Memory: the sampler takes what is left, but leaves 11.5 MB for the visuals prepared in advance (`viz_threads`). About 60 MB on an Old 3DS: 132 s of mono samples, 20 s of recall.
+- Load with two tracks, four warped loops, the pattern, two effects and note repeat on the simulated Old 3DS: `python tests/sim_app/run.py mpc`.
 
 ## Flash safety (all visuals)
 At most 3 flashes a second, over the whole picture and in every eighth of it (4 x 2 tiles). A flash is a pair of opposite luminance changes of 10 % or more where the darker one is below 0.8. No full-screen beat strobes: move, grow or recolour instead. `tests/flash.c` measures it.

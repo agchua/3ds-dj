@@ -32,11 +32,11 @@ f32 pget(int ch, int p) { for (int i = 0; i < 8; i++) if (echo[i].ttl && echo[i]
 void pset(int ch, int p, f32 v) { int k = 0; for (int i = 0; i < 8; i++) { if (echo[i].ttl && echo[i].ch == ch && echo[i].p == p) { k = i; break; } if (echo[i].ttl < echo[k].ttl) k = i; } echo[k].ch = ch; echo[k].p = p; echo[k].v = v; echo[k].ttl = 8; eng_cmd(C_PARAM, ch, p, v); }
 
 // ---- pages
-static void (*const page_fn[PG_COUNT])(void) = { home_page, decks_page, mixer_page, loops_page, tricks_page, fx_page, music_page, keys_page, xy_page, sound_page, drums_page, sample_page, seq_page, punch_page, vis_page, apps_page, out_page, prefs_page, grid_page, clock_page, midi_page, help_page, power_page };
-static const char *const page_name[PG_COUNT] = { "", "DECKS", "MIXER", "LOOPS", "TRICKS", "FX", "MUSIC", "KEYS", "XY", "SOUND", "DRUMS", "SAMPLE", "SEQ", "PUNCH", "VISUAL", "APPS", "OUTPUT", "SETUP", "GRID", "CLOCK", "MIDI", "HELP", "POWER" };
+static void (*const page_fn[PG_COUNT])(void) = { home_page, decks_page, mixer_page, loops_page, tricks_page, fx_page, music_page, keys_page, xy_page, sound_page, drums_page, sample_page, seq_page, punch_page, vis_page, apps_page, out_page, prefs_page, grid_page, clock_page, midi_page, help_page, power_page, chop_page };
+static const char *const page_name[PG_COUNT] = { "", "DECKS", "MIXER", "LOOPS", "TRICKS", "FX", "MUSIC", "KEYS", "XY", "SOUND", "DRUMS", "SAMPLE", "SEQ", "PUNCH", "VISUAL", "APPS", "OUTPUT", "SETUP", "GRID", "CLOCK", "MIDI", "HELP", "POWER", "CHOP" };
 static const u8 nav_dj[] = { PG_DECKS, PG_MIXER, PG_LOOPS, PG_TRICKS, PG_FX, PG_MUSIC }, nav_play[] = { PG_KEYS, PG_XY, PG_SOUND, PG_DRUMS, PG_SAMPLE, PG_SEQ, PG_PUNCH }, nav_set[] = { PG_OUT, PG_PREFS, PG_GRID, PG_CLOCK, PG_MIDI, PG_HELP }, nav_misc[] = { PG_DECKS, PG_MIXER, PG_DRUMS, PG_VIS, PG_APPS, PG_POWER };
 static void let_go(void) { rel_fire(0); if (U.act) U.act = DEAD; }
-void go(int p) { let_go(); if (p == PG_HOME && U.page != PG_HOME) U.back = U.page; U.page = p; U.modal = NULL; }
+void go(int p) { let_go(); if (p == PG_HOME && U.page != PG_HOME) U.back = U.page; if (U.page == PG_CHOP && p != PG_CHOP) eng_cmd(C_AUDITION, 0, 0, 0); U.page = p; U.modal = NULL; }
 void open_modal(void (*fn)(void)) { let_go(); U.modal = fn; mgen++; }
 void lay(int var) { U.key = (u32)U.page | (u32)var << 5; if (U.draw && cc->key != U.key) { cc->key = U.key; memset(cc->h, 0, sizeof cc->h); g_clear(U.s, BG); U.npx += 76800; } }
 static void header(void) { // 14 px status line: both decks, or a message
@@ -45,9 +45,9 @@ static void header(void) { // 14 px status line: both decks, or a message
     if (fresh(x, 12, 158, 1, hi(3, (u32)lv))) { g_rect(U.s, x, 12, 158, 1, BG); g_rect(U.s, x, 12, lv, 1, DCOL(d)); }
     if (fresh(x, 0, 158, 12, hs(hs(hi(3, v->playing + 2u * v->loaded), v->loaded ? t->title : ""), b))) { g_rect(U.s, x, 0, 158, 12, BG); g_rect(U.s, x, 1, 11, 10, v->loaded ? DCOL(d) : PAN2); g_text(U.s, x + 3, 2, d ? "B" : "A", BG, 1); int w = g_textw(b, 1); if (v->playing) ic(IC_PLAY, x + 151 - w - 7, 6, DCOL(d), BG); g_text(U.s, x + 153 - w, 2, b, TXT, 1); tfit(x + 16, 2, 153 - 30 - w, v->loaded ? t->title : "no track", v->loaded ? TXT : SOFT, 0); } } }
 static void nav(void) {
-  const u8 *l = U.page <= PG_MUSIC ? nav_dj : U.page <= PG_PUNCH ? nav_play : U.page >= PG_OUT && U.page <= PG_HELP ? nav_set : nav_misc; int n = l == nav_play ? 7 : 6, w = 276 / n;
+  const u8 *l = U.page <= PG_MUSIC ? nav_dj : U.page <= PG_PUNCH || U.page == PG_CHOP ? nav_play : U.page >= PG_OUT && U.page <= PG_HELP ? nav_set : nav_misc; int n = l == nav_play ? 7 : 6, w = 276 / n;
   if (btni(1, 212, 42, 28, IC_HOME, NULL, WHT, 0) & EV_TAP) go(PG_HOME);
-  for (int i = 0; i < n; i++) if (btn(45 + i * w, 212, w - 1, 28, page_name[l[i]], NULL, WHT, U.page == l[i] ? ON : 0) & EV_TAP) { go(l[i]); return; } }
+  for (int i = 0; i < n; i++) if (btn(45 + i * w, 212, w - 1, 28, page_name[l[i]], NULL, WHT, U.page == l[i] || (U.page == PG_CHOP && l[i] == PG_SAMPLE) ? ON : 0) & EV_TAP) { go(l[i]); return; } }
 static void frame(void) { U.wi = 0; U.seen = false;
   if (U.modal) { U.key = 31u | (mgen & 127) << 5 | 1u << 13; if (U.draw && cc->key != U.key) { cc->key = U.key; memset(cc->h, 0, sizeof cc->h); u16 *p = U.s->px; for (int i = U.s->w * U.s->h; i--; p++) *p = (u16)(*p >> 2 & 0x39E7); U.npx += 76800; } U.modal(); return; }
   int p = U.page; page_fn[p](); if (U.page != p || U.modal) return; if (p != PG_DECKS && p != PG_HOME) header(); if (p != PG_HOME) nav(); }

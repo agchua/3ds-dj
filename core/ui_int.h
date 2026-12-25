@@ -16,7 +16,7 @@
 #define WHT RGB(208,216,224)
 #define RED RGB(248,56,48)
 #define DCOL(d) ((d) ? CYA : ORA)
-enum { PG_HOME, PG_DECKS, PG_MIXER, PG_LOOPS, PG_TRICKS, PG_FX, PG_MUSIC, PG_KEYS, PG_XY, PG_SOUND, PG_DRUMS, PG_SAMPLE, PG_SEQ, PG_PUNCH, PG_VIS, PG_APPS, PG_OUT, PG_PREFS, PG_GRID, PG_CLOCK, PG_MIDI, PG_HELP, PG_POWER, PG_COUNT };
+enum { PG_HOME, PG_DECKS, PG_MIXER, PG_LOOPS, PG_TRICKS, PG_FX, PG_MUSIC, PG_KEYS, PG_XY, PG_SOUND, PG_DRUMS, PG_SAMPLE, PG_SEQ, PG_PUNCH, PG_VIS, PG_APPS, PG_OUT, PG_PREFS, PG_GRID, PG_CLOCK, PG_MIDI, PG_HELP, PG_POWER, PG_CHOP, PG_COUNT };
 enum { EV_DOWN = 1, EV_MOVE = 2, EV_TAP = 4 /*released inside*/, EV_HOLD = 8 /*once, after half a second*/, EV_OFF = 16 /*released anywhere*/, EV_ON = 32 /*still held*/ };
 enum { ON = 1, WEAK = 2, BIG = 4, TINT = 8 /*accent coloured text while off*/ };
 enum { IC_PLAY = 1, IC_PAUSE, IC_HOME, IC_DISC, IC_KEYS, IC_PADS, IC_SEQ, IC_EYE, IC_GAME, IC_GEAR, IC_POWER, IC_STAR, IC_REC };
@@ -62,7 +62,7 @@ static inline u32 hs(u32 h, const char *s) { while (s && *s) h = (h ^ (u8)*s++) 
 static inline u32 hf(u32 h, f32 v) { return hi(h, (u32)(i32)(v * 512)); }
 char *sx_cat(char *end, const char *s); char *sx_time(char *d, i32 sec);
 void home_page(void); void decks_page(void); void mixer_page(void); void loops_page(void); void tricks_page(void); void fx_page(void); void music_page(void);
-void keys_page(void); void xy_page(void); void sound_page(void); void drums_page(void); void sample_page(void); void seq_page(void); void punch_page(void);
+void keys_page(void); void xy_page(void); void sound_page(void); void drums_page(void); void sample_page(void); void seq_page(void); void punch_page(void); void chop_page(void);
 void vis_page(void); void apps_page(void); void out_page(void); void prefs_page(void); void grid_page(void); void clock_page(void); void midi_page(void); void help_page(void); void power_page(void);
 void ui_dj_init(void); void ui_list_init(void); void ui_apps_init(void); void ui_vis_tick(void); void deck_zoom(int d, int x, int y, int w, int h); void ui_exit(void); void latch_clear(void);
 f32 ui_depth(void); // 3D depth chosen in the settings, 0..1; multiply with the console's slider

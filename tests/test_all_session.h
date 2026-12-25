@@ -50,7 +50,7 @@ static void s_tempo(void) {
 }
 static void s_fx(void) {
   begin("effects"); C(C_FX_TYPE, 1, FX_REVERB, 0); C(C_FX_ASSIGN, 1, 2, 0); C(C_FX_ASSIGN, 0, 1, 0);
-  for (int t = 0; t < FX_COUNT; t++) { keep(0, 20); keep(1, 20); bool r = t == FX_CRUSH || t == FX_GATE || t == FX_NOISE || t == FX_RINGMOD || t == FX_ROLL; if (r) rough(fx_name[t]); C(C_FX_TYPE, 0, t, 0); C(C_FX_BEATS, 0, 0, t == FX_ECHO ? .75f : 1); par(CH_FX0, P_FXA, .5f); par(CH_FX0, P_FXB, .5f); par(CH_FX0, P_WET, .5f); C(C_FX_ON, 0, 1, 0); if (t & 1) C(C_FX_ON, 1, 1, 0); beats(2); slide(CH_FX0, P_FXA, .5f, .8f, 1); slide(CH_FX0, P_WET, .5f, .9f, 1); C(C_FX_ON, 0, 0, 0); C(C_FX_ON, 1, 0, 0); beats(r ? 3 : 2); if (r) smooth(); }
+  for (int t = 0; t < FX_COUNT; t++) { keep(0, 20); keep(1, 20); bool r = t == FX_CRUSH || t == FX_GATE || t == FX_NOISE || t == FX_RINGMOD || t == FX_ROLL || t == FX_DRIVE; if (r) rough(fx_name[t]); printf("       %s at %.2f s\n", fx_name[t], (double)goal * BLK / SR); C(C_FX_TYPE, 0, t, 0); C(C_FX_BEATS, 0, 0, t == FX_ECHO ? .75f : 1); par(CH_FX0, P_FXA, .5f); par(CH_FX0, P_FXB, .5f); par(CH_FX0, P_WET, .5f); C(C_FX_ON, 0, 1, 0); if (t & 1) C(C_FX_ON, 1, 1, 0); beats(2); slide(CH_FX0, P_FXA, .5f, .8f, 1); slide(CH_FX0, P_WET, .5f, .9f, 1); C(C_FX_ON, 0, 0, 0); C(C_FX_ON, 1, 0, 0); beats(r ? 3 : 2); if (r) smooth(); }
   C(C_FX_ASSIGN, 0, 16, 0); C(C_FX_TYPE, 0, FX_ECHO, 0); C(C_FX_ON, 0, 1, 0); beats(3); C(C_FX_ON, 0, 0, 0); C(C_FX_ASSIGN, 0, 3, 0); beats(4);
 }
 static void s_seq(void) {
@@ -113,7 +113,7 @@ static void s_chaos(int blocks) {
   while (done < end) {
     if (hold-- <= 0) { hold = (int)(mx_rand(&r) % 12); in.touch = mx_rand(&r) % 3 != 0; in.tx = (i16)(mx_rand(&r) % 320); in.ty = (i16)(mx_rand(&r) % 240); in.held = mx_rand(&r) % 4 ? 0 : 1u << (mx_rand(&r) % 16) & 0xCFFF; in.cx = (i16)(mx_rand(&r) % 5 ? 0 : (int)(mx_rand(&r) % 300) - 150); in.cy = (i16)(mx_rand(&r) % 5 ? 0 : (int)(mx_rand(&r) % 300) - 150); }
     in.us += 16700; ui_input(&in); surf_t b = { scr[n & 1], 320, 240 }; ui_draw(&b);
-    int op = 1 + (int)(mx_rand(&r) % (C_COUNT - 1)); f32 x = mx_rand(&r) % 9 ? mx_randf(&r) * (mx_rand(&r) % 3 ? 2 : 200) : mx_rand(&r) % 2 ? NAN : 1e30f; int q = op == C_PARAM ? (int)(mx_rand(&r) % P_COUNT) : (int)(mx_rand(&r) % 20) - 1; if (op != C_REC && op != C_OUTMODE) C(op, (int)(mx_rand(&r) % 13) - 1, q, x);
+    int op = 1 + (int)(mx_rand(&r) % (C_COUNT - 1)); f32 x = mx_rand(&r) % 9 ? mx_randf(&r) * (mx_rand(&r) % 3 ? 2 : 200) : mx_rand(&r) % 2 ? NAN : 1e30f; int q = op == C_PARAM ? (int)(mx_rand(&r) % P_COUNT) : (int)(mx_rand(&r) % 20) - 1; if (op != C_REC && op != C_OUTMODE) C(op, (int)(mx_rand(&r) % (mx_rand(&r) % 4 ? 13 : 131)) - 1, mx_rand(&r) % 5 ? q : q * 256 + (int)(mx_rand(&r) % 70), x);
     if (n % 60 == 0) loader_request((int)(mx_rand(&r) & 1), mx_rand(&r) % 5 ? (snprintf((char *)tp, 200, "sdmc:/music/%s", SONG[mx_rand(&r) % NSONG].file), (char *)tp) : "sdmc:/music/missing.mp3");
     n++; look_view(); vbeat = -1e18; ev_wait(&e_done, 2);
   }

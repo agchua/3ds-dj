@@ -1,4 +1,4 @@
-// Start-up order for every platform. The platform calls arena_init(memory, bytes) first (40 MB on the console), then app_init().
+// Start-up order for every platform. The platform calls arena_init(memory, bytes) first (about 60 MB on an Old 3DS), then app_init().
 #include "dj.h"
 #define MB (1u << 20)
 void app_init(void);

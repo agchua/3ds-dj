@@ -10,11 +10,15 @@ typedef struct { u8 trig, pitch, start, filter; } seq_cell;
 // filter: 0 own. Pads and drums: 1 + half percent. Synth: 128 + chord (1 triad 2 seventh 3 major seventh) + 4 * cutoff (1..31, 0 = own)
 // A drum's or synth's filter lock moves the filter of its whole part until the next note
 #define SEQ_LINK (1 << 25)                 // add to b of C_SEQ_CELL: sets trig bit 7
-// b of C_SEQ_CLEAR: 0 = clear the current pattern of the part, or one of these. voice = drum voice or pad, note for synth parts
+// b of C_SEQ_CLEAR: 0 = clear the current pattern of the part, or one of these. voice = drum voice or pad 0..127, note for synth parts
 #define SEQ_EUCLID(hits, rot, voice) (1 | (hits) << 8 | (voice) << 16 | (rot) << 24)  // replaces that lane
 #define SEQ_RANDOM(seed) (2 | (seed) << 8)  // f = density 0..1 (0 = 0.5), seed 0 = a new one every time (1..65535)
 #define SEQ_FACTORY(pat) (3 | (pat) << 8)   // reload factory pattern 0..11 into the current pattern (synth parts and drums; does nothing for pads)
 #define SEQ_COPY(pat) (4 | (pat) << 8)      // copy pattern pat of the same part into the current one
+#define SEQ_KNOBS 5                         // the recorded knobs of all current patterns
+#define SEQ_DOUBLE 6                        // twice as long, the second half is a copy of the first
+void seq_knob(int ch, int p, f32 v);        // audio thread: the user moves a control; recorded while the sequencer records
+void eng_auto(int ch, int p, f32 v); f32 eng_param(int ch, int p); // engine.c: a recorded knob moves; value now
 // b of C_ARP: mode | rate << 8 | octaves << 16. rate 0 = 1/16, then 1/8, 1/8 triplet, 1/16, 1/16 triplet, 1/32, 1/4. octaves 0 = 2, else 1..3
 #define SEQ_ARP(mode, rate, oct) ((mode) | (rate) << 8 | (oct) << 16)
 extern const char *const seq_scale_name[8];

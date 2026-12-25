@@ -17,16 +17,18 @@ static void note(int part, int n, f32 vel, int o) {
   if (vel > 0) { on_cnt[part][n]++; on_t[part][n] = now + o; } else on_cnt[part][n] = 0;
 }
 static int last_drum; void syn_note(int p, int n, f32 v, int o) { if (p == 3) last_drum = n; note(p, n, v, o); }
-static u16 loop_pads, loop_live, unmarked; // a little model of the sampler: pads in loop mode toggle on a live press and restart on a sequenced hit
-void smp_pad(int p, f32 v, int o) { bool sq = o >= SMP_SEQ; if (sq) o -= SMP_SEQ; note(4, p, v, o); if (v > 0) { u16 k = 1u << p; if (!sq) unmarked |= k; if (loop_pads & k) loop_live = !sq && loop_live & k ? loop_live & ~k : loop_live | k; } }
-static u32 locks[4096]; static int nlock; static f32 cutoff[4] = { -1, -1, -1, -1 }; static int fx_log[256], nfx; static i64 fx_at[256]; static u8 psets[16][SMP_NPSET]; static int put_n;
+static u32 loop_pads, loop_live, unmarked; // a little model of the sampler: pads in loop mode toggle on a live press and restart on a sequenced hit
+void smp_pad(int p, f32 v, int o) { bool sq = o >= SMP_SEQ; if (sq) o -= SMP_SEQ; note(4, p, v, o); if (v > 0) { u32 k = p < 32 ? 1u << p : 0; if (!sq) unmarked |= k; if (loop_pads & k) loop_live = !sq && loop_live & k ? loop_live & ~k : loop_live | k; } }
+static u32 locks[4096]; static int nlock; static f32 cutoff[4] = { -1, -1, -1, -1 }; static int fx_log[256], nfx; static i64 fx_at[256]; static u8 psets[NPADS][SMP_NPSET]; static int put_n;
 void smp_hit(int p, f32 v, int o, u32 k) { if (v > 0 && nlock < 4096) locks[nlock++] = k; smp_pad(p, v, o); }
 void smp_get_set(int i, u8 *b) { memcpy(b, psets[i], SMP_NPSET); } void smp_put_set(int i, const u8 *b) { memcpy(psets[i], b, SMP_NPSET); put_n++; }
 void syn_lock(int p, f32 v) { cutoff[p] = v; } void punch_set(int fx, int o) { if (nfx < 256) fx_log[nfx] = fx, fx_at[nfx++] = now + o; }
 void smp_view(eng_view *v) { v->pad_on = loop_live; for (int i = 0; i < 16; i++) v->pad_mode[i] = loop_pads >> i & 1 ? 2 : 0; }
+bool smp_looping(int p) { return p < 32 && loop_live >> p & 1; } static u8 kits[NBANK]; static int kit_n; int smp_kit(int b) { return kits[b]; } void smp_cmd(int op, int a, int b, f32 f) { if (op == C_KIT && f == 1) kits[a] = (u8)(b + 1), kit_n++; }
+static f32 pv[NCH][P_COUNT]; static int autos; void eng_auto(int c, int p, f32 v) { pv[c][p] = v; autos++; } f32 eng_param(int c, int p) { return pv[c][p]; } static void turn(int c, int p, f32 v) { seq_knob(c, p, v); pv[c][p] = v; }
 void midi_note(int p, int n, f32 v, int o) { (void)o; midi_on[p][n] = v > 0; }
 bool midi_local(int p) { return local_[p]; }
-static u8 file[300000]; static u32 fsize; static bool fail_write; static u32 fail_read_at = ~0u;
+static u8 file[500000]; static u32 fsize; static bool fail_write; static u32 fail_read_at = ~0u;
 int hal_open(const char *p, int w) { (void)p; if (w == 1) fsize = 0; else if (!fsize) return -1; return 3; }
 i32 hal_read(int fd, u32 o, void *b, u32 n) { (void)fd; if (o >= fail_read_at) return -1; if (o >= fsize) return 0; if (n > fsize - o) n = fsize - o; memcpy(b, file + o, n); return n; }
 i32 hal_write(int fd, u32 o, const void *b, u32 n) { (void)fd; if (fail_write) return -1; memcpy(file + o, b, n); if (o + n > fsize) fsize = o + n; return n; }
@@ -205,13 +207,57 @@ static void t_groove(void) { // step locks, chain, recorded effects, 6/8, retrig
   ladder(); go(120, 1.4); nl = 0; seq_cmd(C_PUNCH, 0, PU_RETRIG, 0); go(120, 1); CHECK(nl == 4 && lg[0].note == 0 && lg[3].note == 3, "retrigger %d", lg[0].note); seq_cmd(C_PUNCH, 0, 0, 0); nl = 0; go(120, 0.5); CHECK(lg[0].note == 10, "afterwards step %d", lg[0].note);
   // song file: everything back, files of version 1 still load
   fresh(0); step(4, 3, 9, 0.8f); seq_cmd(C_SEQ_LOCK, 4, 3 | 9 << 8 | 2 << 16, 0.7f); seq_cmd(C_CHAIN, CHAIN_ADD, 3, 0); S_fx(); for (int i = 0; i < 16; i++) for (int j = 0; j < SMP_NPSET; j++) psets[i][j] = (u8)(i * 7 + j); u32 cell0 = seq_cell_get(4, 3, 9); CHECK(!seq_save("x"), "save");
-  memset(psets, 0, sizeof psets); put_n = 0; seq_init(); CHECK(!seq_load("x"), "load"); blk(0); { u8 e[6] = { 0 }; CHECK(put_n == 16 && psets[5][3] == 38 && seq_cell_get(4, 3, 9) == cell0 && seq_chain_get(0, e) == 1 && e[5] == 3 && seq_punch_get(2) == PU_OCTUP, "song: pads %d cell %x", put_n, seq_cell_get(4, 3, 9)); }
-  { u32 n = 1 + 6 * file[113] + 16 * 32 + 16 * SMP_NPSET; memmove(file + 113, file + 113 + n, fsize - 113 - n); fsize -= n; u32 by = fsize - 16, c = ~0u; for (u32 i = 16; i < fsize; i++) { c ^= file[i]; for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320u & (0u - (c & 1))); } c = ~c; file[4] = 1; memcpy(file + 8, &by, 4); memcpy(file + 12, &c, 4); // the same song as version 1 wrote it
-    put_n = 0; seq_init(); int r = seq_load("x"); blk(0); u8 e[6]; CHECK(!r && !put_n && seq_cell_get(4, 3, 9) == cell0 && !seq_chain_get(0, e) && !seq_punch_get(2), "version 1: %d", r); }
+  memset(psets, 0, sizeof psets); put_n = 0; seq_init(); CHECK(!seq_load("x"), "load"); blk(0); { u8 e[6] = { 0 }; CHECK(put_n == NPADS && psets[5][3] == 38 && seq_cell_get(4, 3, 9) == cell0 && seq_chain_get(0, e) == 1 && e[5] == 3 && seq_punch_get(2) == PU_OCTUP, "song: pads %d cell %x", put_n, seq_cell_get(4, 3, 9)); }
+}
+static void t_mpc(void) {
+  const double one = 0.25 / B(120);
+  // pads of all banks: 16 different ones fit, the 17th is reported
+  fresh(0); eng_view v = { 0 }; for (int i = 0; i < 17; i++) step(4, i, i * 7, 0.8f); seq_view(&v); int found = 0; for (int i = 0; i < 17; i++) found += (seq_cell_get(4, i, i * 7) & 1); CHECK(found == 16 && v.seq_lost == 1, "%d pads, %d lost", found, v.seq_lost);
+  seq_cmd(C_SEQ_LEN, 4, 128, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 4.1); int ok = 0; for (int i = 0; i < nl; i++) if (lg[i].vel > 0) ok += lg[i].part == 4 && lg[i].note == ok * 7; CHECK(ok == 16, "%d in order", ok); seq_cmd(C_BANK, 1, 0, 0); CHECK(seq_pattern(4, 3) == 1u << 5 && !seq_pattern(4, 1), "bank view %x %x", seq_pattern(4, 3), seq_pattern(4, 1));
+  // a pad held in bank C is recorded with its length and released as itself
+  fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); go(120, 0.01); seq_cmd(C_PAD, 35, 0, 0.8f); go(120, 1); seq_cmd(C_PAD, 35, 0, 0); go(120, 0.3); seq_cmd(C_SEQ_REC, 0, 0, 0); CHECK(seq_cell_get(4, 0, 35) & 1 && (seq_cell_get(4, 2, 35) & 129) == 128, "held pad"); nl = 0; go(120, 4); int on = 0, off = 0; for (int i = 0; i < nl; i++) if (lg[i].note == 35) { if (lg[i].vel > 0) on++; else off++; } CHECK(on == 1 && off >= 1, "%d on %d off", on, off);
+  // 8 bars
+  fresh(0); seq_cmd(C_SEQ_LEN, 3, 128, 0); step(3, 127, 2, 0.8f); step(3, 0, 1, 0.8f); seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 31.9); CHECK(ons(3) == 2 && fabs(lg[nl - 1].t - 127 * one) < 2, "last step of 8 bars");
+  fresh(0); step(2, 3, 40, 0.5f); seq_cmd(C_SEQ_CLEAR, 2, SEQ_DOUBLE, 0); seq_view(&v); CHECK(v.pat_len[2] == 32 && seq_cell_get(2, 19, 0) == seq_cell_get(2, 3, 0), "double");
+  // loose timing: notes played beside the grid come back where they were played, scaled by the amount
+  double err[3] = { 0 }; int cntn[3] = { 0 };
+  for (int q = 0; q < 3; q++) { f32 am = q * 0.5f; fresh(0); seq_cmd(C_LOOSE, 0, 0, am); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); static double want[8]; double play[8]; int nw = 0; i64 t0 = 0; (void)t0;
+    for (int b = 0; b < 250; b++) { for (int k = 0; k < 8; k++) { play[k] = k * 0.5 + (k & 1 ? 0.07 : k ? -0.06 : 0.02); if (beat <= play[k] && beat + B(120) * BLK > play[k]) { double g = k * 0.5; want[nw++] = g + (beat - g) * (double)am; seq_live(3, k, 0.8f); } } blk(B(120)); }
+    seq_cmd(C_SEQ_REC, 0, 0, 0); while (beat < 3.9) blk(B(120)); nl = 0; i64 n0 = now; double b0 = beat; while (beat < 7.8) blk(B(120));
+    for (int i = 0; i < nl; i++) if (lg[i].vel > 0) { double at = b0 + (lg[i].t - n0) * B(120) - 4; int k = lg[i].note; double e = fabs(at - want[k]) / B(120); if (e > err[q]) err[q] = e; cntn[q]++; } }
+  printf("timing as played: %d %d %d hits, off by %.0f, %.0f and %.0f frames at 0, 50 and 100 %%\n", cntn[0], cntn[1], cntn[2], err[0], err[1], err[2]); for (int q = 0; q < 3; q++) CHECK(cntn[q] == 8 && err[q] < 40, "loose %d", q);
+  // note repeat: on the grid at every rate, stops with the key, recorded so that it plays back the same
+  static const double rr[9] = { 1, 1, .5, 1 / 3., .25, 1 / 6., .125, 1 / 12., .0625 };
+  for (int q = 1; q <= 8; q++) { fresh(0); seq_cmd(C_REPEAT, 0, q, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); blk(B(120)); seq_live(3, 5, 0.8f); seq_live(4, 70, 0.8f); go(120, 1.95); seq_live(3, 5, 0); seq_live(4, 70, 0); seq_cmd(C_REPEAT, 0, 0, 0); seq_cmd(C_SEQ_REC, 0, 0, 0);
+    int a = 0, b = 0, late = 0; double e = 0; for (int i = 0; i < nl; i++) if (lg[i].vel > 0) { if (lg[i].part == 3) a++; else b++; double x = lg[i].t * B(120) / rr[q], d = fabs(x - rint(x)) * rr[q] / B(120); if (i > 1 && d > e) e = d; if (d > 2) late++; }
+    int wantn = (int)(2 / rr[q] + 0.01); go(120, 1.99); nl = 0; i64 t0 = now; double bb = beat; go(120, 2.03); int c = 0; double e2 = 0; for (int i = 0; i < nl; i++) if (lg[i].vel > 0 && lg[i].part == 3) { c++; double x = (bb + (lg[i].t - t0) * B(120)) / rr[q], d = fabs(x - rint(x)) * rr[q] / B(120); if (d > e2) e2 = d; }
+    CHECK(a == wantn && b == wantn && late <= 2 && abs(c - wantn) <= 1 && e2 < 60, "repeat %d: %d %d of %d, off by %.1f, played back %d off by %.0f", q, a, b, wantn, e, c, e2); }
+  printf("note repeat: 8 rates on the grid, recorded and played back\n");
+  // knobs: recorded, played back, untouched after stop
+  fresh(0); pv[CH_PADS][P_FILTER] = 0.5f; seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); blk(B(120)); while (beat < 3.95) { turn(CH_PADS, P_FILTER, (f32)(beat / 4)); blk(B(120)); } seq_cmd(C_SEQ_REC, 0, 0, 0); while (beat < 5) blk(B(120)); double ke = 0; while (beat < 7.6) { blk(B(120)); double d = fabs((double)pv[CH_PADS][P_FILTER] - (beat - 4) / 4); if (d > ke) ke = d; }
+  seq_view(&v); int kn = v.knobs; autos = 0; seq_cmd(C_SEQ_RUN, 0, 0, 0); blk(B(120)); CHECK(kn == 1 && ke < 0.08 && pv[CH_PADS][P_FILTER] == 0.5f, "knob: %d lanes, off by %.3f, back to %.2f", kn, ke, (double)pv[CH_PADS][P_FILTER]); printf("knob recording: off by %.3f at most, back to its place at the stop\n", ke);
+  seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 1); turn(CH_PADS, P_FILTER, 0.9f); blk(B(120)); CHECK(pv[CH_PADS][P_FILTER] == 0.9f, "the finger wins"); seq_cmd(C_SEQ_CLEAR, 0, SEQ_KNOBS, 0); blk(B(120)); seq_view(&v); CHECK(!v.knobs && pv[CH_PADS][P_FILTER] == 0.9f, "knobs cleared");
+  // undo
+  fresh(0); step(3, 0, 1, 0.8f); step(4, 2, 50, 0.8f); seq_cmd(C_SEQ_CLEAR, 4, 0, 0); CHECK(!(seq_cell_get(4, 2, 50) & 1), "clear"); seq_cmd(C_SEQ_UNDO, 0, 0, 0); CHECK(seq_cell_get(4, 2, 50) & 1 && seq_cell_get(3, 0, 1) & 1, "undo"); seq_cmd(C_SEQ_UNDO, 0, 0, 0); CHECK(!(seq_cell_get(4, 2, 50) & 1), "redo");
+  // recall: played without recording
+  for (int running = 0; running < 2; running++) { fresh(0); go(120, 0.37); if (running) { seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 4 - beat + 0.001); } double b0 = beat; for (int k = 0; k < 6; k++) { while (beat < b0 + k * 0.5) blk(B(120)); seq_live(3, k, 0.8f); seq_live(4, 40 + k, 0.7f); if (k == 1) seq_live(0, 60, 0.7f); if (k == 3) seq_live(0, 60, 0); } seq_cmd(C_SEQ_RECALL, 0, 0, 0); int good = 0; for (int k = 0; k < 6; k++) good += (seq_cell_get(3, k * 2, k) & 1) + (seq_cell_get(4, k * 2, 40 + k) & 1); CHECK(good == 12 && seq_cell_get(0, 2, 0) & 1 && seq_cell_get(0, 4, 0) & 128, "recall %d: %d of 12", running, good); }
+  // storm
+  fresh(0); seq_cmd(C_LOOSE, 0, 0, 1); for (int i = 0; i < 60000; i++) { int q = R(40), p = R(5), k = p == 4 ? R(128) : p == 3 ? R(16) : 30 + R(50); if (q < 8) seq_live(p, k, q & 1 ? 0 : 0.8f); else if (q == 9) seq_cmd(C_REPEAT, 0, R(9), 0); else if (q == 10) seq_cmd(C_SEQ_REC, 0, 2, 0); else if (q == 11 && !R(8)) seq_cmd(C_SEQ_RUN, 0, 2, 0); else if (q == 12) seq_cmd(C_SEQ_UNDO, 0, R(2), 0); else if (q == 13 && !R(6)) seq_cmd(C_SEQ_RECALL, 0, 0, 0); else if (q == 14) turn(R(NCH), R(P_COUNT), R(100) * 0.01f); else if (q == 15) seq_cmd(C_SEQ_PAT, p, R(16), 0); else if (q == 16) seq_cmd(C_SEQ_LEN, p, 1 + R(128), 0); else if (q == 17 && !R(4)) seq_cmd(C_SEQ_CLEAR, p, R(7) | R(1 << 20) << 8, 0.5f); else if (q == 18) seq_cmd(C_LOOSE, 0, 0, R(3) * 0.5f); else if (q == 19 && !R(9)) seq_cmd(C_ALLOFF, p, 0, 0); else if (q == 20) beat += R(20) ? 0 : R(9) - 4; if (nl > 300000) nl = 0; blk(B(80 + R(90))); }
+  for (int p = 0; p < 5; p++) for (int i = 0; i < 128; i++) if (p != 3) seq_live(p, i, 0); seq_cmd(C_SEQ_RUN, 0, 0, 0); seq_cmd(C_PANIC, 0, 0, 0); blk(B(120)); blk(B(120)); int left = 0; for (int p = 0; p < 3; p++) for (int i = 0; i < 128; i++) left += on_cnt[p][i]; CHECK(!left, "%d notes hang after the storm", left);
+}
+static void t_old(void) { // a real file of the version before, written by that version
+  FILE *f = fopen("tests/song_v2.dat", "rb"), *t = fopen("tests/song_v2.txt", "r"); CHECK(f && t, "the old song is missing"); if (!f || !t) return; fresh(0); fsize = (u32)fread(file, 1, sizeof file, f); int e = seq_load("x"); blk(B(120)); int bad = 0; unsigned w; for (int p = 0; p < 5; p++) for (int s = 0; s < 32; s++) for (int q = 0; q < 16; q++) { if (fscanf(t, "%u", &w) != 1 || w != seq_cell_get(p, s, q)) bad++; } fclose(f); fclose(t);
+  eng_view v = { 0 }; seq_view(&v); u8 c[6]; CHECK(!e && !bad && v.pattern[4] == 3 && v.pattern[0] == 5 && v.pat_len[4] == 32 && v.chain_n == 2 && seq_chain_get(1, c) == 2 && c[5] == 3 && psets[7][3] == 66 && psets[7][9] == 0, "old song: %d, %d cells differ", e, bad); printf("a song of the version before: all 2560 cells the same\n");
+  u32 cell0 = seq_cell_get(4, 3, 9);
+  { u32 n = 1 + 6 * file[113] + 16 * 32 + 16 * SMP_NPSET1; memmove(file + 113, file + 113 + n, fsize - 113 - n); fsize -= n; u32 by = fsize - 16, c = ~0u; for (u32 i = 16; i < fsize; i++) { c ^= file[i]; for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320u & (0u - (c & 1))); } c = ~c; file[4] = 1; memcpy(file + 8, &by, 4); memcpy(file + 12, &c, 4); // the same song as version 1 wrote it
+    put_n = 0; seq_init(); int r = seq_load("x"); blk(0); u8 e[6]; CHECK(!r && !put_n && seq_cell_get(4, 3, 9) == cell0 && !seq_chain_get(0, e), "version 1: %d", r); }
+  // and the new format with everything in it
+  seq_cmd(C_SEQ_CLEAR, 4, 0, 0);
+  seq_cmd(C_LOOSE, 0, 0, 0.5f); kits[2] = 4; seq_cmd(C_SEQ_LEN, 4, 128, 0); step(4, 100, 90, 0.8f); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); go(120, 0.3); turn(CH_FX1, P_WET, 0.7f); seq_live(3, 7, 0.8f); go(120, 0.3); seq_cmd(C_SEQ_RUN, 0, 0, 0); u32 c1 = seq_cell_get(4, 100, 90); CHECK(!seq_save("x"), "save"); printf("song file: %u bytes\n", fsize); fresh(0); kits[2] = 0; CHECK(!seq_load("x"), "load"); blk(0); seq_view(&v); CHECK(c1 & 1 && seq_cell_get(4, 100, 90) == c1 && v.knobs == 1 && v.loose == 0.5f && kits[2] == 4 && v.pat_len[4] == 128, "new song file");
 }
 int main(void) {
-  static u64 mem[40000]; arena_init(mem, sizeof mem); u32 a = arena_left(); seq_init(); printf("arena used: %u bytes\n", a - arena_left());
-  t_timing(); t_clock(); t_notes(); t_live(); t_make(); t_storm(); t_file(); t_review(); t_groove();
+  static u64 mem[110000]; arena_init(mem, sizeof mem); u32 a = arena_left(); seq_init(); printf("arena used: %u bytes\n", a - arena_left());
+  t_timing(); t_clock(); t_notes(); t_live(); t_make(); t_storm(); t_file(); t_review(); t_groove(); t_mpc(); t_old();
   CHECK(!bad_off && !bad_order && !bad_note, "offsets %d order %d values %d", bad_off, bad_order, bad_note);
   printf(fails ? "%d FAILED\n" : "seq: all passed\n", fails); return fails != 0;
 }

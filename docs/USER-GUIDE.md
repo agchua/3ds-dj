@@ -1,5 +1,5 @@
 # DJ3 user guide
-Not tried on a real console yet: everything here was checked on a PC, in the browser build and in an emulator. Installing is in the [README](../README.md).
+The first version runs on a real Old 3DS. The beat machine functions below (banks, kits, KEEP, CHOP, WARP, REPEAT, long patterns, new effects) were checked on a PC, in the browser build and in an emulator, not on a console yet. Installing is in the [README](../README.md).
 
 ## First mix in five steps
 1. Put music in `sdmc:/music`, start DJ3, tap **MUSIC**, choose a track, load it on deck A. Load another one on deck B.
@@ -30,16 +30,33 @@ The D-pad belongs to deck A, the A B X Y buttons to deck B.
 ## Pages
 | Group | Pages |
 |---|---|
-| DJ | **DECKS** platters (SCR = scratch), pitch, waveforms, **MIXER** faders, three-band EQ, filter, CUE preview, RECORD, **LOOPS** hot cues, loops, beat jump, rolls, **TRICKS** key lock, key shift, slip, reverse, brake, who leads the tempo, **FX** two effect units with an XY pad, **MUSIC** files, auto DJ |
-| Play | **KEYS** and **XY** play the synths, **SOUND** shapes them, **DRUMS** 16 drum pads, **SAMPLE** 16 sampler pads, **SEQ** step sequencer for all parts, **PUNCH** effects to hold |
+| DJ | **DECKS** platters (SCR = scratch), pitch, waveforms, **MIXER** faders, three-band EQ, filter, CUE preview, RECORD, **LOOPS** hot cues, loops, beat jump, rolls, **TRICKS** key lock, key shift, slip, reverse, brake, who leads the tempo, **FX** two effect units with an XY pad; MORE shows the other eight of 16 effects, **MUSIC** files, auto DJ |
+| Play | **KEYS** and **XY** play the synths, **SOUND** shapes them, **DRUMS** 16 drum pads, **SAMPLE** 8 banks of 16 sampler pads, **SEQ** step sequencer for all parts, **PUNCH** effects to hold |
 | More | **VISUAL** picture for the top screen, **APPS**, **POWER** |
 | Settings | **OUTPUT** what the headphone socket carries, **SETUP**, **GRID** repair a wrong beat grid, **CLOCK** tempo without a deck, **MIDI** channels, **HELP** |
 
-- The sampler can take beats from a deck, the microphone, or the whole mix, and cut a take into slices.
+- The sampler can take beats from a deck, the microphone, or the whole mix, and cut a take into parts.
 - **PANIC** on the OUTPUT page ends every synth note, pad and effect that hangs, stops the sequencer and sets EQ and filters to the middle. The decks play on.
 - Patterns are kept only if you save them: SEQ, **TOOLS**, SAVE. LOAD brings them back after a restart.
 - While **SYNC** is lit the tempo follows the other deck and the pitch fader does nothing. Switch SYNC off and the fader goes on from the tempo you hear.
 - If sync sounds wrong, the track's beat grid is wrong: on GRID, tap the tempo and press **BEAT 1** on the first beat of a bar.
+
+## Beat machine functions
+
+- **Banks:** SAMPLE, **BANK A**. 8 banks, A to H, of 16 pads each. One pattern can use 16 different pads from any banks; DJ3 says so if you play one more.
+- **Kits:** SAMPLE, **KIT**: 13 built-in kits, put into the bank you see. All are calculated, none are recordings. A kit takes a few seconds to build.
+- **Keep what just played:** SAMPLE, choose a pad, **KEEP**. DJ3 always remembers the last 20 seconds of its own sound. 1 to 8 BARS cuts exactly in time, 5 or 10 SEC takes the end as it is. NOTES INTO PATTERN writes what you just played on keys, drums and pads into the pattern, although REC was off.
+- **Chop by hand:** SAMPLE, choose a pad, **CHOP**. Tap the picture to add a cut, drag a number to move it, `+` zooms in, dragging beside the numbers scrolls. EQUAL and BY HITS cut by themselves. TAP CUTS plays the sound and you tap CUT NOW in time. MAKE PADS puts up to 64 parts on pads, in the next empty bank or over this one.
+- **Stretch a loop to the tempo:** SHAPE, PAGE 3, **WARP**. The button beside it says how many beats the sound lasts. The pitch stays, and PITCH still works. Best for drums and short loops.
+- **Loops together:** pads in the same group cut each other off, and loops start in group 1. On SHAPE page 3 give each loop its own group or `off` to hear them together.
+- **Level, pan, attack, release:** SHAPE, PAGE 2.
+- **Note repeat:** **REPEAT** on DRUMS or SAMPLE, 1/4 to 1/64 and triplets. Hold a pad; with REC on it is written into the pattern. Tap REPEAT again to switch it off.
+- **Long patterns:** SEQ, tap the number of steps: up to 128 (8 bars). DOUBLE copies the first half. The button beside it turns the pages.
+- **Looser timing:** same box, **TIMING**: 0 % puts recorded notes on the grid, 100 % keeps them as you played them. **CLICK** is a metronome, heard but not recorded.
+- **Record knobs:** with the pattern and REC running, turn a knob or fader of a synth, the drums, the pads or the effects. The pattern repeats it. TOOLS, **KNOBS** forgets all of them.
+- **Undo:** pads: BANK, KIT, KEEP or CHOP, **UNDO**. Patterns: TOOLS, **UNDO**. One step each; again = forward.
+- **More effects:** compressor, drive, chorus, tremolo/pan, wah, ping-pong echo, tape.
+- Samples share about two minutes of memory (mono; stereo counts double). A built-in kit takes 8 to 24 seconds of it. When it is full, erase pads you do not need.
 
 ## Pocket sampler functions
 
@@ -77,10 +94,10 @@ This needs Python and ffmpeg. Copy the contents of `out/music` to `sdmc:/music`.
 | On the SD card | |
 |---|---|
 | `music` or `3ds/dj3/music` | tracks |
-| `3ds/dj3/samples` | `01.wav` to `16.wav` for the sampler pads |
+| `3ds/dj3/samples` | `01.wav` to `128.wav` for the sampler pads, 16 for each bank |
 | `3ds/dj3/samples/rec` | what you recorded or grabbed to the pads, loaded again at the next start |
 | `3ds/dj3/rec` | your recordings, WAV |
-| `3ds/dj3/song1.seq` to `song8.seq` | saved patterns |
+| `3ds/dj3/song1.seq` to `song8.seq` | saved patterns. Songs of the older version load; songs saved now do not load in the older version |
 
 Hot cues and grid changes are saved next to the track in a small `.cue3` file. Stop a recording before switching off; after a power cut the last two seconds may be missing.
 

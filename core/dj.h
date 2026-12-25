@@ -9,9 +9,11 @@ typedef int8_t i8; typedef int16_t i16; typedef int32_t i32; typedef int64_t i64
 #define SR 32728              // the 3DS sound hardware's own rate; the whole engine runs at it
 #define BLK 256               // frames per engine block (7.8 ms); also frames per ADPCM block and per waveform point
 #define NDECK 2
-#define NPAD 16
+#define NPAD 16                     // pads on the screen = one bank
+#define NBANK 8
+#define NPADS (NPAD * NBANK)        // pad numbers in commands: bank * 16 + 0..15
 #define NPART 4               // synth parts: 0 poly, 1 FM, 2 acid bass, 3 drums
-#define NSTEP 32
+#define NSTEP 128                   // steps of a pattern: up to 8 bars
 #define NPAT 16               // patterns per part and for the sampler
 #define NO_CUE 0xFFFFFFFFu
 
@@ -112,7 +114,12 @@ enum { // op: a, b, f meanings
   C_MIC_REC /*a pad, b 1 start 0 stop*/, C_RESAMPLE /*a pad, b 1 start 0 stop: record the master*/,
   // global
   C_TEMPO /*f bpm, when no deck is master*/, C_MASTER /*a 0,1 deck, -1 auto, -2 internal clock*/, C_NUDGE /*f beats, internal clock*/, C_AUTODJ /*b*/, C_OUTMODE /*b OUT_* */, C_PANIC, C_REC /*b master recording 0 1*/, C_XY /*a 0 deck fx 1 synth, f = x (0..1) ; b = y * 1000*/, C_MIDI /*a part 0..3, b = MIDI channel 1..16, 0 = off, +32 = external only (own voice silent)*/,
-  C_SEQ_LOCK /*a part, b = step | voice<<8 | what<<16 (0 pitch, 1 start, 2 filter; +8 = back to its own), f semitones or 0..1*/, C_CHAIN /*a CHAIN_*, b*/, C_PUNCH /*b 1..15 effect while held, 16 erases recorded ones, 0 release*/, C_LISTEN /*b 0 1 2 toggle: tempo from a click heard by the microphone, a pulses per beat 1 2 4, 0 as before*/, C_COUNT
+  C_SEQ_LOCK /*a part, b = step | voice<<8 | what<<16 (0 pitch, 1 start, 2 filter; +8 = back to its own), f semitones or 0..1*/, C_CHAIN /*a CHAIN_*, b*/, C_PUNCH /*b 1..15 effect while held, 16 erases recorded ones, 0 release*/, C_LISTEN /*b 0 1 2 toggle: tempo from a click heard by the microphone, a pulses per beat 1 2 4, 0 as before*/,
+  // sampler, second part
+  C_BANK /*a 0..7: the bank that eng_view shows*/, C_KIT /*a bank, b kit of kits.h: made in the background; f 1 = only pads without an own sound*/, C_RECALL /*a pad, b beats up to the last bar line, 0 = the last f seconds: what the master has just played*/,
+  C_CHOP /*a index 0..63, b frame from the start of the pad: a cut, sent before C_CHOP_GO*/, C_CHOP_GO /*a source pad, b = number of cuts | first pad<<8*/, C_AUDITION /*a pad, b first frame, f frames, 0 = stop*/, C_PAD_UNDO /*swaps with the pads before the last change*/,
+  // sequencer, second part
+  C_REPEAT /*b 0 off, 1..8 = 1/4 1/8 1/8T 1/16 1/16T 1/32 1/32T 1/64: held drums and pads*/, C_LOOSE /*f 0 = exactly on the grid .. 1 = as it was played*/, C_SEQ_UNDO /*b 0 swap with the state before the last change, 1 remember the state now*/, C_SEQ_RECALL /*writes the notes just played into the patterns*/, C_CLICK /*b 0 1 2 toggle: metronome, not recorded*/, C_COUNT
 };
 enum { CHAIN_ON /*b 0 1 2 toggle*/, CHAIN_ADD /*the patterns of all parts as they are now; b bars, 0 = as long as they are*/, CHAIN_DEL /*b entry*/, CHAIN_CLEAR, CHAIN_BARS /*b entry | bars<<8*/, CHAIN_JUMP /*b entry, at the next bar*/ };
 enum { PU_LOOP16 = 1, PU_LOOP12, PU_LOOP32, PU_LOOP64, PU_UNISON, PU_UNILOW, PU_OCTUP, PU_OCTDOWN, PU_STUT4, PU_STUT3, PU_SCRATCH, PU_SCRFAST, PU_SIX /*6/8, in seq.c*/, PU_RETRIG /*in seq.c*/, PU_REVERSE, PU_CLEAR };
@@ -123,7 +130,7 @@ enum { // all 0..1 with 0.5 = neutral where it has a middle, unless noted
   P_SPEED /*CH_A/B: natural value, 1 = original speed*/, P_XFADE /*CH_MASTER 0 = A, 1 = B*/, P_XCURVE /*0 smooth .. 1 cut*/, P_CUEMIX, P_CUEVOL,
   P_WET, P_FXA, P_FXB /*fx units*/, P_CUTOFF, P_RESO, P_ENV, P_ATTACK, P_DECAY, P_SUSTAIN, P_RELEASE, P_WAVE, P_DETUNE, P_MOD /*FM depth*/, P_RATIO, P_LFO, P_LFORATE, P_GLIDE, P_DRIVE, P_PSEND /*reserved, no effect: the effects are routed by channel, C_FX_ASSIGN*/, P_COUNT
 };
-enum { FX_ECHO, FX_REVERB, FX_FLANGER, FX_PHASER, FX_CRUSH, FX_GATE /*beat slicer*/, FX_ROLL /*beat repeat*/, FX_NOISE /*riser*/, FX_RINGMOD, FX_COUNT };
+enum { FX_ECHO, FX_REVERB, FX_FLANGER, FX_PHASER, FX_CRUSH, FX_GATE /*beat slicer*/, FX_ROLL /*beat repeat*/, FX_NOISE /*riser*/, FX_RINGMOD, FX_COMP, FX_DRIVE, FX_CHORUS, FX_TREM, FX_WAH, FX_PING, FX_TAPE, FX_COUNT };
 
 typedef struct { // one deck as seen by UI and visuals
   double pos; f32 speed;                 // frame in the track now; real speed now (0 = still, negative = backwards)
@@ -138,7 +145,7 @@ typedef struct { // copied under a sequence counter once per block
   u8 seq_run, seq_rec, autodj, recording, mic_rec, outmode, master; i8 armed_pad; u8 step[5], pattern[5], pat_len[5], arp[NPART], patch[NPART], fx_type[2], fx_on[2], fx_assign[2], scale, root;
   f32 fx_beats[2], swing, level[NCH], peak_l, peak_r, limiter_gain, cpu; // cpu: share of real time used by audio, 0..1
   f32 param[NCH][P_COUNT];
-  u16 pad_on, pad_full; u8 pad_mode[NPAD], pad_set[NPAD][9] /*smp_get_set*/, punch, chain_on, chain_n, chain_pos, listen /*0 off, 1 searching, 2 locked*/, voices; f32 listen_bpm; u32 rec_frames, xruns;
+  u16 pad_on /*any bank*/, pad_lit, pad_full; u8 bank, bank_full /*bit = bank has sounds*/, bank_kit[NBANK] /*kit + 1*/, kit_busy, pad_undo, pad_mode[NPAD], pad_set[NPAD][12] /*smp_get_set; these four: the chosen bank*/, recall_s /*seconds that C_RECALL can fetch*/, last_pad; i32 last_pos /*frame that this pad plays now, -1 = silent*/; u8 repeat, click, seq_undo, seq_lost /*counts notes that found no room*/, knobs /*recorded knobs in the current patterns*/; f32 loose; u8 punch, chain_on, chain_n, chain_pos, listen /*0 off, 1 searching, 2 locked*/, voices; f32 listen_bpm; u32 rec_frames, xruns;
 } eng_view;
 void eng_init(void);                                         // after arena_init and loader_init
 void eng_cmd(int op, int a, int b, f32 f);                   // UI thread: single producer ring, never blocks
@@ -147,7 +154,7 @@ void eng_read(eng_view *out);                                // UI thread: consi
 #define TAP_N 2048
 void eng_tap(i16 *lr);                                       // UI thread: last TAP_N stereo frames of the master, for visuals
 bool eng_background(void);                                   // loader thread: writes the master recording to sdmc:/3ds/dj3/rec, feeds the mic, auto DJ track choice; false = idle
-u32  seq_pattern(int part, int step);                        // UI: note | on<<8 | velocity(0..127)<<16 of the current pattern (drums and pads: bit mask of voices in 0..15, on = mask != 0)
+u32  seq_pattern(int part, int step);                        // UI: note | on<<8 | velocity(0..127)<<16 of the current pattern (drums: bit mask of voices in 0..15; pads: the same for the chosen bank, on = mask != 0)
 extern const char *const synth_patch_name[NPART][16];        // NULL ends the list
 extern const char *const fx_name[FX_COUNT];
 
@@ -175,7 +182,7 @@ void syn_render(f32 *l, f32 *r); int syn_voices(void); f32 syn_level(int part);
 void smp_init(void); void smp_pad(int pad, f32 vel, int offset); void smp_cmd(int op, int a, int b, f32 f);
 void smp_mic(const i16 *mono, int n); void smp_master(const i16 *lr, int n); // recording inputs, audio thread
 void smp_render(f32 *l, f32 *r); void smp_view(eng_view *v);
-int  smp_load_dir(const char *dir);                                   // start-up: 01.wav .. 16.wav or first 16 wavs
+int  smp_load_dir(const char *dir);                                   // start-up: 01.wav .. 128.wav, the others in alphabetical order in the gaps
 // seq.c : 5 tracks (4 parts + pads), clocked by the master beat; calls syn_note / smp_pad with sample accurate offsets
 void seq_init(void); void seq_cmd(int op, int a, int b, f32 f); void seq_live(int part, int note, f32 vel); // live notes go through here: arp, scale, record
 void seq_run(double beat0, double beats_per_frame, int n); void seq_view(eng_view *v);

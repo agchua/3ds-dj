@@ -1,0 +1,87 @@
+#! -t 38
+# two tracks, four warped and pitched loops, the pattern, note repeat and two effects at once: the dearest use of the sampler functions
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.0 touch 100 111 150
+6.4 touch 286 84 150
+8.0 touch 67 226 150
+8.5 touch 25 188 150
+9.0 touch 295 188 150
+9.5 press START 100
+10.0 touch 199 70 150
+10.4 touch 230 64 100
+10.8 load tracks
+11.0 touch 25 190 100
+11.3 touch 235 97 100
+12.0 touch 230 30 100
+12.3 touch 230 30 100
+12.6 touch 280 163 100
+12.9 touch 290 30 100
+13.2 touch 260 30 100
+13.5 touch 260 30 100
+13.8 touch 230 64 100
+14.1 touch 300 30 100
+14.4 touch 74 190 100
+14.7 touch 235 97 100
+15.4 touch 230 30 100
+15.7 touch 230 30 100
+16.0 touch 275 163 100
+16.3 touch 290 30 100
+16.6 touch 230 64 80
+16.75 touch 260 97 80
+16.9 touch 300 30 100
+17.2 touch 123 190 100
+17.5 touch 235 97 100
+18.2 touch 230 30 100
+18.5 touch 230 30 100
+18.8 touch 285 163 100
+19.1 touch 290 30 100
+19.4 touch 230 64 80
+19.55 touch 260 97 80
+19.7 touch 260 97 80
+19.85 touch 300 30 80
+20.0 touch 172 190 100
+20.3 touch 235 97 100
+21.0 touch 230 30 100
+21.3 touch 230 30 100
+21.6 touch 290 163 100
+21.9 touch 290 30 100
+22.2 touch 230 64 80
+22.35 touch 260 97 80
+22.5 touch 260 97 80
+22.65 touch 260 97 80
+22.75 shot warp
+22.85 touch 25 190 80
+23.0 touch 74 190 80
+23.2 touch 123 190 80
+23.4 touch 172 190 80
+23.8 shot loops
+24.0 load -
+25.5 load four warped loops
+25.6 touch 230 195 100
+26.0 load -
+27.5 load and the pattern
+27.6 press START 100
+27.9 touch 41 70 100
+28.2 touch 250 226 100
+28.5 touch 130 128 100
+28.8 touch 75 128 100
+29.1 touch 140 162 100
+29.4 touch 130 30 100
+29.7 touch 75 30 100
+30.0 touch 140 162 100
+30.3 touch 130 30 100
+30.6 shot fx
+30.8 load -
+32.3 load and two effects
+32.4 press START 100
+32.7 touch 199 70 100
+33.0 touch 300 30 100
+33.3 touch 290 195 100
+33.6 touch 270 90 100
+33.9 touch 25 140 3000
+34.2 load -
+36.0 load and note repeat
+36.5 shot end

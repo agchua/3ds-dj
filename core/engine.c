@@ -1,6 +1,7 @@
 // The engine: command ring, master clock, block render order, effect routing, view, tap, recording, microphone.
 #include "eng_int.h"
 #include "sampler.h"
+#include "seq.h"
 #define RING 512
 #define TAPN 4096                                            // power of two, > TAP_N + BLK
 #define MICN 8192
@@ -64,13 +65,15 @@ static void set_param(int ch, int p, f32 v) {
   else if (ch <= CH_FX1) { fx_last = ch - CH_FX0; fx_param(fx_last, p, v); }
   else { syn_param(ch - CH_PART0, p, v); part_last = ch - CH_PART0; }
 }
+void eng_auto(int ch, int p, f32 v) { int a = part_last, b = fx_last; set_param(ch, p, v); part_last = a; fx_last = b; } // a recorded knob is not what the user touched last
+f32 eng_param(int ch, int p) { return V.param[ch][p]; }
 static void set_fx(int u, bool on) { fx_last = u; V.fx_on[u] = on; fx_on(u, on); }
 static void xy(int pad, f32 x, f32 y) {
   if (pad == 0) {                                            // deck effects: x = character, y = amount, sounds while touched
     int u = fx_last; if (!V.fx_assign[u]) V.fx_assign[u] = 1 << (ck.cur > 0);
-    set_param(CH_FX0 + u, P_FXA, x); set_param(CH_FX0 + u, P_WET, y); xy_idle = 0;
+    seq_knob(CH_FX0 + u, P_FXA, x); seq_knob(CH_FX0 + u, P_WET, y); set_param(CH_FX0 + u, P_FXA, x); set_param(CH_FX0 + u, P_WET, y); xy_idle = 0;
     if (!V.fx_on[u]) { set_fx(u, true); xy_auto = true; xy_unit = u; }    // the UI switches the unit itself; this is for callers that only send C_XY
-  } else { int p = part_last > 2 ? 0 : part_last; set_param(CH_PART0 + p, P_CUTOFF, x); set_param(CH_PART0 + p, p == 1 ? P_MOD : P_RESO, y); }
+  } else { int p = part_last > 2 ? 0 : part_last; int q = p == 1 ? P_MOD : P_RESO; seq_knob(CH_PART0 + p, P_CUTOFF, x); seq_knob(CH_PART0 + p, q, y); set_param(CH_PART0 + p, P_CUTOFF, x); set_param(CH_PART0 + p, q, y); }
 }
 static struct { i16 *buf; u32 cap; volatile u32 w, r; volatile u8 run, busy, err; bool want; int fd; u32 total, headed; int num; } R; // recorder
 static struct { i16 buf[MICN]; volatile u32 w, r; volatile u8 want; u8 on; u32 age; } M;
@@ -84,7 +87,7 @@ static void ear_step(void) { // the internal clock follows the clicks. A leading
 static void panic(void) {
   adj_enable(false); V.autodj = 0; seq_cmd(C_SEQ_RUN, 0, 0, 0); seq_cmd(C_PANIC, 0, 0, 0);
   for (int i = 0; i < NPART; i++) syn_alloff(i);
-  midi_panic(); for (int i = 0; i < NPAD; i++) smp_pad(i, 0, 0);
+  midi_panic(); for (int i = 0; i < NPADS; i++) smp_pad(i, 0, 0);
   smp_cmd(C_PANIC, 0, 0, 0); mic_want(false);
   for (int d = 0; d < NDECK; d++) { deck_cmd(d, C_TOUCH, 0, 0); deck_cmd(d, C_BEND, 0, 0); deck_cmd(d, C_ROLL, 0, 0); deck_cmd(d, C_CENSOR, 0, 0); set_param(d, P_LOW, 0.5f); set_param(d, P_MID, 0.5f); set_param(d, P_HIGH, 0.5f); set_param(d, P_FILTER, 0.5f); set_fx(d, false); }
   xy_auto = false;
@@ -92,7 +95,7 @@ static void panic(void) {
 void eng_do(int op, int a, int b, f32 f) {
   if (op >= C_PLAY && op <= C_TAP) { if (a >= 0 && a < NDECK) deck_cmd(a, op, b, f); return; }
   switch (op) {
-  case C_PARAM: set_param(a, b, f); break;
+  case C_PARAM: if (a >= 0 && a < NCH && b >= 0 && b < P_COUNT) seq_knob(a, b, f); set_param(a, b, f); break;
   case C_FX_TYPE: a &= 1; if (b >= 0 && b < FX_COUNT) { fx_last = a; V.fx_type[a] = (u8)b; fx_type(a, b); } break;
   case C_FX_ON: a &= 1; set_fx(a, b == 2 ? !V.fx_on[a] : b != 0); xy_auto = false; break;
   case C_FX_ASSIGN: V.fx_assign[a & 1] = b & 31; break;
@@ -104,11 +107,17 @@ void eng_do(int op, int a, int b, f32 f) {
     if (b && !V.seq_run && ck.cur < 0 && !V.d[0].playing && !V.d[1].playing) { double q = ck.beat / 4; i32 k = (i32)q; ck.beat = 4.0 * (k + ((double)k < q)); }
     else if (b && !V.seq_run && ck.cur >= 0 && ck.aligned) { double x = ck.off - 4 * rnd(ck.off * 0.25); x = x > 0 ? 4 - x : -x; ck.beat += x; ck.off += x; } // whole beats on, so that its bars are the leading deck's bars
     // fall through
-  case C_SEQ_LOCK: case C_CHAIN: case C_PUNCH: case C_ARP: case C_SCALE: case C_SEQ_REC: case C_SEQ_PAT: case C_SEQ_STEP: case C_SEQ_CLEAR: case C_SEQ_LEN: case C_SEQ_CELL: case C_SWING: seq_cmd(op, a, b, f); break;
+  case C_SEQ_LOCK: case C_CHAIN: case C_PUNCH: case C_ARP: case C_SCALE: case C_SEQ_REC: case C_SEQ_PAT: case C_SEQ_STEP: case C_SEQ_CLEAR: case C_SEQ_LEN: case C_SEQ_CELL: case C_SWING: case C_REPEAT: case C_LOOSE: case C_SEQ_UNDO: case C_SEQ_RECALL: seq_cmd(op, a, b, f); break;
   case C_PAD: seq_cmd(op, a, b, f); break;
+  case C_BANK: seq_cmd(op, a, b, f); smp_cmd(op, a, b, f); break;
+  case C_CLICK: V.click = b == 2 ? !V.click : b != 0; break;
+  case C_RECALL: { // up to the last bar line, so that it can go round at once; or simply the last f seconds
+    if (b <= 0) { if (f > 0) smp_recall(a, 0, (u32)(mx_clamp(f, 0.1f, 60) * SR), 0); break; }
+    f32 per = 60.0f * SR / ck.bpm, over = (f32)(ck.beat - 4.0 * (double)mx_floor((f32)(ck.beat * 0.25))); if (over < 0 || over > 4) over = 0;
+    smp_recall(a, (u32)(over * per), (u32)((f32)b * per + 0.5f), (f32)b); } break;
   case C_LISTEN: { bool e = b == 2 ? !ears : b != 0; if (a == 1 || a == 2 || a == 4) ear_ppb = a; ears = e; ear_ok = false; listen_reset(ear_ppb); mic_want(micrec); } break;
   case C_MIC_REC: mic_want(b != 0); // fall through
-  case C_PAD_MODE: case C_PAD_SLICE: case C_PAD_GRAB: case C_PAD_CLEAR: case C_RESAMPLE: smp_cmd(op, a, b, f); break;
+  case C_PAD_MODE: case C_PAD_SLICE: case C_PAD_GRAB: case C_PAD_CLEAR: case C_RESAMPLE: case C_KIT: case C_CHOP: case C_CHOP_GO: case C_AUDITION: case C_PAD_UNDO: smp_cmd(op, a, b, f); break;
   case C_TEMPO: if (ck.cur < 0 && f == f) { ck.bpm = mx_clamp(f, 30, 300); ck.set = true; } break;
   case C_MASTER: ck.mode = mx_iclamp(a, -2, NDECK - 1); break;
   case C_NUDGE: if (ears && f == f) ear_off = mx_clamp(ear_off + f * 0.25f * SR, -SR / 4, SR / 4); /* 5 ms a tap */ else if (ck.cur < 0 && f == f) ck.nudge = mx_clamp(ck.nudge + f, -4, 4); break;
@@ -199,6 +208,17 @@ void eng_tap(i16 *lr) {
   }
 }
 
+// ------------------------------------------------------------------ metronome: only in the output, never in a recording. In the split and data modes only where the ear is
+static void click(i16 *lr, double beat, double inc) {
+  static f32 env, s, c, w; i32 b = (i32)beat; double next = (double)b >= beat ? beat : b + 1.0; int at = inc > 1e-7 && next < beat + inc * BLK ? (int)((next - beat) / inc) : BLK;
+  for (int i = 0; i < BLK; i++) {
+    if (i == at) { bool bar = !((i32)(next + 0.5) & 3); env = 0.35f; s = 0; c = 1; w = bar ? 0.36f : 0.24f; }
+    if (env < 0.0005f) { if (at <= i || at == BLK) return; i = at - 1; continue; }
+    c -= s * w; s += c * w; env *= 0.993f; int x = (int)(s * env * 32000);
+    for (int k = V.outmode == OUT_SPLIT_CUE; k < (V.outmode == OUT_STEREO || V.outmode == OUT_SPLIT_CUE ? 2 : 1); k++) lr[i * 2 + k] = (i16)mx_iclamp(lr[i * 2 + k] + x, -32768, 32767);
+  }
+}
+
 // ------------------------------------------------------------------ one block
 static void block(i16 *lr) {
   hal_dmb();
@@ -213,7 +233,7 @@ static void block(i16 *lr) {
   seq_run(beat, inc, BLK); midi_run(beat, inc, BLK, V.seq_run);
   syn_render(cl[CH_SYNTH], cr[CH_SYNTH]);
   if (M.want) for (int k = 0; k < 4 && M.w != M.r; k++) { u32 n = M.w - M.r, a = M.r & (MICN - 1); if (n > BLK) n = BLK; if (n > MICN - a) n = MICN - a; hal_dmb(); if (micrec) smp_mic(M.buf + a, (int)n); if (ears) listen_put(M.buf + a, (int)n, frames); hal_dmb(); M.r += n; }
-  smp_render(cl[CH_PADS], cr[CH_PADS]); punch_run(cl[CH_SYNTH], cr[CH_SYNTH], cl[CH_PADS], cr[CH_PADS], beat, inc);
+  smp_tempo(ck.bpm); smp_render(cl[CH_PADS], cr[CH_PADS]); punch_run(cl[CH_SYNTH], cr[CH_SYNTH], cl[CH_PADS], cr[CH_PADS], beat, inc);
   mix_begin(); for (int c = 0; c < 4; c++) { mix_strip(c, cl[c], cr[c]); mix_add(c, cl[c], cr[c]); }
   f32 *bl, *br; mix_bus(&bl, &br); fx_all(bl, br); master_strip(bl, br);
   if (V.outmode == OUT_SYNC && (V.seq_run || V.d[0].playing || V.d[1].playing)) { // 2 pulses per beat, 5 ms
@@ -221,6 +241,7 @@ static void block(i16 *lr) {
     for (int i = 0; i < BLK; i++) { pulse[i] = p < w; p += k; if (p >= 1) p -= 1; }
   } else memset(pulse, 0, sizeof pulse);
   mix_end(lr, V.outmode, pulse, mlr); if (V.outmode == OUT_MIDI) midi_render(lr, BLK);
+  if (V.click && V.seq_run) click(lr, beat, inc);
   smp_master(mlr, BLK); memcpy(tapbuf + (tap_w & (TAPN - 1)) * 2, mlr, sizeof mlr); hal_dmb(); tap_w += BLK;
   rec_push(); ck.beat = beat + (double)ck.adv; frames += BLK; publish();
 }

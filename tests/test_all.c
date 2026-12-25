@@ -182,11 +182,11 @@ static int cmp32(const void *a, const void *b) { u32 x = *(const u32 *)a, y = *(
 #include "test_all_session.h"
 int main(int c, char **a) {
   setvbuf(stdout, NULL, _IONBF, 0); bool quick = c > 1 && !strcmp(a[1], "quick");
-  lg = calloc(MAXB, sizeof *lg); cap = calloc((size_t)MAXB * BLK, 4); mas = calloc((size_t)MAXB * BLK, 4); part_ns = calloc(MAXB, sizeof *part_ns); vw = calloc(100000, sizeof *vw); arena = malloc(40u << 20);
+  lg = calloc(MAXB, sizeof *lg); cap = calloc((size_t)MAXB * BLK, 4); mas = calloc((size_t)MAXB * BLK, 4); part_ns = calloc(MAXB, sizeof *part_ns); vw = calloc(100000, sizeof *vw); arena = malloc(60u << 20);
   if (!lg || !cap || !mas || !part_ns || !vw || !arena) return puts("out of memory on this PC"), 1;
-  memset(arena, 0xA5, 40u << 20); arena_init(arena, 40u << 20); host_init(SD, NULL); make_files(); host_init(SD, "build/mic.wav"); host_mic_clock = mic_clock;
+  memset(arena, 0xA5, 60u << 20); arena_init(arena, 60u << 20); host_init(SD, NULL); make_files(); host_init(SD, "build/mic.wav"); host_mic_clock = mic_clock;
   u64 t = hal_us(); app_init();
-  printf("arena: 40.000 MB, %.3f MB used, %.3f MB left after app_init (%.2f s on this PC). Each deck holds %.0f s\n", 40 - arena_left() / 1048576., arena_left() / 1048576., (double)(hal_us() - t) * 1e-6, loader_track(0)->cap_blocks * (double)BLK / SR);
+  printf("arena: 60.000 MB, %.3f MB used, %.3f MB left after app_init (%.2f s on this PC). Each deck holds %.0f s\n", 60 - arena_left() / 1048576., arena_left() / 1048576., (double)(hal_us() - t) * 1e-6, loader_track(0)->cap_blocks * (double)BLK / SR);
   if (!have_mp3) puts("NOTE: no ffmpeg here, so the MP3 track is missing and the WAV track is used in its place");
   ev_init(&e_go); ev_init(&e_done); ev_init(&e_load); ev_init(&e_tick); thr h1 = spawn(audio_main), h2 = spawn(loader_main); t = hal_us(); session(quick);
   double wall = (double)(hal_us() - t) * 1e-6; quit = true;

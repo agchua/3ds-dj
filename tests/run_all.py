@@ -2,7 +2,7 @@
 One line per test; the full output goes to build/tests/<name>.txt. The exit code is the number of failed tests. A test whose input is missing is reported as SKIP, never as passed."""
 import sys, re, time, subprocess, pathlib
 R = pathlib.Path(__file__).resolve().parent.parent; LOG = R / 'build/tests'; LOG.mkdir(parents=True, exist_ok=True); PY = sys.executable; CC = [PY, 'tools/cc.py']
-M = 'core/mathx.c'; UI = ['core/ui.c', 'core/ui_w.c', 'core/ui_dj.c', 'core/ui_play.c', 'core/ui_sys.c', 'core/gfx.c']
+M = 'core/mathx.c'; UI = ['core/ui.c', 'core/ui_w.c', 'core/ui_dj.c', 'core/ui_play.c', 'core/ui_sys.c', 'core/gfx.c', 'core/kits.c']
 CORE = sorted(p.relative_to(R).as_posix() for p in (R / 'core').glob('*.c') if p.name != 'engine.c')   # spy_engine.c contains engine.c
 fat = lambda: sorted(p.with_suffix('').relative_to(R).as_posix() for p in (R / 'build/fat').glob('*.img'))
 def cc(exe, *src, args=()): return CC + [exe, *src, '--', *args]
@@ -19,7 +19,8 @@ T = [
     ('mixer', cc('test_mixer.exe', 'tests/test_mixer.c', 'core/mixer.c', M)),
     ('fx', cc('test_fx.exe', 'tests/test_fx.c', 'core/fx.c', M, '-Wno-double-promotion')),
     ('synth', cc('test_synth.exe', 'core/synth.c', M, 'tests/test_synth.c', '-DSYN_TEST')),
-    ('sampler', cc('test_sampler.exe', 'tests/test_sampler.c', M)),
+    ('sampler', cc('test_sampler.exe', 'tests/test_sampler.c', 'core/kits.c', M)),
+    ('kits', cc('test_kits.exe', 'tests/test_kits.c', 'core/kits.c', M)),
     ('seq', cc('test_seq.exe', 'tests/test_seq.c', 'core/seq.c', M)),
     ('midi', cc('test_midi.exe', 'tests/test_midi.c', 'bridge/decode.c', M)),
     ('punch', cc('test_punch.exe', 'tests/test_punch.c', 'core/punch.c', 'core/listen.c', M)),

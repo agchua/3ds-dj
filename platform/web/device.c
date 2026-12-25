@@ -7,7 +7,7 @@ void app_init(void);
 #define PG 65536u
 #define NF 64
 typedef struct { char path[160]; u8 *pg[1024]; u32 size; u8 used, dir, song; } file_t;
-static file_t F[NF]; static u8 mem[44u << 20] __attribute__((aligned(16))); static u16 fbT[96000], fbB[76800]; static u8 rgba[2][384000]; static i16 out[16384 * 2]; static u8 xfer[PG]; static eng_view V; static u32 fr; static input_t in;
+static file_t F[NF]; static u8 mem[60u << 20] __attribute__((aligned(16))); static u16 fbT[96000], fbB[76800]; static u8 rgba[2][384000]; static i16 out[16384 * 2]; static u8 xfer[PG]; static eng_view V; static u32 fr; static input_t in;
 static int find(const char *p) { for (int i = 0; i < NF; i++) if (F[i].used && !sx_cmp_nocase(F[i].path, p)) return i; return -1; }
 static int make(const char *p, int dir) { int i = find(p); if (i >= 0) return i; for (i = 0; i < NF; i++) if (!F[i].used) { F[i].used = 1; F[i].dir = (u8)dir; F[i].size = 0; F[i].song = 0; sx_copy(F[i].path, p, 160); return i; } return -1; }
 int hal_open(const char *p, int w) { int i = find(p); if (i >= 0 && F[i].dir) return -1; if (i < 0) { if (!w) return -1; i = make(p, 0); } if (w == 1 && i >= 0) F[i].size = 0; return i; }

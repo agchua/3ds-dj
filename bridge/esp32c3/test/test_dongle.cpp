@@ -95,7 +95,7 @@ int main() {
   console(.4, 14000, 0, 0, 8, 83333); run(3.5); CHECK(adcRate > 83000 && adcRate < 83700, "rate back %u", (unsigned)adcRate);
   // 3. cable out: notes stop
   console(.4, 14000, 0, 0, 8, 83333); run(.3); sim_note(0, 60, 1); sim_note(1, 64, 1); run(.1); CHECK(sounding(cable) == 2, "chord"); sim.cable = 0; run(.2); CHECK(!sounding(cable) && !rx.carrier, "notes after the cable is out"); CHECK(ledState(5000, { false, false, false, false, 9999, 9999 }) == false, "dark");
-  for (double hum : { .02, .3, 1.5 }) { console(.4, 14000, 0, 0, 8, 83333); run(.3); sim_note(0, 60, 1); run(.1); int n = cable.notes; sim.cable = 0; sim.hum = hum; run(.5); CHECK(n == 1 && !sounding(cable) && !rx.carrier && cable.notes == n, "open cable with %.2f V hum", hum); }
+  static const double HUM[] = { .02, .3, 1.5 }; for (double hum : HUM) { console(.4, 14000, 0, 0, 8, 83333); run(.3); sim_note(0, 60, 1); run(.1); int n = cable.notes; sim.cable = 0; sim.hum = hum; run(.5); CHECK(n == 1 && !sounding(cable) && !rx.carrier && cable.notes == n, "open cable with %.2f V hum", hum); }
   console(.4, 14000, 0, 0, 8, 83333); run(.3); sim_note(0, 60, 1); run(.1); CHECK(sounding(cable) == 1, "note"); adcDead = true; run(2); CHECK(!sounding(cable), "notes after the ADC stopped"); adcDead = false; run(.3);
   // 4. button and Bluetooth, synth as peripheral
   console(.4, 14000, 0, 0, 8, 83333); run(.3); press(.8); CHECK(!btOn, "0.8 s must not switch"); press(3); CHECK(btOn && mock_pref, "1 s must switch, once, and be remembered");

@@ -10,17 +10,22 @@ import numpy as np
 from build123d import *
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# ---------------- ESP32-C3 SuperMini (published: 22.52 x 18.00; the rest read from the maker's pin drawing and a photo; clones vary: MEASURE YOURS)
+# ---------------- ESP32-C3 SuperMini (22.52 x 18.00, pad rows 15.24 apart; the rest scaled off the
+# dimension drawing at mischianti.org "ESP32-C3-SuperMini-Size"; heights (PCB_T, BTN_H, USB_H) are in no drawing; clones vary: MEASURE YOURS)
 PCB_L, PCB_W, PCB_T = 22.52, 18.0, 1.2      # L runs along y here, USB edge at -y
-USB_W, USB_H, USB_LEN, USB_OUT = 8.94, 3.2, 7.35, 1.3   # USB-C shell, USB_OUT = overhang past the board edge
+USB_W, USB_H, USB_LEN, USB_OUT = 8.94, 3.2, 7.5, 1.45   # USB-C shell, USB_OUT = overhang past the board edge
 PIN_FIRST, PIN_PITCH, PIN_EDGE = 1.55, 2.54, 1.38       # first pad from the USB edge, pitch, pad centre from the long edge
-BOOT_U, BOOT_V = 8.8, 12.0                  # BOOT plunger from the USB edge / from the board edge with 5V, G, 3.3, 4, 3, 2, 1, 0
-RST_U, RST_V = 8.8, 6.6
-LED_U, LED_V = 11.2, 4.5                    # blue LED on GPIO8
+BOOT_U, BOOT_V = 8.8, 11.9                  # BOOT plunger from the USB edge / from the board edge with 5V, G, 3.3, 4, 3, 2, 1, 0
+RST_U, RST_V = 8.8, 6.3
+LED_U, LED_V = 11.1, 4.45                   # blue LED on GPIO8
+BTN_X, BTN_Y = 4.1, 3.1                      # button body
+PWR_U, PWR_V = 5.2, 15.0                    # red power LED
 BTN_H = 2.0                                 # plunger top above the board
-# ---------------- 3.5 mm panel jack PJ-392 (published: body 8 x 8 x 16...16.2 over all without lugs; thread and lugs: MEASURE YOURS)
-JACK_D, JACK_TOTAL, THREAD_D, THREAD_L, LUG_L = 8.0, 16.2, 6.0, 4.5, 4.8
-NUT_AF, NUT_T = 8.0, 2.0
+# ---------------- 3.5 mm panel jack PJ-392 (maker's drawing, Yueqing Weinuoer, 2014: M6 x 0.5, 4.5 + 11.8 long, 8 mm round, 22.8 over the long lug)
+JACK_D, JACK_TOTAL, THREAD_D, THREAD_L = 8.0, 16.3, 6.0, 4.5
+JACK_METAL = 5.6                            # front part of the body is metal (= sleeve), the rest black nylon
+LUG_LONG, LUG_SHORT, LUG_R, LUG_W, LUG_T = 6.5, 3.0, 2.5, 2.7, 0.3   # long lug = sleeve, points up; the two short ones left and right of the axis
+NUT_OD, NUT_T = 8.0, 2.0                    # round knurled ring with two slots (diameter read off the maker's photo, thickness assumed)
 # ---------------- plugs that must fit from outside
 PLUG_W, PLUG_H = 12.5, 7.0                  # USB-C cable overmould
 # ---------------- case
@@ -28,32 +33,34 @@ WALL, END, FLOOR, ROOF = 2.0, 1.8, 1.8, 1.8
 CLR = 0.25                                  # board to case, each side
 CHAMFER, SOFT = 2.0, 3.5                    # 45 degree lower edge (prints without support) and the radius that softens it
 CHAMFER_T, SOFT_T = 1.3, 2.4                # the same for the upper edge; smaller, so the rim of the lid stays blunt
-R_IN, R_OUT = 8.0, 5.0                      # plan corner radii at the 3DS end / at the output end
+R_IN, R_OUT = 9.5, 6.0                      # plan corner radii at the 3DS end / at the output end
 COLLAR_R, COLLAR = 4.4, 0.4                 # flat rings the jack nuts sit on
-JACK_PITCH, HOLE_D, LUG_GAP = 12.0, 6.3, 1.2
+JACK_PITCH, HOLE_D, LUG_ROOM = 12.0, 6.3, 6.0   # LUG_ROOM = jack body to board; the long lug lies above the board edge
 UNDER = 2.0                                 # room under the board for wires and joints
-SCREW_X, SCREW_Y = 5.6, 7.9                 # 2 x M2 x 10 countersunk, from below
+SCREW_X, SCREW_Y = 6.2, 7.4                 # 2 x M2 x 10 countersunk, from below
 SCREW_L, HEAD_D, THRU_D, PILOT_D, POST_R, POST_Z, BOSS_R = 10.0, 4.0, 2.3, 1.6, 2.4, 5.4, 2.2
 TAB_W, TAB_T, TAB_CUT, TAB_ROOT, TAB_TIP, NUB_GAP = 5.4, 1.0, 0.6, 8.5, 3.0, 0.3
 EYE_H = 4.2                                 # lanyard eye, thickness
-SKIN, WIN_D = 0.6, 3.0                      # thin spot over the LED
-RST_D = 1.5                                 # pinhole over RST for a paper clip
-TEXT, TEXT_H = 0.4, 4.2
+SKIN, WIN_D = 0.6, 2.6                      # thin spot over the LED
+KEY_PLAY, KEY_W, KEY_X, KEY_Z = 0.4, 1.4, (0.5, 2.5), 8.2   # two lid ribs beside the long lug: the jack cannot turn and twist its wires off
+RST_D, RST_SHIFT = 1.5, (0.3, -0.2)         # hole a little off the plunger centre, away from the LED ring;                               # pinhole over RST for a paper clip
+FONT = "C:/Windows/Fonts/ARLRDBD.TTF"
+TEXT, TEXT_H, TEXT_B = 0.4, 4.2, 0.3        # engraving depth and letter height on top, depth on the tab and the underside
 LINE_IN, LINE_W, LINE_T = 2.5, 0.6, 0.3      # engraved line around the lid: distance from the edge, width, depth
 # ---------------- derived
 JZ = FLOOR + .4 + JACK_D / 2                # jack axis
 SEAM = JZ + JACK_D / 2 + .4                 # body / lid parting plane = inner face of the roof
 H = SEAM + ROOF
 BODY_IN = JACK_TOTAL - THREAD_L             # jack body behind the wall
-XB = END + BODY_IN + LUG_L + LUG_GAP        # board from XB to XB + PCB_W
-L = XB + PCB_W + LUG_GAP + LUG_L + BODY_IN + END
+XB = END + BODY_IN + LUG_ROOM                 # board from XB to XB + PCB_W
+L = XB + PCB_W + LUG_ROOM + BODY_IN + END
 IW = PCB_L + 2 * CLR; W = IW + 2 * WALL
 YB = -IW / 2 + CLR                          # USB edge of the board
 ZB, ZT = FLOOR + UNDER, FLOOR + UNDER + PCB_T
 XU = XB + PCB_W / 2                         # USB centre
 ZU = ZT + USB_H / 2
 RECESS_Y = YB - USB_OUT                     # recess floor = mouth of the socket
-BOOT = (XB + BOOT_V, YB + BOOT_U); LED = (XB + LED_V, YB + LED_U); RST = (XB + RST_V, YB + RST_U)
+BOOT = (XB + BOOT_V, YB + BOOT_U); LED = (XB + LED_V, YB + LED_U); RST = (XB + RST_V, YB + RST_U); PWR = (XB + PWR_V, YB + PWR_U)
 JACKS = [("3DS IN", 0, 0., -1), ("MIDI", L, JACK_PITCH / 2, 1), ("AUDIO", L, -JACK_PITCH / 2, 1)]
 
 
@@ -95,7 +102,9 @@ def hook(g=0.):
     return Pos(0, y, 0) * extrude(Plane.XZ * make_face(Polyline(*pts, close=True)), 2 * y)
 
 
-def text(t, x, y, size=TEXT_H): return Pos(x, y, H - TEXT) * extrude(Text(t, size, font="Arial", font_style=FontStyle.BOLD), 1)
+def label(t, size): return Text(t, size, font_path=FONT) if os.path.exists(FONT) else Text(t, size, font="Arial", font_style=FontStyle.BOLD)
+def text(t, x, y, size=TEXT_H, deep=TEXT): return Pos(x, y, H - deep) * extrude(label(t, size), 1)
+def text_below(t, x, y, size): return Pos(x, y, TEXT_B) * Rot(180, 0, 0) * extrude(label(t, size), 1)
 
 
 def make_body():
@@ -103,7 +112,7 @@ def make_body():
     room = extrude(outline(WALL), H)                         # inside, with a 45 degree foot so the corner keeps its thickness
     room = Pos(0, 0, FLOOR) * room
     room = chamfer(room.faces().sort_by(Axis.Z)[0].edges(), 1.0)
-    b = s - room + (collars() - box(0.5, L - .5, -W, W, -1, H + 1) - box(-9, L + 9, -W, W, SEAM, H + 9))
+    b = s - room + (collars() - box(END, L - END, -W, W, -1, H + 1) - box(-9, L + 9, -W, W, SEAM, H + 9))
     for x, y in ((SCREW_X, SCREW_Y), (SCREW_X, -SCREW_Y)): b += cyl(x, y, 1, POST_Z, POST_R)
     xl, xr, ya = XB - CLR, XB + PCB_W + CLR, YB + PCB_L
     for x0, x1, u0, u1 in ((xl - 1.6, xl, xl - 1.6, XB + 1.5), (xr, xr + 1.6, XB + PCB_W - 1.5, xr + 1.6)):      # corner seats at the antenna end
@@ -126,6 +135,7 @@ def make_body():
     for x0 in (10.5, L - 17.5):                               # side grips
         for i in range(5):
             for s_ in (1, -1): b -= Pos(x0 + 1.8 * i, s_ * (W / 2 + .25), 6.2) * Rot(0, 0, 45) * Box(.92, .92, 6.4)
+    b -= text_below("3DS-DJ", L / 2 + 3, 3.4, 6.5) + text_below("L MUSIC   R MIDI", L / 2 + 3, -4.4, 3.2)
     return finish(b & box(-20, L + 20, -40, 40, -1, SEAM), "dongle_body")
 
 
@@ -154,8 +164,12 @@ def make_lid():
     # light tube and thin spot over the LED
     s += cyl(*LED, ZT + 2.6, SEAM + .5, WIN_D / 2 + .8)
     s -= cyl(*LED, 0, H - SKIN, WIN_D / 2)
-    s -= cyl(*LED, H - .3, H + 1, 2.3) - cyl(*LED, 0, H + 2, 1.8)
-    s -= cyl(*RST, 0, H + 1, RST_D / 2)
+    s -= cyl(*LED, H - .3, H + 1, WIN_D / 2 + .8) - cyl(*LED, 0, H + 2, WIN_D / 2 + .25)
+    s -= cyl(RST[0] + RST_SHIFT[0], RST[1] + RST_SHIFT[1], 0, H + 1, RST_D / 2)
+    # ribs beside the long lug of each jack
+    for n, xe, y, d in JACKS:
+        x0, x1 = sorted(xe - d * (END + BODY_IN + k) for k in KEY_X)
+        for a in (1, -1): s += box(x0, x1, *sorted((y + a * (LUG_W / 2 + KEY_PLAY), y + a * (LUG_W / 2 + KEY_PLAY + KEY_W))), KEY_Z, SEAM + .5)
     # push tab over BOOT: U-shaped cut, thinned from inside
     x, y = BOOT; x0, x1, y0 = x - TAB_W / 2, x + TAB_W / 2, y - TAB_TIP
     s -= box(x0 - TAB_CUT, x1 + TAB_CUT, y0 - TAB_CUT, TAB_ROOT, SEAM - .01, H - TAB_T)
@@ -165,7 +179,7 @@ def make_lid():
     s -= cyl(x, y, H - .3, H + 1, 1.5)
     for s_ in (1, -1): s -= cyl(SCREW_X, s_ * SCREW_Y, 0, SCREW_L + .9, PILOT_D / 2)
     # labels
-    s -= text("3DS IN", 11.4, 0) + text("MIDI", L - 10.9, JACK_PITCH / 2 - .4) + text("AUDIO", L - 10.9, -JACK_PITCH / 2 + .4) + text("USB", XU, -8.35, 3.4)
+    s -= text("3DS IN", 11.4, 0) + text("MIDI", L - 10.9, JACK_PITCH / 2 - .4) + text("AUDIO", L - 10.9, -JACK_PITCH / 2 + .4) + text("USB", XU, -8.35, 3.4) + text("BT", BOOT[0], 3.6, 3.2, TEXT_B)
     s -= Pos(0, 0, H - LINE_T) * (extrude(outline(LINE_IN), 1) - extrude(outline(LINE_IN + LINE_W), 1))
     return finish(s, "dongle_lid")
 
@@ -181,28 +195,33 @@ def lab(s, n, c): s = s if not hasattr(s, "solids") or len(s.solids()) != 1 else
 
 
 def jack(x_end, y, d):
-    """d = -1: the plug comes from -x"""
+    """d = -1: the plug comes from -x.  Returns metal front, nylon rear, lugs, nut"""
     f = lambda a, b: sorted((x_end - d * a, x_end - d * b))      # a, b measured inwards from the outer wall face
-    b0, b1 = f(END, END + BODY_IN); t0, t1 = f(END - THREAD_L, END + .1); n0, n1 = f(-COLLAR - NUT_T, -COLLAR); g0, g1 = f(END + BODY_IN - .1, END + BODY_IN + LUG_L)
-    s = xcyl(b0, b1, y, JZ, JACK_D / 2) + xcyl(t0, t1, y, JZ, THREAD_D / 2)
-    for a in (90, 210, 330): s += box(g0, g1, y + 2.6 * cos(radians(a)) - .9, y + 2.6 * cos(radians(a)) + .9, JZ + 2.6 * sin(radians(a)) - .2, JZ + 2.6 * sin(radians(a)) + .2)
-    s -= xcyl(*f(-9, 12), y, JZ, 1.8)
-    n = Pos((n0 + n1) / 2, y, JZ) * Rot(0, 90, 0) * extrude(RegularPolygon(NUT_AF / 2, 6, major_radius=False), NUT_T / 2, both=True) - xcyl(n0 - 1, n1 + 1, y, JZ, THREAD_D / 2)
-    return s, n
+    e, m = END + BODY_IN, END + JACK_METAL
+    bore = xcyl(*f(-9, 12), y, JZ, 1.8)
+    front = xcyl(*f(END, m), y, JZ, JACK_D / 2) + xcyl(*f(END - THREAD_L, END), y, JZ, THREAD_D / 2) - bore
+    rear = xcyl(*f(m, e), y, JZ, JACK_D / 2) - bore
+    z = JZ + LUG_R; lugs = box(*f(e, e + LUG_LONG), y - LUG_W / 2, y + LUG_W / 2, z - LUG_T / 2, z + LUG_T / 2) - cyl(x_end - d * (e + LUG_LONG - 1.4), y, 0, H, .6)
+    for a in (1, -1): lugs += box(*f(e, e + LUG_SHORT), y + a * LUG_R - LUG_T / 2, y + a * LUG_R + LUG_T / 2, JZ - 1.3, JZ + 1.3)
+    n0, n1 = f(-COLLAR - NUT_T, -COLLAR); nut = xcyl(n0, n1, y, JZ, NUT_OD / 2) - xcyl(n0 - 1, n1 + 1, y, JZ, THREAD_D / 2)
+    for k in range(24): nut -= Pos((n0 + n1) / 2, y, JZ) * Rot(k * 15, 0, 0) * Pos(0, NUT_OD / 2, 0) * Rot(45, 0, 0) * Box(NUT_T + 1, .4, .4)
+    x = x_end + d * (COLLAR + NUT_T); nut -= box(x - .6, x + .6, y - 9, y + 9, JZ - .5, JZ + .5)
+    return front, rear, lugs, nut
 
 
 def make_parts():
     out = []
     for n, xe, y, d in JACKS:
-        j, nut = jack(xe, y, d); out += [lab(j, "jack PJ-392 " + n, "#30343a"), lab(nut, "nut " + n, "#c9ccd1")]
+        for q, k, c in zip(jack(xe, y, d), ("jack PJ-392 front ", "jack PJ-392 rear ", "jack PJ-392 lugs ", "nut "), ("#c9ccd1", "#30343a", "#e3d9b8", "#dfe2e6")): out.append(lab(q, k + n, c))
     pcb = box(XB, XB + PCB_W, YB, YB + PCB_L, ZB, ZT)
     for i in range(8):
         for v in (PIN_EDGE, PCB_W - PIN_EDGE): pcb -= cyl(XB + v, YB + PIN_FIRST + i * PIN_PITCH, 0, 9, .5)
     out.append(lab(pcb, "SuperMini board", "#22252a"))
     u = box(XU - USB_W / 2, XU + USB_W / 2, RECESS_Y, RECESS_Y + USB_LEN, ZT, ZT + USB_H); u = fillet(u.edges().filter_by(Axis.Y), 1.4)
     out.append(lab(u - fillet(box(XU - 4.17, XU + 4.17, RECESS_Y - 1, RECESS_Y + 6, ZU - 1.28, ZU + 1.28).edges().filter_by(Axis.Y), 1.2), "USB-C socket", "#c9ccd1"))
-    for n, (x, y) in (("BOOT", BOOT), ("RST", RST)): out.append(lab(box(x - 1.5, x + 1.5, y - 2, y + 2, ZT, ZT + 1.4) + cyl(x, y, ZT + 1, ZT + BTN_H, .8), "button " + n, "#d8dade"))
+    for n, (x, y) in (("BOOT", BOOT), ("RST", RST)): out.append(lab(box(x - BTN_X / 2, x + BTN_X / 2, y - BTN_Y / 2, y + BTN_Y / 2, ZT, ZT + 1.4) + cyl(x, y, ZT + 1, ZT + BTN_H, .7), "button " + n, "#d8dade"))
     out.append(lab(box(LED[0] - .4, LED[0] + .4, LED[1] - .8, LED[1] + .8, ZT, ZT + .6), "LED GPIO8", "#3b82f6"))
+    out.append(lab(box(PWR[0] - .4, PWR[0] + .4, PWR[1] - .8, PWR[1] + .8, ZT, ZT + .6), "LED power", "#d84a3a"))
     out.append(lab(box(XU - 2.8, XU + 2.8, YB + 12, YB + 17.6, ZT, ZT + .9), "ESP32-C3", "#111418"))
     out.append(lab(box(XU - 3.5, XU + 3.5, YB + PCB_L - 2.3, YB + PCB_L - .3, ZT, ZT + 1), "antenna", "#b4372f"))
     for i in range(8):                                        # solder joints with cut wire ends
@@ -215,14 +234,17 @@ def make_parts():
 
 
 # 1 k, 2 x 10 k, 10 ohm, 2 x 68 ohm (side by side = 33 ohm 0.5 W), all 0.25 W: body 6.3 x 2.4; ceramic 100 nF
-RES = [(13.0, 6.1, 3.7), (13.0, 9.0, 3.7), (13.0, 9.6, 6.5), (13.0, -6.1, 3.7), (13.0, -9.0, 3.7), (13.0, -9.6, 6.5)]
-CAP = (10.5, 15.5, -7.9, -4.7, 5.2, 10.0)
+RES = [(13.3, 6.1, 3.7), (13.3, 9.0, 3.7), (13.3, 9.6, 6.5), (13.3, -6.1, 3.7), (13.3, -9.0, 3.7), (13.3, -9.6, 6.5)]
+HALF_W = 9.4                                 # y of the 1/2 W alternative
+CAP = (10.8, 15.8, -7.9, -4.7, 5.2, 10.0)
 
 
 def wire_space():
     """space kept free for wires: under the board and past the jack bodies"""
     return [lab(box(XB + 2.6, XB + PCB_W - 2.6, YB + 6.2, YB + PCB_L - 2.4, FLOOR + .1, ZB - .1), "wire space under the board", "#8fd3a8"),
-            lab(box(XB + PCB_W + .3, XB + PCB_W + 5, -8, 8, JZ + 3.2, SEAM - .2), "wire space over the output lugs", "#8fd3a8")]
+            lab(box(XB + PCB_W + .3, XB + PCB_W + LUG_ROOM - .3, -9, 9, FLOOR + .1, JZ - 1.5), "wire space under the output lugs", "#8fd3a8"),
+            lab(box(XB + PCB_W + .3, XB + PCB_W + LUG_ROOM - .3, -2.7, 2.7, JZ - 1.4, SEAM - .2), "wire space between the output lugs", "#8fd3a8"),
+            lab(box(END + BODY_IN + LUG_SHORT + .3, XB - .3, -9, 9, JZ - 1, JZ + 1.8), "wire space input lugs to board", "#8fd3a8")]
 
 
 # ---------------- checks (every number is measured on the finished solids)
@@ -267,6 +289,7 @@ def check(body, lid, parts, wires):
         if p.label == "joint" and a + b < 1e-3: continue
         ok(a < 1e-3 and (b < 1e-3 or screw), f"{p.label}: body {a:.3f} gap {body.distance_to(p):.2f}; lid {b:.3f} gap {lid.distance_to(p):.2f}" + (" (thread bite)" if screw else ""))
     j = [p for p in parts if p.label == "joint"]; print(f"     joints: smallest gap to body {min(body.distance_to(p) for p in j):.2f}, to lid {min(lid.distance_to(p) for p in j):.2f}")
+    hw = xcyl(8.9, 17.9, -HALF_W, 3.9, 1.6); v = common(hw, body) + common(hw, lid) + sum(common(hw, p) for p in parts if not p.label.startswith(("resistor 4", "resistor 5", "capacitor"))); ok(v < 1e-3, f"one 1/2 W resistor 9 x 3.2 instead of the two 68 ohm: cut {v:.3f} mm3, gap to body {body.distance_to(hw):.2f}, to the jack {min(p.distance_to(hw) for p in parts if p.label.startswith('jack')):.2f}, to the lid {lid.distance_to(hw):.2f}")
     n = 0
     for i, p in enumerate(parts):
         for q in parts[i + 1:]:
@@ -277,7 +300,9 @@ def check(body, lid, parts, wires):
     pl = box(XU - PLUG_W / 2, XU + PLUG_W / 2, -40, RECESS_Y - .05, ZU - PLUG_H / 2, ZU + PLUG_H / 2)
     ok(common(pl, body) + common(pl, lid) < 1e-3, f"USB overmould {PLUG_W} x {PLUG_H}: side play 0.45, upper/lower play 0.30, socket mouth {abs(RECESS_Y - (-W / 2)):.2f} below the outside, level with the recess floor")
     r = JACK_PITCH / 2 - .25; pg = [xcyl(L + COLLAR + NUT_T + .1, L + 30, s * JACK_PITCH / 2, JZ, r) for s in (1, -1)]
-    print(f"     two 3.5 mm plugs side by side: up to {2 * r:.1f} mm diameter each; nut corners {NUT_AF / cos(radians(30)):.2f} mm, gap between nuts {JACK_PITCH - NUT_AF / cos(radians(30)):.2f}")
+    print(f"     two 3.5 mm plugs side by side: up to {2 * r:.1f} mm diameter each; gap between the nuts {JACK_PITCH - NUT_OD:.2f}; thread stands {THREAD_L - END - COLLAR - NUT_T:.2f} mm out of the nut")
+    for n, xe, y, d in JACKS:                                 # turning the jack about its axis must be stopped by the lid
+        lg = [p for p in parts if p.label == "jack PJ-392 lugs " + n][0]; k = next((k for k in range(1, 40) if common(Pos(0, y, JZ) * Rot(k, 0, 0) * Pos(0, -y, -JZ) * lg, lid) > 1e-3), 99); ok(k <= 15, f"jack {n}: lid ribs stop it after about {k} degrees of turning")
     ln = min(body.distance_to(xcyl(-30, -COLLAR - .1, 0, JZ, 6)), 99); print(f"     12 mm plug at 3DS IN to lanyard eye: {ln:.2f}")
     print("-- walls (ray thickness from outside where both faces are about parallel, 6000 points a part)")
     for s in (body, lid):
@@ -300,15 +325,15 @@ def check(body, lid, parts, wires):
     lift = z; vb = common(Pos(0, 0, .8) * lid & box(L - 8, L + 2, -5, 5, 0, H), body); ok(vb > .3, f"hook: catches after {lift:.1f} mm of lift, overlap at 0.8 mm lift {vb:.2f} mm3, reach {.8 + .2:.1f} mm x 5.2 mm wide, pocket leaves {COLLAR + END - 1.0:.2f} mm wall")
     ln = TAB_ROOT - BOOT[1]; dl = NUB_GAP + .25; I = TAB_W * TAB_T ** 3 / 12
     ok(1.5 * TAB_T * dl / ln ** 2 < .01, f"BOOT tab: length to nub {ln:.2f}, press {dl:.2f} mm -> strain {150 * TAB_T * dl / ln ** 2:.2f} %, force {3 * 2200 * I * dl / ln ** 3:.2f} N at E 2.2 GPa plus the button; nub to plunger {lid.distance_to([p for p in parts if p.label == 'button BOOT'][0]):.2f}")
-    pin = cyl(*RST, ZT + BTN_H + .05, H + 20, .5); print(f"     1 mm pin through the RST hole: gap {lid.distance_to(pin):.2f} (cut {common(pin, lid):.3f} mm3)")
+    pin = cyl(RST[0] + RST_SHIFT[0], RST[1] + RST_SHIFT[1], ZT + BTN_H + .05, H + 20, .5); print(f"     1 mm pin through the RST hole: gap {lid.distance_to(pin):.2f} (cut {common(pin, lid):.3f} mm3)")
     print("-- assembly order")
     g = lambda n: [p for p in parts if n in p.label]
     for n, xe, y, d in JACKS:                                 # jack goes down 6 mm behind its hole, then forward
-        jk = g("jack PJ-392 " + n)[0]; b = xe * 0 - d * 5.2
+        jk = Compound(children=[copy.copy(p) for p in parts if p.label.startswith("jack") and p.label.endswith(n)]); b = -d * 5.2
         worst = max(common(Pos(b, 0, z) * jk, body) for z in (14, 9, 5, 2.5, 1, 0)); w2 = max(common(Pos(b * k, 0, 0) * jk, body) for k in (.75, .5, .25, .1))
         ok(worst + w2 < 1e-3, f"jack {n}: down behind the hole, then 5.2 mm outwards, body cut {worst + w2:.4f} mm3")
     bd = g("board") + g("USB") + g("button") + g("joint"); w = max(common(Pos(0, 0, z) * p, body) for p in bd for z in (8, 4, 2, 1, .5, .2)); jk = [p for p in parts if p.label.startswith("jack")]
-    w3 = max(common(Pos(0, 0, z) * p, q) for p in bd[:2] for q in jk for z in (8, 4, 2, 1)); ok(w + w3 < 1e-3, f"board with socket and joints straight down: body {w:.4f}, jacks {w3:.4f} mm3")
+    w3 = max(common(Pos(0, 0, z) * p, q) for p in bd for q in jk if "lugs" not in q.label for z in (8, 4, 2, 1)); ok(w + w3 < 1e-3, f"board with socket and joints straight down: body {w:.4f}, jacks {w3:.4f} mm3")
     px, pz = L, SEAM; worst = 0; st = [p for p in parts if not p.label.startswith(("screw", "nut", "joint"))]
     for a in (.3, .6, 1, 2, 3, 5, 8, 12):
         k = Pos(px, 0, pz) * Rot(0, a, 0) * Pos(-px, 0, -pz) * lid; c = common(k, body), max(common(k, p) for p in st); worst = max(worst, *c)

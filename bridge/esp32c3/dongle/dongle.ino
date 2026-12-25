@@ -120,13 +120,11 @@ static bool synthWrite(uint8_t *p, int n) {      // false = no free buffer. The 
   xSemaphoreGive(linkMx);
   return ok;
 }
-static void btPacket(uint8_t *p, int n) {
+static bool btPacket(uint8_t *p, int n) {
   if (phoneUp) { ownChar->setValue(p, n); ownChar->notify(); ownChar->setValue(p, 0); } // the standard wants an empty answer to a read
-  int tries = 0;
-  while (!synthWrite(p, n)) {                    // meanwhile the queue drops clocks and note ons and keeps the note offs
-    if (++tries == 1000) { btDirty = true; return; }  // 5 s, longer than a dead link lives
-    vTaskDelay(pdMS_TO_TICKS(5));
-  }
+  for (int tries = 0; !synthWrite(p, n); vTaskDelay(pdMS_TO_TICKS(5)))
+    if (++tries == 12) { btDirty = true; return false; }  // too old now. btRepair sends the note offs that were in it
+  return true;
 }
 // Packet: header (time bits 12-7), then for every message: time bits 6-0, status, data. 20 bytes fit every connection.
 static void btSend(uint32_t wait) {
@@ -143,23 +141,22 @@ static void btSend(uint32_t wait) {
   }
   if (n) btPacket(p, n);
 }
-static void btOffs(const uint32_t set[16][4]) {  // a note off for every note in the set, four to a packet
+static bool btOffs(const uint32_t set[16][4]) {  // a note off for every note in the set, four to a packet
   uint8_t p[17]; int n = 0;
   for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) if (set[c][k >> 5] >> (k & 31) & 1) {
     uint16_t now = (uint16_t)millis(); static uint8_t lo;
     if (!n) { p[n++] = 0x80 | (now >> 7 & 0x3F); lo = 0x80 | (now & 0x7F); }
     p[n++] = lo; p[n++] = 0x90 | c; p[n++] = k; p[n++] = 0;
-    if (n == sizeof p) { btPacket(p, n); n = 0; }
+    if (n == sizeof p) { if (!btPacket(p, n)) return false; n = 0; }
   }
-  if (n) btPacket(p, n);
+  return !n || btPacket(p, n);
 }
-static void btSilence() { btOffs(btHeld); memset(btHeld, 0, sizeof btHeld); }  // before Bluetooth goes off: no note may keep sounding
+static void btSilence() { for (int i = 0; i < 4 && !btOffs(btHeld); i++) {} memset(btHeld, 0, sizeof btHeld); }  // before Bluetooth goes off: no note may keep sounding
 static void btRepair() {                         // after a lost link or a full queue. rx.held = what the console holds right now
   static uint32_t keep[16][4], set[16][4];
   btDirty = false;
   for (int c = 0; c < 16; c++) for (int w = 0; w < 4; w++) { keep[c][w] = rx.held[c][w]; set[c][w] = btSent[c][w] & ~keep[c][w]; }
-  btOffs(set);
-  if (btDirty) return;                           // did not get through: again next time
+  if (!btOffs(set)) return;                      // did not get through: btDirty is set again
   for (int c = 0; c < 16; c++) for (int w = 0; w < 4; w++) { btHeld[c][w] &= keep[c][w]; btSent[c][w] &= keep[c][w]; }
 }
 static void sendStep(uint32_t wait) {
@@ -215,7 +212,7 @@ static bool synthConnect(BLEAdvertisedDevice &dev) {
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 3, 13)
   client->updateConnParams(6, 12, 0, 400);       // 7.5 to 15 ms between packets, 4 s until a dead link counts as lost
 #endif
-  xSemaphoreTake(linkMx, portMAX_DELAY); synthChar = c; synthUp = btDirty = true; xSemaphoreGive(linkMx);
+  xSemaphoreTake(linkMx, portMAX_DELAY); synthChar = c; btDirty = true; synthUp = true; xSemaphoreGive(linkMx);
   return true;
 }
 static void synthDrop() { xSemaphoreTake(linkMx, portMAX_DELAY); synthUp = false; synthChar = nullptr; xSemaphoreGive(linkMx); }

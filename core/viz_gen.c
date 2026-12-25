@@ -86,8 +86,8 @@ static void rd_init(vctx *c) { rd_t *s = c->mem; for (int i = 0; i < 32 * 128; i
 static void rd_step(vctx *c) {
   rd_t *s = c->mem; const int N = RH + 2; f32 t = c->t, sb = clk(c);
   if (c->on_beat && c->kick > 0.3f) { s->seed++; f32 a = s->seed * 0.381966f, r = 12 + 26 * hash((u32)s->seed); rd_drop(s, 68 + (int)(mx_cos(a) * r * 1.7f), 40 + (int)(mx_sin(a) * r), 3 + (int)(c->bass * 1.5f), RS / 2 | (RS / 3) << 16); }
-  if (c->on_bar && ((int)(c->beat * 0.25f) & 1)) { s->hx = 14 + (int)rnd(c, 108); s->hy = 12 + (int)rnd(c, 56); s->hr = 11 + (int)rnd(c, 9); s->hole = 1; }
-  if (s->hole > 0) { rd_drop(s, s->hx, s->hy, (int)s->hole, RS); s->hole += c->dt * 9; if (s->hole > s->hr) { s->hole = 0; rd_drop(s, s->hx, s->hy, 2, RS / 2 | (RS / 3) << 16); } } // a clearing opens slowly and the coral grows into it again
+  if (c->on_bar && ((int)(c->beat * 0.25f) & 1)) { s->hx = 14 + (int)rnd(c, 108); s->hy = 12 + (int)rnd(c, 56); s->hr = 9 + (int)rnd(c, 8); s->hole = 1; }
+  if (s->hole > 0) { int R = (int)s->hole; for (int x = s->hx - R; x <= s->hx + R; x++) for (int y = s->hy - R; y <= s->hy + R; y++) if (x > 0 && x <= RW && y > 0 && y <= RH && (x - s->hx) * (x - s->hx) + (y - s->hy) * (y - s->hy) <= R * R) { u32 *p = &s->g[x * (RH + 2) + y], v = *p >> 16; *p = (*p & 0xFFFF) | (v - (v >> 4)) << 16; } s->hole += c->dt * 7; if (s->hole > s->hr) { s->hole = 0; rd_drop(s, s->hx, s->hy, 2, RS / 2 | (RS / 3) << 16); } } // a clearing melts open from its centre and the coral grows into it again
   // the climate drifts between corals, labyrinths and dividing cells, and differs across the picture
   int it = c->n3ds ? 7 : 3;
   for (int n = 0; n < it; n++) {

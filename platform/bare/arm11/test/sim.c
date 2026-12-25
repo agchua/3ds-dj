@@ -1,6 +1,6 @@
 // Test tool for the PC, not part of the program: runs build/bare11/arm11.elf on a simulated ARM11 with the devices we use, written from docs/facts-bare-arm11.md.
 // It proves the logic (start code, memory map, interrupts, threads, drivers' register sequences, protocol), not that the facts about the real chips are right.
-//   python tools/cc.py bare11/sim.exe -O3 -fno-sanitize=all platform/bare/arm11/test/sim.c -- build/bare11/arm11.elf SDROOT OUTPREFIX [clock=1..3] [no=codec|mcu|pxi|screens|csndpos] [n3ds] script...
+//   python tools/cc.py bare11/sim.exe -O3 -fno-sanitize=all -Wno-double-promotion platform/bare/arm11/test/sim.c -- build/bare11/arm11.elf SDROOT OUTPREFIX [clock=1..3] [no=codec|mcu|pxi|screens|csndpos] [n3ds] script...
 //   script, times in ms after start:  500:key=4  500:touch=160,120  700:up  900:shot=name  900:slider=200  900:mcu=1 (event bits)  2000:end
 // Every access to an address or with a width that the facts do not list is reported. 1 instruction = 2 CPU clocks = 1 timer step.
 #include <stdint.h>
@@ -25,7 +25,7 @@ static void remap(void) {
   for (u32 i = 0; i < 4096; i++) { u32 d = l1[i]; if ((d & 3) == 2) { if (d >> 20 != i) { printf("not an identity map: %03X -> %08X\n", i, d); exit(3); } pg[i] = i == 0x1FF ? axi - 0x80000 : phys(i << 20); xn[i] = d >> 4 & 1; if (!pg[i]) pg[i] = (u8 *)1; } }
 }
 // ---- devices
-static u8 heldirq; static u8 pend[128], en[128], act[128]; static u32 gic_on, cpu_on, treload, tctl, tflag; static u8 prio[128], targ[128];
+static u8 pend[128], en[128], act[128]; static u32 gic_on, cpu_on, treload, tctl, tflag; static u8 prio[128], targ[128];
 static u32 keys, touch_on, tx, ty; static u8 slider = 0x20, evb[4]; static u32 pdc[2][64], lcd[1024]; static u16 cs[0x400]; static u32 csaddr[32]; static u64 csstart[32]; static u16 mic; static int micn; static u64 micnext; static double micph;
 static u16 gpio3 = 0x200, i2s1, i2s2; static u8 clk_i2s, gpio2d;
 static u64 tper(void) { return (u64)((tctl >> 8 & 255) + 1) * ((u64)treload + 1); }
@@ -37,7 +37,7 @@ static void events(void) {
 }
 static bool irqline(void) { if (!gic_on || !cpu_on) return false; for (int i = 0; i < 128; i++) if (act[i]) return false; for (int i = 0; i < 128; i++) if (pend[i] && en[i] && prio[i] < 0xF0 && (i < 32 || targ[i] & 1)) return true; return false; }
 static u32 lcdline(int s) { u32 tot = pdc[s][0x24 / 4] + 1; if (tot < 100) tot = 414; double f = fmod((double)now / (2240568.0 * mul), 1.0); return (u32)(f * tot); }
-static u32 shown[2], last_sel[2]; static void latch(void) { static u32 l[2]; for (int s = 0; s < 2; s++) { u32 c = lcdline(s); if (c < l[s]) shown[s] = pdc[s][0x78 / 4] & 1; l[s] = c; } }
+static u32 shown[2]; static void latch(void) { static u32 l[2]; for (int s = 0; s < 2; s++) { u32 c = lcdline(s); if (c < l[s]) shown[s] = pdc[s][0x78 / 4] & 1; l[s] = c; } }
 // codec
 static u8 cr[256][128], cpage; static int cph, creg, cfill, clen, crd; static u8 cbuf[128]; static u32 codec_writes; static bool copen;
 static void codec_done(void) { int i = 0; if (!copen) { creg = cbuf[0] >> 1; crd = cbuf[0] & 1; copen = true; i = 1; } if (!crd) for (; i < clen; i++) { codec_writes++; if (creg == 0) cpage = cbuf[i]; else cr[cpage][creg & 127] = cbuf[i]; if (cpage == 100 && creg == 1 && cbuf[i] == 1) memset(cr[0], 0, 128); creg++; } else if (i < clen) WARN("codec: data after a read address"); }
@@ -47,7 +47,7 @@ static u8 codec_byte(void) {
   return cr[p][q & 127];
 }
 // i2c
-static u8 mcu[256]; static struct { u8 dev, reg, data; bool rd, haveg, ack; int k; } ib[2]; static void *power_seen;
+static u8 mcu[256]; static struct { u8 dev, reg, data; bool rd, haveg, ack; int k; } ib[2];
 static u8 mcu_get(int g) { u8 x; switch (g) { case 0: return 0x12; case 1: return 0x34; case 8: return slider; case 9: return 40; case 0x0B: return 77; case 0x0F: return 0x02 | 0x10; case 0x10: case 0x11: case 0x12: case 0x13: x = evb[g - 0x10]; evb[g - 0x10] = 0; if (!(evb[0] | evb[1] | evb[2] | evb[3])) gpio3 |= 0x200; return x; case 0x49: return 0; case 0x4A: return 0x41; default: return mcu[g & 255]; } }
 static void i2c_ctl(int b, u8 c) {
   if (!(c & 0x80)) return; typeof(ib[0]) *t = &ib[b]; bool dead = b == 0 && !strcmp(no, "mcu");
@@ -125,7 +125,7 @@ static void shot(const char *name) { // bottom right part of a picture file with
   for (int s = 0; s < 2; s++) for (int eye = 0; eye < 2; eye++) { u32 b = shown[s]; u32 a = pdc[s][(eye ? 0x94 : 0x68) / 4 + b]; int w = s ? 320 : 400; u8 *m = phys(a); u32 fill = lcd[(s ? 0xA04 : 0x204) / 4]; for (int i = 0; i < w * 240; i++) { u16 c = m ? ((u16 *)m)[i] : 0xF81F; if (fill >> 24 & 1) c = (u16)((fill & 0xF8) << 8 | (fill >> 5 & 0x7E0) | (fill >> 19 & 0x1F)); fwrite(&c, 2, 1, f); } }
   fclose(f); printf("[%8.2f ms] picture %s (3D %d, barrier %X, brightness fill %08X)\n", (double)now / MS, name, d3, lcd[0], lcd[0x204 / 4]);
 }
-static u32 pcs[64]; static int pci;
+
 static void finish(const char *why, int code) { printf("[%8.2f ms] %s. %llu instructions, %d exceptions, commands:", (double)now / MS, why, (unsigned long long)now, excs); for (int i = 0; i < PX_CMD_COUNT; i++) printf(" %d", cmds[i]); printf(", codec writes %u\n", codec_writes); if (wav) { u8 h[44]; memcpy(h, "RIFF____WAVEfmt \x10\0\0\0\1\0\2\0____----\4\0\x10\0data____", 44); u32 n = wavn * 4, m = n + 36, sr = 32728, br = sr * 4; memcpy(h + 4, &m, 4); memcpy(h + 24, &sr, 4); memcpy(h + 28, &br, 4); memcpy(h + 40, &n, 4); fseek(wav, 0, SEEK_SET); fwrite(h, 44, 1, wav); fclose(wav); } fflush(stdout); exit(code); }
 // ---- CPU
 static int bank(u32 m) { switch (m & 31) { case 16: case 31: return 0; case 19: return 1; case 23: return 2; case 27: return 3; case 18: return 4; case 17: return 5; } printf("bad mode %02X pc %08X\n", m & 31, r[15]); exit(3); }
@@ -157,7 +157,7 @@ static i32 toint(double x, bool z, bool sg) { if (x != x) return 0; if (!z) x = 
 static inline float ftz(float x) { return fabsf(x) < 1.17549435e-38f ? copysignf(0, x) : x; }
 static void vcmp(double a, double b) { u32 f = a != a || b != b ? 3 : a == b ? 6 : a < b ? 8 : 2; fpscr = (fpscr & 0x0FFFFFFF) | f << 28; }
 static void vfp(u32 op) {
-  if (!(fpexc >> 30 & 1) || (cpacr >> 20 & 15) != 15) undef(op);
+  if ((!(fpexc >> 30 & 1) && (op & 0x0FEF0FFF) != 0x0EE80A10) || (cpacr >> 20 & 15) != 15) undef(op);
   bool dbl = op >> 8 & 1; u32 Dn, Nn, Mn; if (dbl) { Dn = op >> 12 & 15; Nn = op >> 16 & 15; Mn = op & 15; } else { Dn = (op >> 12 & 15) << 1 | (op >> 22 & 1); Nn = (op >> 16 & 15) << 1 | (op >> 7 & 1); Mn = (op & 15) << 1 | (op >> 5 & 1); }
   if ((op >> 25 & 7) == 6) { // load, store, two registers
     if ((op & 0x0FE00000) == 0x0C400000) { u32 a = op >> 12 & 15, b = op >> 16 & 15; u32 k = dbl ? Mn * 2 : Mn; if (op >> 20 & 1) { r[a] = v.w[k]; r[b] = v.w[k + 1]; } else { v.w[k] = r[a]; v.w[k + 1] = r[b]; } return; }

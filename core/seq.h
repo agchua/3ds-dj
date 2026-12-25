@@ -12,7 +12,7 @@ typedef struct { u8 trig, pitch, start, filter; } seq_cell;
 // b of C_SEQ_CLEAR: 0 = clear the current pattern of the part, or one of these. voice = drum voice or pad, note for synth parts
 #define SEQ_EUCLID(hits, rot, voice) (1 | (hits) << 8 | (voice) << 16 | (rot) << 24)  // replaces that lane
 #define SEQ_RANDOM(seed) (2 | (seed) << 8)  // f = density 0..1 (0 = 0.5), seed 0 = a new one every time (1..65535)
-#define SEQ_FACTORY(pat) (3 | (pat) << 8)   // reload factory pattern 0..11 into the current pattern
+#define SEQ_FACTORY(pat) (3 | (pat) << 8)   // reload factory pattern 0..11 into the current pattern (synth parts and drums; does nothing for pads)
 #define SEQ_COPY(pat) (4 | (pat) << 8)      // copy pattern pat of the same part into the current one
 // b of C_ARP: mode | rate << 8 | octaves << 16. rate 0 = 1/16, then 1/8, 1/8 triplet, 1/16, 1/16 triplet, 1/32, 1/4. octaves 0 = 2, else 1..3
 #define SEQ_ARP(mode, rate, oct) ((mode) | (rate) << 8 | (oct) << 16)

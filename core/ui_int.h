@@ -10,6 +10,7 @@
 #define TXT RGB(232,236,240)
 #define DIM RGB(144,152,164)
 #define FAINT RGB(88,96,108)
+#define SOFT RGB(120,130,144) // text of buttons that have nothing to act on (WEAK): still readable on the console
 #define ORA RGB(255,140,24)
 #define CYA RGB(32,200,240)
 #define WHT RGB(208,216,224)
@@ -33,6 +34,9 @@ extern ui_t U;
 #define G (*U.g)
 // core
 void go(int page); void lay(int variant); void open_modal(void (*fn)(void)); void ask(const char *l1, const char *l2, const char *yes, void (*fn)(int), int arg); void toast(const char *a, const char *b);
+bool toast_bar(int h); // status strip of height h at the top: shows the message (true) or an empty strip (false)
+void cues_dirty(int d); void cues_flush(int d); // hot cues or grid changed: write the cue file soon / now
+void tap_tempo(void); void set_master(int a); extern int clock_mode; // clock_mode: last C_MASTER, -1 automatic
 void rel_set(int slot, int op, int a, int b, f32 f); void rel_fire(int slot);   // command to send when the touch (slot 0) or button (1 + bit) ends
 f32 pget(int ch, int p); void pset(int ch, int p, f32 v); void cfg_dirty(void);
 void grab(int d, int who /*1 finger, 2 circle pad*/, bool on); // platter held: C_TOUCH goes out for the first and after the last of the two

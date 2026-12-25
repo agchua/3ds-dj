@@ -23,6 +23,11 @@ void demo_make(u32 upto) {
     f32 L = kx + bx + cx + hx * 0.8f + S.plp[0][1] * 0.085f * sc + (ax * 0.8f + e0 * 0.6f) * sc, R = kx + bx + cx + hx + S.plp[1][1] * 0.085f * sc + (ax * 0.6f + e1 * 0.6f) * sc;
     ring[(n % RING) * 2] = (i16)(mx_tanh(L) * 30000); ring[(n % RING) * 2 + 1] = (i16)(mx_tanh(R) * 30000); made++; } }
 const i16 *demo_ring(void) { return ring; }
+#ifdef DEMO_SOUND_ONLY
+static struct { __typeof__(S) S; f32 dl[2][24576], b, spb; u32 dp, made, rng; int tr, var; } keep[3];   // songs read alternately keep their place
+void demo_keep(int k) { keep[k].S = S; memcpy(keep[k].dl, dl, sizeof dl); keep[k].b = BPM; keep[k].spb = SPB; keep[k].dp = dp; keep[k].made = made; keep[k].rng = rng; keep[k].tr = tr; keep[k].var = var; }
+void demo_back(int k) { S = keep[k].S; memcpy(dl, keep[k].dl, sizeof dl); BPM = keep[k].b; SPB = keep[k].spb; dp = keep[k].dp; made = keep[k].made; rng = keep[k].rng; tr = keep[k].tr; var = keep[k].var; }
+#endif
 // another tempo, key and beat pattern for the browser console's second and third track; starts again at frame 0
 void demo_song(f32 b, int transpose, u32 seed) { memset(&S, 0, sizeof S); memset(dl, 0, sizeof dl); made = dp = 0; rng = seed; BPM = b; SPB = SR * 60.0f / b; tr = transpose; var = (int)(seed & 3); S.st = -1; }
 #ifndef DEMO_SOUND_ONLY

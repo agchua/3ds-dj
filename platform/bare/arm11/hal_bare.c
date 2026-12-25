@@ -53,7 +53,7 @@ int  hal_mic_read(i16 *o, int max) { u32 w = mic_w, n = w - mic_r; if (n > MIC_N
 // ---- input
 static bool ext, acc; static int cx0, cy0, reach = 1400;
 void input_init(void) {
-  if (mcu_ok) { u8 b; if (mcu_read(0x0F, &b, 1)) hw_ev.closed = !(b & 2); mcu_acc(true); u8 t[6]; msleep(20); acc = mcu_read(0x45, t, 6); }
+  if (mcu_ok) { u8 b; if (mcu_read(0x0F, &b, 1)) { hw_ev.closed = !(b & 2); u8 c; if (mcu_read(0x0B, &c, 1) && c <= 100) hw_battery = c + (b & 0x10 ? 1000 : 0); } mcu_acc(true); u8 t[6]; msleep(20); acc = mcu_read(0x45, t, 6); }
   if (R32(0x10140FFC) & 4) ext = ext_init();
   int n = 0, sx = 0, sy = 0; for (int i = 0; i < 16 && n < 8; i++) { adc_t a; codec_adc(&a); if (a.ok) { n++; sx += a.cx; sy += a.cy; } msleep(3); }
   if (n) { sx /= n; sy /= n; if (sx > -300 && sx < 300 && sy > -300 && sy < 300) { cx0 = sx; cy0 = sy; } } // not calibrated: the rest position at start is the centre

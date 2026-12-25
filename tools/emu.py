@@ -150,7 +150,10 @@ def main():
     a=p.parse_args(); app=pathlib.Path(a.app).resolve(); a.seconds=min(a.seconds,150); OUT.mkdir(parents=True,exist_ok=True)
     if not EXE: sys.exit('no emulator in .tools/azahar')
     if not app.is_file(): sys.exit(f'no such file: {app}')
-    if running(): sys.exit('an azahar.exe is already running; not started a second one')
+    for _ in range(40):      # another run is in progress: wait up to 40 s for it
+        if not running(): break
+        time.sleep(1)
+    else: sys.exit('an azahar.exe is already running; not started a second one')
     user=EXE.parent/'user'; config(a); (user/'sdmc').mkdir(exist_ok=True); shutil.rmtree(user/'log',ignore_errors=True)
     if a.tones: tones(user/'sdmc/music')
     if a.sd: shutil.copytree(a.sd,user/'sdmc',dirs_exist_ok=True)

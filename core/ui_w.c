@@ -26,10 +26,10 @@ void ic(int k, int x, int y, u16 c, u16 bg) { surf_t *s = U.s; switch (k) { // c
 
 static int face(int x, int y, int w, int h, u32 id, u16 col, int st, bool *re) { // the shared look: panel, accent when on, lighter while pressed
   int e = hit(x, y, w, h); bool p = U.press && U.draw; *re = fresh(x, y, w, h, hi(hi(hi(id, (u32)st), col), p)); if (!*re) return e;
-  u16 f = st & ON ? col : PAN; if (p) f = g_mix(f, st & ON ? 0xFFFF : col, st & ON ? 16 : 13); rr(x, y, w, h, f, BG); U.ink = p || st & ON ? BG : st & WEAK ? FAINT : st & TINT ? col : TXT; if (p && !(st & ON)) U.ink = 0xFFFF; return e; }
+  u16 f = st & ON ? col : PAN; if (p) f = g_mix(f, st & ON ? 0xFFFF : col, st & ON ? 16 : 13); rr(x, y, w, h, f, BG); U.ink = p || st & ON ? BG : st & WEAK ? SOFT : st & TINT ? col : TXT; if (p && !(st & ON)) U.ink = 0xFFFF; return e; }
 int btn(int x, int y, int w, int h, const char *t, const char *sub, u16 col, int st) { bool re; int e = face(x, y, w, h, hs(hs(11, t), sub), col, st, &re); if (!re) return e;
-  int cx = x + w / 2, cy = y + h / 2 - (sub ? 5 : 0); if (st & BIG) g_textc(U.s, cx, cy - 7, t, U.ink, 2); else if (tbw(t) <= w - 2) tb(cx - tbw(t) / 2, cy - 3, t, U.ink); else tfit(x + (g_textw(t, 1) < w - 2 ? (w - g_textw(t, 1)) / 2 : 2), cy - 3, w - 3, t, U.ink, 0);
-  if (sub) { u16 c = st & ON ? U.ink : g_mix(PAN, U.ink, 22); int n = g_textw(sub, 1); if (n <= w - 2) g_text(U.s, cx - n / 2, cy + (st & BIG ? 11 : 7), sub, c, 1); else tfit(x + 2, cy + 7, w - 3, sub, c, 0); } return e; }
+  int cx = x + w / 2, cy = y + h / 2 - (sub ? 5 : 0); if (st & BIG) g_textc(U.s, cx, cy - 7, t, U.ink, 2); else if (tbw(t) <= w - 2) tb(cx - tbw(t) / 2, cy - 3, t, U.ink); else { int n = g_textw(t, 1); bool in = n - 1 <= w - 2; tfit(x + (in ? (w - n + 1) / 2 : 2), cy - 3, in ? n : w - 3, t, U.ink, 0); }
+  if (sub) { u16 c = st & (ON | WEAK) ? U.ink : g_mix(PAN, U.ink, 22); int n = g_textw(sub, 1); if (n <= w - 2) g_text(U.s, cx - n / 2, cy + (st & BIG ? 11 : 7), sub, c, 1); else tfit(x + 2, cy + 7, w - 3, sub, c, 0); } return e; }
 int btni(int x, int y, int w, int h, int k, const char *t, u16 col, int st) { bool re; int e = face(x, y, w, h, hs(hi(12, (u32)k), t), col, st, &re); if (!re) return e;
   bool p = U.press; u16 f = st & ON ? col : PAN; if (p) f = g_mix(f, st & ON ? 0xFFFF : col, st & ON ? 16 : 13); int big = h > 60; ic(k, x + w / 2, y + h / 2 - (t ? big ? 10 : 6 : 0), U.ink, f); if (t) tb(x + (w - tbw(t)) / 2, y + h - (big ? 19 : 13), t, U.ink); return e; }
 

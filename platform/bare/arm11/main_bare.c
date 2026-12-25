@@ -60,7 +60,7 @@ static void self_test(void) {
   for (;;) {
     input_t in; input_poll(&in); u32 dn = in.held & ~old; old = in.held; seen |= in.held; t_l = in.held & K_L || in.held & K_A; t_r = in.held & K_R || in.held & K_A;
     if (dn & K_X) sd = write_test(); if (dn & K_Y) { if (mic) { hal_mic_stop(); mic = false; } else { mic = hal_mic_start() >= 0; asked = !mic; } } if (dn & K_START) break;
-    if (dn & K_B) lcd_3d(!lcd_is3d);
+    if (dn & K_B && mcu_model != 3 && mcu_model != 5) lcd_3d(!lcd_is3d);
     surf_t s = lcd_back(BOT, 0); g_rect(&s, 0, 0, 320, 240, C_BG); char b[120], *e; int y = 6; g_text(&s, 6, y, "SELF TEST", C_NOTE, 2); g_text(&s, 140, y + 4, "START: go on to the player", C_DIM, 1); y = 28;
 #define LINE(c) do { g_text(&s, 6, y, b, c, 1); y += 12; } while (0)
     for (int i = 0, x = 6; i < 12; i++) { u16 c = in.held >> i & 1 ? C_NOTE : seen >> i & 1 ? C_OK : C_DIM; g_text(&s, x, y, kn[i], c, 1); x += g_textw(kn[i], 1) + 6; } y += 12;

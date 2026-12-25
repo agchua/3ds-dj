@@ -26,9 +26,20 @@ static void message(brx_t *d) {
   if (k == 9 && b[2]) d->held[c][b[1] >> 5] |= bit; else if (k == 9 || k == 8) d->held[c][b[1] >> 5] &= ~bit;
   put(d, b, 1 + d->need); d->messages++;
 }
+static void rt(brx_t *d, uint8_t b) {
+  if (b == 0xF8) d->clocks++; else { d->clocks = 0; d->run = b != 0xFC; }
+  if ((uint16_t)(d->rt_w - d->rt_r) < sizeof d->rt) d->rt[d->rt_w++ % sizeof d->rt] = b;
+}
+static void bar_line(brx_t *d) {            // the next clock is the first of a bar: 96 clocks since the last one, or some got lost on the way
+  uint32_t miss = (96 - d->clocks % 96) % 96;
+  if (d->run && miss <= 12) { while (miss--) rt(d, 0xF8); d->clocks = 0; }
+  else rt(d, 0xFA);                         // the start got lost, or the synth or this bridge came in late
+}
 static void midi_in(brx_t *d, uint8_t b) {
   d->last = b; d->bytes++;
-  if (b >= 0xF8) { if ((uint16_t)(d->rt_w - d->rt_r) < sizeof d->rt) d->rt[d->rt_w++ % sizeof d->rt] = b; return; }
+  if (b == 0xFD) { bar_line(d); return; }   // the two private bytes of core/midi.c
+  if (b == 0xF9) { if (d->run) rt(d, 0xFC); return; }
+  if (b >= 0xF8) { rt(d, b); return; }
   if (b & 0x80) {
     d->status = b; d->got = 0; int k = b >> 4;
     d->need = k == 15 ? (b == 0xF2 ? 2 : b == 0xF1 || b == 0xF3 ? 1 : 0) : k == 12 || k == 13 ? 1 : 2;
@@ -48,7 +59,7 @@ static void lost(brx_t *d) {                // cable out: silence every note the
     if (any) { uint8_t b[3] = { (uint8_t)(0xB0 | c), 123, 0 }; put(d, b, 3); }
     memset(d->held[c], 0, sizeof d->held[c]);
   }
-  if ((uint16_t)(d->rt_w - d->rt_r) < sizeof d->rt) d->rt[d->rt_w++ % sizeof d->rt] = 0xFC;
+  rt(d, 0xFC);
 }
 void brx_time(brx_t *d, uint32_t t) { if (d->carrier && (int32_t)(t - d->t_valid) > (int32_t)LOST) lost(d); }
 

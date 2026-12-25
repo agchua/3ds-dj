@@ -14,6 +14,7 @@ static void tag(FILE *f, char *dst, int cap) { // one line, cut at a whole UTF-8
   char b[1024] = ""; if (!f || !fgets(b, sizeof b, f)) return;
   int n = (int)strcspn(b, "\r\n"); if (n > cap - 1) { n = cap - 1; while (n > 0 && ((u8)b[n] & 0xC0) == 0x80) n--; }
   memcpy(dst, b, (size_t)n); dst[n] = 0;
+  while (!strchr(b, '\n') && fgets(b, sizeof b, f)) {} // the rest of a very long line
 }
 int main(int c, char **v) {
   if (c < 2) return die("usage: djprep out.djt [tags.txt] < pcm");

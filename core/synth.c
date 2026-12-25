@@ -12,7 +12,14 @@
 #define W 6                   // half width of the band-limited step
 #define AI static inline __attribute__((always_inline))
 #define UNROLL _Pragma("GCC unroll 4")
+#ifdef SYN_TEST // the host test counts every fixed point overflow and where it was
+static int wraps, wrap_line; static inline i32 shl_(i32 a, int n, int line) { i32 r = (i32)((u32)a << n); if (r >> n != a) wraps++, wrap_line = line; return r; }
+#define SHL(a, n) shl_(a, n, __LINE__)
+#define LOW(w) ((i16)(w))
+#else
 #define SHL(a, n) ((i32)((u32)(a) << (n)))
+#define LOW(w) (w) // the multiplier reads only the low half
+#endif
 #if defined(__arm__)
 AI i32 mulwb(i32 a, i32 b) { i32 r; __asm__("smulwb %0,%1,%2" : "=r"(r) : "r"(a), "r"(b)); return r; }
 AI i32 mulwt(i32 a, i32 b) { i32 r; __asm__("smulwt %0,%1,%2" : "=r"(r) : "r"(a), "r"(b)); return r; }
@@ -20,9 +27,19 @@ AI i32 mlawb(i32 c, i32 a, i32 b) { i32 r; __asm__("smlawb %0,%1,%2,%3" : "=r"(r
 AI i32 mmul(i32 a, i32 b) { i32 r; __asm__("smmul %0,%1,%2" : "=r"(r) : "r"(a), "r"(b)); return r; }
 AI i32 sat29(i32 a) { i32 r; __asm__("ssat %0,#29,%1" : "=r"(r) : "r"(a)); return r; }
 #else
-AI i32 mulwb(i32 a, i32 b) { return (i32)(((i64)a * (i16)b) >> 16); }
+AI i32 mulwb(i32 a, i32 b) {
+#ifdef SYN_TEST
+  if (b != (i16)b) wraps++, wrap_line = -1; // a gain that does not fit
+#endif
+  return (i32)(((i64)a * (i16)b) >> 16);
+}
 AI i32 mulwt(i32 a, i32 b) { return (i32)(((i64)a * (b >> 16)) >> 16); }
-AI i32 mlawb(i32 c, i32 a, i32 b) { return (i32)((u32)c + (u32)mulwb(a, b)); }
+AI i32 mlawb(i32 c, i32 a, i32 b) {
+#ifdef SYN_TEST
+  i64 t = (i64)c + mulwb(a, b); if (t != (i32)t) wraps++, wrap_line = b;
+#endif
+  return (i32)((u32)c + (u32)mulwb(a, b));
+}
 AI i32 mmul(i32 a, i32 b) { return (i32)(((i64)a * b) >> 32); }
 AI i32 sat29(i32 a) { return a > (1 << 28) - 1 ? (1 << 28) - 1 : a < -(1 << 28) ? -(1 << 28) : a; }
 #endif
@@ -42,7 +59,7 @@ static i32 L[BLK], R[BLK], CB[BLK], ML[BLK], MR[BLK], B[CH], M[4][CH], MM[CH], C
 
 // ------------------------------------------------------------------ parts, knobs, events
 typedef struct { i16 note, off; f32 vel; } ev_t;
-typedef struct { ev_t ev[EV]; int nev, patch, cn; f32 k[P_COUNT], t[P_COUNT]; bool move; f32 lfo; i32 rl, rr; f32 vol, level; i16 held[8]; int nheld; f32 co[14]; i32 f[4], h[2]; } part_t;
+typedef struct { ev_t ev[EV]; int nev, patch, cn; f32 k[P_COUNT], t[P_COUNT]; bool move; f32 lfo; i32 rl, rr; f32 vol, level; i16 held[8]; int nheld; f32 co[14]; i32 f[4], h[2]; bool filt; f32 dg, dq; } part_t; // f h: filters over the whole part, filt: in use; dg dq: drive in and out, 0 = not set yet
 static part_t P[NPART];
 typedef struct { f32 v; u8 st; } env_t;   // st 0 off 1 attack 2 decay/sustain 3 release
 AI f32 cof(f32 t, int n, f32 k) { return 1 - mx_exp2(-k * n / (maxf(t, 0.0005f) * SR)); } // share of the way done in n frames
@@ -50,7 +67,7 @@ AI f32 cof(f32 t, int n, f32 k) { return 1 - mx_exp2(-k * n / (maxf(t, 0.0005f) 
 #define CR(t, n) cof(t, n, 4.33f)
 AI f32 env(env_t *e, f32 a, f32 d, f32 s, f32 r) {
   if (e->st == 1) { e->v += (1.25f - e->v) * a; if (e->v >= 1) { e->v = 1; e->st = 2; } }
-  else if (e->st == 2) e->v += (s - e->v) * d;
+  else if (e->st == 2) { e->v += (s - e->v) * d; if (e->v < 1e-6f) e->v = 0; } // no denormal numbers
   else { e->v -= e->v * r; if (e->v < 1e-4f) { e->v = 0; if (e->st == 3) e->st = 0; } }
   return e->v;
 }
@@ -108,17 +125,26 @@ static void ladder(i32 *b, int n, i32 *s, i32 *c, const i32 *to) { // 4 pole zer
   s[0] = a; s[1] = e; s[2] = f; s[3] = h; c[0] = to[0]; c[1] = to[1]; c[2] = to[2];
 }
 static void ladder_set(i32 *to, f32 oct, f32 reso) { f32 G = onepole(oct), k = 4.25f * reso * (2 - reso), G2 = G * G, N = 1 / (1 + k * G2 * G2); to[0] = top(G); to[1] = top(N); to[2] = (i32)(k * N * (1 - G) * 268435456.0f); }
-AI void svf(i32 *b, int n, i32 *s, f32 hz, f32 k, int mode) { // 2 pole zero-delay state variable: 0 low, 1 band, 2 high
+AI void svf(i32 *b, int n, i32 *s, f32 hz, f32 k, int mode) { // 2 pole zero-delay state variable: 0 low, 1 band, 2 high; two bits of headroom inside, metal at high cutoffs needs them
   f32 w = mx_clamp(hz, 20, 13500) * (0.5f / SR), g = mx_sin(w) / mx_cos(w); i32 gi = (i32)(g * 4096), a = (i32)((k + g) * 4096), d = (i32)(32767 / (1 + g * (k + g))), s1 = s[0], s2 = s[1];
   for (int i = 0; i < n; i++) {
-    i32 h = SHL(mulwb(b[i] - s2 - SHL(mulwb(s1, a), 4), d), 1), v = SHL(mulwb(h, gi), 4), p = v + s1; s1 = p + v; v = SHL(mulwb(p, gi), 4); i32 q = v + s2; s2 = q + v;
-    b[i] = mode == 0 ? q : mode == 1 ? p : h;
+    i32 h = SHL(mulwb((b[i] >> 2) - s2 - SHL(mulwb(s1, a), 4), d), 1), v = SHL(mulwb(h, gi), 4), p = v + s1; s1 = p + v; v = SHL(mulwb(p, gi), 4); i32 q = v + s2; s2 = q + v;
+    b[i] = SHL(mode == 0 ? q : mode == 1 ? p : h, 2);
   }
   s[0] = s1; s[1] = s2;
 }
 static void svf_lp(i32 *b, int n, i32 *s, f32 hz, f32 k) { svf(b, n, s, hz, k, 0); }
 static void svf_bp(i32 *b, int n, i32 *s, f32 hz, f32 k) { svf(b, n, s, hz, k, 1); }
 static void svf_hp(i32 *b, int n, i32 *s, f32 hz, f32 k) { svf(b, n, s, hz, k, 2); }
+static void part_lp(part_t *p, bool want, f32 hz, f32 k) { // stereo low pass over a whole part; starts on the signal, not on what was left in it
+  if (want) { if (!p->filt) p->f[0] = p->f[2] = 0, p->f[1] = L[0] >> 2, p->f[3] = R[0] >> 2; svf_lp(L, BLK, p->f, hz, k); svf_lp(R, BLK, p->f + 2, hz, k); }
+  p->filt = want;
+}
+static void part_drive(part_t *p, f32 g, f32 q) { // soft clip with gain g before and q after (both below 8), ramped over the block
+  if (p->dg <= 0) p->dg = g, p->dq = q;
+  i32 a = (i32)(p->dg * 268435456.0f), b = (i32)(p->dq * 268435456.0f), da = ((i32)(g * 268435456.0f) - a) / BLK, db = ((i32)(q * 268435456.0f) - b) / BLK; p->dg = g; p->dq = q;
+  for (int i = 0; i < BLK; i++) { a += da; b += db; L[i] = SHL(mulwt(sclip(SHL(mulwt(sat29(L[i]), a), 4)), b), 4); R[i] = SHL(mulwt(sclip(SHL(mulwt(sat29(R[i]), a), 4)), b), 4); }
+}
 static void vca(const i32 *b, int n, int at, f32 a0, f32 a1, f32 pl, f32 pr, i32 *ll, i32 *lr) { // gain ramp, pan, add to the part; remembers its last output
   i32 a = top(a0), d = (top(a1) - a) / n, l = (i32)(mx_clamp(pl, 0, 0.99f) * 32767), r = (i32)(mx_clamp(pr, 0, 0.99f) * 32767), y = 0, *x = L + at, *z = R + at;
   UNROLL for (int i = 0; i < n; i++) { a += d; y = SHL(mulwt(b[i], a), 1); x[i] = mlawb(x[i], y, l); z[i] = mlawb(z[i], y, r); }
@@ -205,7 +231,7 @@ static const fm_t FM[] = {
 #define NFM (int)(sizeof FM / sizeof *FM)
 typedef struct { u8 on, gate, note, patch; env_t e[4]; u32 ph[4], age; i32 a[4], f0, f1, ll, lr; f32 pitch, to, vel, pan; } fmv_t;
 static fmv_t fv[NV];
-AI i32 sine(u32 p) { i32 w = SIN[p >> 23]; return mlawb(w, (i32)((p << 9) ^ 0x80000000u), w); } // Q31, linear between 512 points
+AI i32 sine(u32 p) { i32 w = SIN[p >> 23]; return mlawb(w, (i32)((p << 9) ^ 0x80000000u), LOW(w)); } // Q31, linear between 512 points
 static void op_run(i32 *o, const i32 *m, int n, u32 *ph, u32 inc, i32 a, i32 d, bool add) { // output Q30; modulation input times 8
   u32 p = *ph;
   if (add) { if (m) UNROLL for (int i = 0; i < n; i++) { p += inc; a += d; o[i] += mulwt(sine(p + ((u32)m[i] << 3)), a) >> 1; } else UNROLL for (int i = 0; i < n; i++) { p += inc; a += d; o[i] += mulwt(sine(p), a) >> 1; } }
@@ -268,7 +294,7 @@ static const ac_t AC[] = {
   { "Deep Pulse",     .14f,.35f,.30f, .20f,.90f,.50f,.7f, .15f,.05f,.60f,.05f, 0,3,   1.1f },
 };
 #define NAC (int)(sizeof AC / sizeof *AC)
-static struct { u8 on, gate, fresh; f32 pitch, to, vel, acc, amp, cap, fe, ga; u32 ph[2], sp; i32 s[4], hp, lp, ll, lr; } ac;
+static struct { u8 on, gate, fresh; f32 pitch, to, vel, acc, amp, cap, fe, ga, lv; u32 ph[2], sp; i32 s[4], hp, lp, ll, lr; } ac;
 static void diode(i32 *b, int n, i32 *s, f32 hz, f32 k) { // four coupled diode sections (each drags the next), zero-delay, clipped feedback node
   f32 w = mx_clamp(hz, 25, 11000) * (0.5f / SR), g = mx_sin(w) / mx_cos(w), h = g * 0.5f, b4 = 1 / (1 + 2 * h), a4 = h * b4, d3 = 1 / (1 + 2 * h - h * a4), a3 = h * d3, d2 = 1 / (1 + 2 * h - h * a3), a2 = h * d2, d1 = 1 / (1 + g - g * a2), a1 = g * d1;
   f32 pr = a1 * a2 * a3 * a4, nn = 1 / (1 + k * pr);
@@ -291,17 +317,19 @@ static void ac_chunk(part_t *p, int at, int n) {
   }
   p->lfo += c[7] * n; p->lfo -= mx_floor(p->lfo);
   f32 acc = ac.acc * blend(q->acc, k[P_MOD]), lf = mx_sin(p->lfo) * blend(q->lfo, k[P_LFO]), res = blend(q->res, k[P_RESO]), drv = blend(q->drive, k[P_DRIVE]), wave = blend(q->wave, k[P_WAVE]);
-  ac.fe -= ac.fe * (c[1] + (c[2] - c[1]) * minf(1, acc * 1.5f)); ac.cap += (ac.gate && acc > 0 ? ac.fe * acc - ac.cap : -ac.cap) * c[6] * 3; // accents pile up in the capacitor
+  ac.fe -= ac.fe * (c[1] + (c[2] - c[1]) * minf(1, acc * 1.5f)); ac.cap += (ac.gate && acc > 0 ? ac.fe * acc - ac.cap : -ac.cap) * c[6] * 3; if (ac.fe < 1e-6f) ac.fe = 0; if (ac.cap < 1e-6f) ac.cap = 0; // accents pile up in the capacitor
   if (ac.gate) { f32 s = blend(q->sus, k[P_SUSTAIN]); if (ac.ga < 0.99f && ac.amp >= 0) ac.ga += (1.25f - ac.ga) * c[0]; else { ac.amp = -1; ac.ga += (s - ac.ga) * c[3]; } if (ac.ga > 1) ac.ga = 1; } else ac.ga -= ac.ga * c[4];
   if (!ac.gate && ac.ga < 1e-4f) { ac.on = 0; residue(p, &ac.ll, &ac.lr); return; }
   ac.pitch += (ac.to - ac.pitch) * c[5]; f32 inc = mx_note_hz(ac.pitch) * (4294967296.0f / SR), det = blend(0.35f, k[P_DETUNE]); if (ac.fresh) ac.ph[1] = osc_lock(ac.ph[0], wave);
-  f32 oct = 6.3f + 7 * blend(q->cut, k[P_CUTOFF]) + 5.2f * blend(q->env, k[P_ENV]) * ac.fe + 1.8f * ac.cap + 2.2f * lf + (ac.pitch - 36) * (0.25f / 12), kk = 16.9f * mx_sqrt(res) * (1 - 0.03f * maxf(0, oct - 11));
+  f32 oct = 6.3f + 7 * blend(q->cut, k[P_CUTOFF]) + 5.2f * blend(q->env, k[P_ENV]) * ac.fe + 1.8f * ac.cap + 2.2f * lf + (ac.pitch - 36) * (0.25f / 12); oct = minf(oct, 13.4f - 1.2f * drv); // a wide open filter into full drive would alias
+  f32 kk = 16.9f * mx_sqrt(res) * (1 - 0.03f * maxf(0, oct - 11));
   memset(B, 0, n * 4); osc(B, n, ac.ph, inc, wave, det * det * 0.02f, 0.22f + 0.4f * drv); diode(B, n, ac.s, mx_exp2(oct), kk);
   { i32 om = (i32)(minf((1.6f + 0.80f * kk) / (1 + 1.5f * drv), 15) * 2048); for (int i = 0; i < n; i++) B[i] = SHL(mulwb(B[i], om), 5); } // four sections swallow the bass as resonance rises; give it back
   f32 sub = blend(q->sub, k[P_RATIO]); if (sub > 0.01f) para(B, n, &ac.sp, (u32)(inc * 0.5f), (i32)(sub * 1700));
   if (drv > 0.02f) { i32 g = (i32)((1 + 7 * drv * drv) * 4095); i32 o = (i32)(32767 / (1 + 1.6f * drv)); for (int i = 0; i < n; i++) B[i] = SHL(mulwb(sclip(SHL(mulwb(sat29(B[i]), g), 4)), o), 1); }
   i32 hp = ac.hp, hc = (i32)(6.2832f * 38 / SR * 65536); for (int i = 0; i < n; i++) { i32 x = B[i] - hp; hp = mlawb(hp, x, hc); B[i] = x; } ac.hp = hp; // the coupling capacitor
-  f32 lev = ac.ga * ac.vel * (1 + 0.6f * acc) * 0.55f, g = 0.8f * q->gain; if (ac.fresh) ac_last = 0; vca(B, n, at, ac_last, lev, g, g, &ac.ll, &ac.lr); ac_last = lev; ac.fresh = 0;
+  f32 lv = ac.vel * (1 + 0.6f * acc) * 0.55f; if (ac.fresh) ac_last = 0, ac.lv = lv; ac.lv += (lv - ac.lv) * minf(1, n * (1 / 130.0f)); f32 lev = ac.ga * ac.lv, g = 0.8f * q->gain; // accent and velocity change over 4 ms
+  vca(B, n, at, ac_last, lev, g, g, &ac.ll, &ac.lr); ac_last = lev; ac.fresh = 0;
 }
 
 // ------------------------------------------------------------------ part 3: drums
@@ -347,7 +375,7 @@ static const kit_t KIT[] = { // styles | tune semitones, decay, hat decay, bus c
   { "Garage",      1,1,0,0,  3,.65f,.8f,  1,.20f,0,   1,.9f,1 },
 };
 #define NKIT (int)(sizeof KIT / sizeof *KIT)
-typedef struct { u8 on, choke; const dr_t *d; f32 f, t, ta, na, sw, td, nd, vel, n0, a0; i32 inc; u32 p1, p2, np; i32 s[2], s2[2], ll, lr; } drv_t;
+typedef struct { u8 on, choke; const dr_t *d; f32 f, t, ta, na, sw, td, nd, vel, n0, a0, ck, gain, noise; i32 inc; u32 p1, p2, np; i32 s[2], s2[2], ll, lr; } drv_t;
 static drv_t dv[16]; static f32 crush_ph; static i32 crl, crr;
 static void dtone(i32 *b, const i32 *m, int n, u32 *ph, i32 inc, i32 di, i32 a, i32 d) { // sine with a moving pitch, optional phase modulation
   u32 p = *ph;
@@ -358,21 +386,21 @@ static void dtone(i32 *b, const i32 *m, int n, u32 *ph, i32 inc, i32 di, i32 a, 
 static void dr_note(part_t *p, int v, f32 vel) {
   const kit_t *q = &KIT[p->patch]; const f32 *k = p->k; drv_t *x = &dv[v]; int st = v == V_KICK ? q->kick : v == V_SNARE || v == V_CLAP || v == V_RIM ? q->snare : v == V_CH || v == V_OH || v == V_CRASH || v == V_RIDE || v == V_SHAKER ? q->hat : q->rest; const dr_t *d = &DR[st][v];
   residue(p, &x->ll, &x->lr); bool hat = v == V_CH || v == V_OH || v == V_CRASH || v == V_RIDE; f32 dec = q->dec * span(k[P_DECAY], 5) * (hat ? q->hatd * span(k[P_RELEASE], 4) : 1);
-  *x = (drv_t){ .on = 1, .d = d, .vel = vel * vel * 0.85f + vel * 0.15f, .np = mx_rand(&seed) & (TBL - 1) };
+  *x = (drv_t){ .on = 1, .d = d, .vel = vel * vel * 0.85f + vel * 0.15f, .np = mx_rand(&seed) & (TBL - 1), .ck = 1, .gain = q->gain * (v == V_KICK ? 0.62f : 0.42f), .noise = q->noise }; // a kit change leaves sounding voices alone
   x->f = d->f * mx_exp2((q->tune * (v == V_KICK ? 0.4f : 1) + (k[P_RATIO] - 0.5f) * 24 + mx_randf(&seed) * 0.03f) * (1 / 12.0f)); x->sw = d->sw * q->sweep * 2 * k[P_ENV]; x->td = d->td * dec; x->nd = d->nd * dec;
   x->inc = (i32)(minf(x->f * mx_exp2(x->sw), 15000) * (4294967296.0f / SR)); if (v == V_CH && dv[V_OH].on) dv[V_OH].choke = 1; if (d->fl & SQUARE) x->p2 = 0x80000000u;
 }
 static void dr_chunk(part_t *p, int at, int n) {
-  const kit_t *q = &KIT[p->patch]; const f32 *k = p->k; f32 wide = blend(0.5f, k[P_DETUNE]), nz = q->noise * span(k[P_MOD], 4), click = span(k[P_ATTACK], -4), swt = span(k[P_GLIDE], 4), ts = 2 * minf(k[P_SUSTAIN], 0.75f);
+  const f32 *k = p->k; f32 wide = blend(0.5f, k[P_DETUNE]), mod = span(k[P_MOD], 4), click = span(k[P_ATTACK], -4), swt = span(k[P_GLIDE], 4), ts = 2 * minf(k[P_SUSTAIN], 0.75f);
   for (int v = 0; v < 16; v++) {
     drv_t *x = &dv[v]; if (!x->on) continue;
-    const dr_t *d = x->d; x->t += n * (1.0f / SR); memset(B, 0, n * 4); if (x->choke) { x->td = minf(x->td, 0.02f); x->nd = minf(x->nd, 0.02f); }
+    const dr_t *d = x->d; x->t += n * (1.0f / SR); memset(B, 0, n * 4); if (x->choke) x->ck *= 1 - n * (x->choke > 1 ? 0.004f : 0.01f); f32 nz = mod * x->noise; // hat choke 3 ms, all notes off 8 ms
     f32 hz = x->f * mx_exp2(x->sw * mx_exp2(-1.4427f * x->t / (d->st * swt))), ta = mx_exp2(-7.2f * x->t / x->td), na = mx_exp2(-7.2f * x->t / x->nd);
     if (d->fl & BURST) { f32 b = x->t; na = b < 0.033f ? mx_exp2(-300 * (b - 0.011f * (int)(b * (1 / 0.011f)))) : 0.8f * mx_exp2(-7.2f * (b - 0.033f) / x->nd); }
     if (d->fl & SOFT) na *= minf(1, x->t * 70);
     f32 atk = k[P_ATTACK], shape = atk > 0.51f ? minf(1, x->t / ((atk - 0.5f) * 0.12f)) : 1 + (0.5f - atk) * 1.5f * mx_exp2(-180 * x->t); ta *= shape; na *= shape; // knob: snap below the middle, soft start above
     if (x->t < 0.003f && atk <= 0.51f && !(d->fl & (BURST | SOFT)) && !x->a0) x->a0 = 1, x->ta = d->tl * ts, x->na = d->nl * nz; // starts at full level: sines start at zero
-    f32 t1 = d->tl * ta * ts, n1 = d->nl * na * nz * (d->nd < 0.03f ? click : 1);
+    f32 t1 = d->tl * ta * ts * x->ck, n1 = d->nl * na * nz * (d->nd < 0.03f ? click : 1) * x->ck;
     if (t1 > 2e-4f || x->ta > 2e-4f) {
       i32 a = top(x->ta * 0.8f), da = (top(t1 * 0.8f) - a) / n, inc = (i32)(minf(hz, 15000) * (4294967296.0f / SR)), di = (inc - x->inc) / n;
       if (d->fl & SQUARE) { for (int o = 0; o < 2; o++) { f32 r = o ? d->r2 : 1; u32 ic = (u32)(hz * r * (4294967296.0f / SR)), in[2] = { ic, ic }; i32 g = (i32)((o ? d->l2 / d->tl : 1) * t1 * 3000), gg[2] = { g, -g }; u32 pp[2] = { o ? x->p1 : x->p2, (o ? x->p1 : x->p2) + 0x80000000u }; saws(B, n, pp, in, gg); if (o) x->p1 = pp[0]; else x->p2 = pp[0]; } svf_bp(B, n, x->s2, 1100, 1.1f); }
@@ -386,7 +414,7 @@ static void dr_chunk(part_t *p, int at, int n) {
       x->np = w + n; f32 f = d->nf * mx_exp2((k[P_RATIO] - 0.5f) * 1.0f); if ((d->fl & 3) == LP) svf_lp(z, n, x->s, f, d->nq); else if ((d->fl & 3) == BP) svf_bp(z, n, x->s, f, d->nq); else svf_hp(z, n, x->s, f, d->nq);
       i32 a = top(x->na * 0.5f), da = (top(n1 * 0.5f) - a) / n; for (int i = 0; i < n; i++) { a += da; B[i] += SHL(mulwt(z[i], a), 2); }
     }
-    f32 g = x->vel * q->gain * (v == V_KICK ? 0.62f : 0.42f); if (d->drv > 0.05f) { i32 dg = (i32)((1 + 3 * d->drv) * 4095); g /= 1 + 0.9f * d->drv; for (int i = 0; i < n; i++) B[i] = sclip(SHL(mulwb(B[i], dg), 4)); }
+    f32 g = x->vel * x->gain; if (d->drv > 0.05f) { i32 dg = (i32)((1 + 3 * d->drv) * 4095); g /= 1 + 0.9f * d->drv; for (int i = 0; i < n; i++) B[i] = sclip(SHL(mulwb(B[i], dg), 4)); }
     f32 pan = d->pan * 0.012f * wide; vca(B, n, at, 0.9999f, 0.9999f, g * (1 - pan), g * (1 + pan), &x->ll, &x->lr);
     x->ta = t1; x->na = n1; if (t1 + n1 < 3e-4f && x->t > 0.04f) { x->on = 0; residue(p, &x->ll, &x->lr); }
   }
@@ -394,9 +422,9 @@ static void dr_chunk(part_t *p, int at, int n) {
 static void dr_bus(part_t *p) {
   const kit_t *q = &KIT[p->patch]; const f32 *k = p->k; f32 cr = blend(q->crush, k[P_WAVE]), dr = blend(q->drive, k[P_DRIVE]), cu = 5 + 9 * blend(q->cut, k[P_CUTOFF]);
   p->lfo += BLK * 1.5f / SR * span(k[P_LFORATE], 8); p->lfo -= mx_floor(p->lfo); f32 lf = maxf(0, k[P_LFO] - 0.5f) * 6; if (lf > 0) cu = minf(cu, 13) - lf * (0.5f + 0.5f * mx_sin(p->lfo));
-  if (dr > 0.03f) { i32 g = (i32)((1 + 5 * dr * dr) * 4095), o = (i32)(32767 / (1 + 1.8f * dr * dr)); for (int i = 0; i < BLK; i++) { L[i] = SHL(mulwb(sclip(SHL(mulwb(L[i], g), 4)), o), 1); R[i] = SHL(mulwb(sclip(SHL(mulwb(R[i], g), 4)), o), 1); } }
-  if (cr > 0.02f) { f32 st = mx_exp2(-3.2f * cr), ph = crush_ph; i32 m = ~((1 << (int)(13 + 8 * cr)) - 1); for (int i = 0; i < BLK; i++) { ph += st; if (ph >= 1) { ph -= 1; crl = (L[i] + (~m >> 1)) & m; crr = (R[i] + (~m >> 1)) & m; } L[i] = crl; R[i] = crr; } crush_ph = ph; } // the grit is wanted here
-  if (cu < 13.6f || k[P_RESO] > 0.55f) { f32 hz = mx_exp2(minf(cu, 13.6f)), kk = 1.6f - 2.8f * maxf(0, k[P_RESO] - 0.5f); svf_lp(L, BLK, p->f, hz, kk); svf_lp(R, BLK, p->f + 2, hz, kk); }
+  part_drive(p, 1 + 5 * dr * dr, 1 / (1 + 1.8f * dr * dr));
+  if (cr <= 0.02f) crush_ph = 1; else { f32 st = mx_exp2(-3.2f * cr), ph = crush_ph; i32 m = ~((1 << (int)(13 + 8 * cr)) - 1); for (int i = 0; i < BLK; i++) { ph += st; if (ph >= 1) { ph -= 1; crl = (L[i] + (~m >> 1)) & m; crr = (R[i] + (~m >> 1)) & m; } L[i] = crl; R[i] = crr; } crush_ph = ph; } // the grit is wanted here
+  part_lp(p, cu < 13.6f || k[P_RESO] > 0.55f, mx_exp2(minf(cu, 13.6f)), 1.6f - 2.8f * maxf(0, k[P_RESO] - 0.5f));
 }
 
 // ------------------------------------------------------------------ notes
@@ -416,13 +444,13 @@ static void mono_note(part_t *p, int part, int note, f32 vel) { // last note win
   } else if (n) { if (part == 2) ac.to = p->held[n - 1]; else { v->to = p->held[n - 1]; v->note = (u8)p->held[n - 1]; } }
   else if (part == 2) ac.gate = 0; else if (v->gate) { v->gate = 0; v->a.st = v->f.st = 3; }
 }
-#define PICK(arr, level) ({ int b_ = 0; f32 s_ = 1e9f; for (int i = 0; i < NV; i++) { f32 c_ = !arr[i].on ? -1e6f - (f32)((age - arr[i].age) & 0xFFFF) : arr[i].note == note ? -1e5f : (arr[i].gate ? 1000 : 0) + (level) * 10 - (f32)((age - arr[i].age) & 0xFFFF); if (c_ < s_) s_ = c_, b_ = i; } b_; })
+#define PICK(arr, level) ({ int b_ = 0; f32 s_ = 1e9f; for (int i = 0; i < NV; i++) { u32 a_ = age - arr[i].age; f32 o_ = a_ < 9999 ? (f32)a_ : 9999, c_ = !arr[i].on ? -1e6f - o_ : arr[i].note == note ? -1e5f : (arr[i].gate ? 20000 : 0) + (level) * 10 - o_; if (c_ < s_) s_ = c_, b_ = i; } b_; }) // free, same note, released, held; the oldest first
 static void note_ev(int part, int note, f32 vel) {
   part_t *p = &P[part]; static const f32 PAN[NV] = { -.18f, .18f, -.34f, .34f, -.5f, .5f };
   if (note < 0) { // all notes off
     p->nheld = 0; ac.gate = part == 2 ? 0 : ac.gate; if (part == 0) for (int i = 0; i < NV; i++) if (va[i].on) va[i].gate = 0, va[i].a.st = va[i].f.st = 3;
     if (part == 1) for (int i = 0; i < NV; i++) if (fv[i].on) { fv[i].gate = 0; for (int j = 0; j < 4; j++) fv[i].e[j].st = 3; }
-    if (part == 3) for (int i = 0; i < 16; i++) dv[i].choke = 1;
+    if (part == 3) for (int i = 0; i < 16; i++) dv[i].choke = 2;
     return;
   }
   if (part == 3) { if (vel > 0) dr_note(p, note & 15, minf(vel, 1)); return; }
@@ -466,12 +494,20 @@ void syn_init(void) {
   for (int i = 0; i < NV; i++) { va[i].ph[0] = mx_rand(&seed); va[i].ph[2] = mx_rand(&seed); }
   for (int p = 0; p < NPART; p++) { for (int i = 0; i < P_COUNT; i++) P[p].k[i] = P[p].t[i] = 0.5f; P[p].t[P_VOL] = P[p].k[P_VOL] = 1; P[p].vol = 1; P[p].move = true; }
 }
+static void add_ev(int part, int note, f32 vel, int offset); // note -1: all off
 void syn_note(int part, int note, f32 vel, int offset) {
   if (part < 0 || part >= NPART) return;
-  part_t *p = &P[part]; offset = mx_iclamp(offset, 0, BLK - 1); if (p->nev == EV) { if (vel > 0) return; p->nev--; } // full: a note off matters more
+  add_ev(part, part == 3 ? note & 15 : mx_iclamp(note, 0, 127), vel > 0 ? minf(vel, 1) : 0, offset);
+}
+static void add_ev(int part, int note, f32 vel, int offset) {
+  part_t *p = &P[part]; offset = mx_iclamp(offset, 0, BLK - 1); if (part == 3 && vel <= 0 && note >= 0) return; // drums end by themselves
+  if (p->nev == EV) { // full: a note off matters more than a note on
+    if (vel > 0) return;
+    int j = EV - 1; while (j >= 0 && p->ev[j].vel <= 0) j--; if (j < 0) p->nev = 0, note = -1; else { p->nev--; for (; j < p->nev; j++) p->ev[j] = p->ev[j + 1]; }
+  }
   int i = p->nev++; for (; i > 0 && p->ev[i - 1].off > offset; i--) p->ev[i] = p->ev[i - 1]; p->ev[i] = (ev_t){ (i16)note, (i16)offset, vel };
 }
-void syn_alloff(int part) { if (part >= 0 && part < NPART) { P[part].nev = 0; syn_note(part, -1, 0, 0); } }
+void syn_alloff(int part) { if (part >= 0 && part < NPART) { P[part].nev = 0; add_ev(part, -1, 0, 0); } }
 void syn_patch(int part, int n) {
   static const int CNT[NPART] = { NVA, NFM, NAC, NKIT }; if (part < 0 || part >= NPART) return;
   part_t *p = &P[part]; p->patch = mx_iclamp(n, 0, CNT[part] - 1); p->move = true; p->nheld = 0;
@@ -479,9 +515,12 @@ void syn_patch(int part, int n) {
   if (part == 1) for (int i = 0; i < NV; i++) { if (fv[i].on) residue(p, &fv[i].ll, &fv[i].lr); fv[i].on = 0; }
   if (part == 2) { if (ac.on) residue(p, &ac.ll, &ac.lr); ac.on = 0; }
 }
-void syn_param(int part, int k, f32 v) { if (part >= 0 && part < NPART && k >= 0 && k < P_COUNT) { P[part].t[k] = mx_clamp(v, 0, 1); P[part].move = true; } }
+void syn_param(int part, int k, f32 v) { if (part >= 0 && part < NPART && k >= 0 && k < P_COUNT && v == v) { P[part].t[k] = mx_clamp(v, 0, 1); P[part].move = true; } }
 #ifdef SYN_TEST
 int syn_cost(void) { return cost_now; }
+static bool sounding(int part);
+int syn_true(void) { int c = 60 + (ac.on ? 175 : 0) + (sounding(0) ? 40 : 0) + (sounding(1) ? 60 : 0) + (sounding(3) ? 55 : 0); for (int i = 0; i < NV; i++) c += va[i].on * 105 + fv[i].on * 85; for (int i = 0; i < 16; i++) if (dv[i].on) c += 40 + (dv[i].na > 2e-4f ? 42 : 0); return c; } // from the voices that sound now
+int syn_wraps(int *line) { int n = wraps; *line = wrap_line; wraps = 0; return n; }
 #endif
 int syn_voices(void) { int n = ac.on; for (int i = 0; i < NV; i++) n += va[i].on + fv[i].on; for (int i = 0; i < 16; i++) n += dv[i].on; return n; }
 f32 syn_level(int part) { return part >= 0 && part < NPART ? P[part].level : 0; }
@@ -502,21 +541,32 @@ static void span_run(int part, int at, int end) {
 #ifndef BUDGET
 #define BUDGET 1000
 #endif
-enum { COST_BASE = 110, COST_VA = 105, COST_FM = 85, COST_AC = 150, COST_DR = 40, COST_NZ = 42 };
+static const u8 COST_PART[NPART] = { 40, 60, 25, 55 }; // mixing, metering, chorus feed, DC filter, bus drive: per part that sounds
+enum { COST_BASE = 60, COST_FILT = 30, COST_VA = 105, COST_FM = 85, COST_AC = 150, COST_DR = 40, COST_NZ = 42 };
 static int dr_cost(const drv_t *x) { return COST_DR + (x->na > 2e-4f || x->t == 0 ? COST_NZ : 0); }
+static int load(const int *nw, u32 dn) { // cycles per frame in this block; nw: new notes per part, dn: drums struck
+  int on[2] = { 0 }, c = COST_BASE; for (int i = 0; i < NV; i++) on[0] += va[i].on, on[1] += fv[i].on;
+  c += (ac.on || nw[2] ? COST_AC : 0) + (is_mono(0) ? on[0] || nw[0] : mx_iclamp(on[0] + nw[0], 0, NV)) * COST_VA + mx_iclamp(on[1] + nw[1], 0, NV) * COST_FM;
+  for (int i = 0; i < 16; i++) c += dn >> i & 1 ? COST_DR + COST_NZ : dv[i].on ? dr_cost(&dv[i]) : 0;
+  for (int p = 0; p < NPART; p++) if (nw[p] || sounding(p)) c += COST_PART[p] + (P[p].filt ? COST_FILT : 0);
+  return c;
+}
 static void govern(void) {
-  int nw[NPART] = { 0 }, on[2] = { 0 }; for (int p = 0; p < NPART; p++) for (int e = 0; e < P[p].nev; e++) nw[p] += P[p].ev[e].note >= 0 && P[p].ev[e].vel > 0;
-  for (int i = 0; i < NV; i++) { on[0] += va[i].on; on[1] += fv[i].on; }
-  int c = COST_BASE + (ac.on || nw[2] ? COST_AC : 0) + mx_iclamp(nw[3], 0, 16) * (COST_DR + COST_NZ) + mx_iclamp(on[0] + (is_mono(0) ? on[0] == 0 && nw[0] : nw[0]), 0, NV) * COST_VA + mx_iclamp(on[1] + nw[1], 0, NV) * COST_FM; for (int i = 0; i < 16; i++) if (dv[i].on) c += dr_cost(&dv[i]);
-  while (c > BUDGET) {
+  static const int PR[NPART] = { COST_VA, COST_FM, 0, COST_DR + COST_NZ }; int nw[NPART] = { 0 }, c; u32 dn = 0;
+  for (int p = 0; p < NPART; p++) for (int e = 0; e < P[p].nev; e++) if (P[p].ev[e].vel > 0) { nw[p]++; if (p == 3) dn |= 1u << P[p].ev[e].note; }
+  while ((c = load(nw, dn)) > BUDGET) {
     f32 best = 1e9f, z; int kind = -1, at = 0;
     for (int i = 0; i < NV; i++) {
-      if (va[i].on) { z = va[i].a.st == 1 ? 1 : va[i].amp * (va[i].gate ? 1 : 0.3f); if (z < best) best = z, kind = 0, at = i; }
+      if (va[i].on && !(is_mono(0) && nw[0])) { z = va[i].a.st == 1 ? 1 : va[i].amp * (va[i].gate ? 1 : 0.3f); if (z < best) best = z, kind = 0, at = i; }
       if (fv[i].on) { z = 0; for (int j = 0; j < 4; j++) if (ALG[FM[P[1].patch].alg].car >> j & 1) z = maxf(z, fv[i].e[j].st == 1 ? 1 : fv[i].e[j].v * fv[i].vel); if (!fv[i].gate) z *= 0.3f; if (z < best) best = z, kind = 1, at = i; }
     }
-    for (int i = 0; i < 16; i++) if (dv[i].on) { z = maxf(dv[i].ta, dv[i].na) * dv[i].vel; if (dv[i].t < 0.05f) z += 1; if (z < best) best = z, kind = 3, at = i; }
-    if (kind < 0) break;
-    if (kind == 0) { va[at].on = 0; residue(&P[0], &va[at].ll, &va[at].lr); c -= COST_VA; } else if (kind == 1) { fv[at].on = 0; residue(&P[1], &fv[at].ll, &fv[at].lr); c -= COST_FM; } else { c -= dr_cost(&dv[at]); dv[at].on = 0; residue(&P[3], &dv[at].ll, &dv[at].lr); }
+    for (int i = 0; i < 16; i++) if (dv[i].on && !(dn >> i & 1)) { z = maxf(dv[i].ta, dv[i].na) * dv[i].vel; if (dv[i].t < 0.05f) z += 1; if (z < best) best = z, kind = 3, at = i; }
+    if (kind == 0) { va[at].on = 0; residue(&P[0], &va[at].ll, &va[at].lr); } else if (kind == 1) { fv[at].on = 0; residue(&P[1], &fv[at].ll, &fv[at].lr); } else if (kind == 3) { dv[at].on = 0; residue(&P[3], &dv[at].ll, &dv[at].lr); }
+    else { // only new notes are left: refuse some now, that is cleaner than cutting them 8 ms later
+      int q = -1; for (int p = 0; p < NPART; p++) if (nw[p] * PR[p] > (q < 0 ? 0 : nw[q] * PR[q])) q = p; if (q < 0) break;
+      part_t *p = &P[q]; int j = p->nev - 1; while (p->ev[j].vel <= 0) j--; int gone = p->ev[j].note; nw[q]--; p->nev--; for (int i = j; i < p->nev; i++) p->ev[i] = p->ev[i + 1];
+      if (q == 3) { dn &= ~(1u << gone); for (int i = 0; i < p->nev; i++) if (p->ev[i].vel > 0) dn |= 1u << p->ev[i].note; }
+    }
   }
   cost_now = c;
 }
@@ -533,13 +583,16 @@ void syn_render(f32 *l, f32 *r) {
   govern();
   for (int part = 0; part < NPART; part++) {
     part_t *p = &P[part]; f32 v1 = p->t[P_VOL] * p->t[P_VOL] * (p->t[P_GAIN] <= 0.5f ? p->t[P_GAIN] * 2 : mx_exp2((p->t[P_GAIN] - 0.5f) * 4)); v1 = p->vol + (v1 - p->vol) * 0.6f;
-    if (!p->nev && !sounding(part)) { knobs(p, BLK); p->vol = v1; p->level *= 0.8f; if (part) memset(p->f, 0, sizeof p->f), memset(p->h, 0, sizeof p->h); continue; }
+    if (!p->nev && !sounding(part)) { knobs(p, BLK); p->vol = v1; p->level *= 0.8f; if (p->level < 1e-5f) p->level = 0; memset(p->h, 0, sizeof p->h); p->filt = false; p->dg = 0; if (part == 3) crush_ph = 1; continue; }
     memset(L, 0, sizeof L); memset(R, 0, sizeof R); int at = 0;
     for (int e = 0; e < p->nev; e++) { if (p->ev[e].off > at) { span_run(part, at, p->ev[e].off); at = p->ev[e].off; } note_ev(part, p->ev[e].note, p->ev[e].vel); }
     p->nev = 0; span_run(part, at, BLK);
     if (part == 1) { i32 a = p->h[0], b = p->h[1]; for (int i = 0; i < BLK; i++) { L[i] -= a; a = mlawb(a, L[i], 160); R[i] -= b; b = mlawb(b, R[i], 160); } p->h[0] = a; p->h[1] = b; } // FM makes DC; 13 Hz high pass
-    if (part == 1) { f32 cu = 5 + 9 * minf(1, 2 * p->k[P_CUTOFF]), d = maxf(0, p->k[P_DRIVE] - 0.5f) * 2; if (cu < 13.6f || p->k[P_RESO] > 0.51f) { f32 kk = 1.4f - 2.5f * maxf(0, p->k[P_RESO] - 0.5f); svf_lp(L, BLK, p->f, mx_exp2(minf(cu, 13.6f)), kk); svf_lp(R, BLK, p->f + 2, mx_exp2(minf(cu, 13.6f)), kk); }
-      if (d > 0.01f) { i32 g = (i32)((1 + 6 * d) * 4095), o = (i32)(32767 / (1 + 2 * d)); for (int i = 0; i < BLK; i++) { L[i] = SHL(mulwb(sclip(SHL(mulwb(L[i], g), 4)), o), 1); R[i] = SHL(mulwb(sclip(SHL(mulwb(R[i], g), 4)), o), 1); } } }
+    if (part == 1) {
+      f32 cu = 5 + 9 * minf(1, 2 * p->k[P_CUTOFF]), d = maxf(0, p->k[P_DRIVE] - 0.5f) * 2, g = 0.25f + 6.75f * d; part_lp(p, cu < 13.6f || p->k[P_RESO] > 0.51f, mx_exp2(minf(cu, 13.6f)), 1.4f - 2.5f * maxf(0, p->k[P_RESO] - 0.5f));
+      if (p->dg <= 0) p->dg = 0.25f, p->dq = 4;
+      if (d > 0 || p->dg > 0.25f) part_drive(p, g, (1 + 6 * d) / ((1 + 2 * d) * g)); // at the neutral end so far below the bend that switching it out is not heard
+    }
     if (part == 3) dr_bus(p);
     i32 g = (i32)(p->vol * 268435456.0f), dg = ((i32)(v1 * 268435456.0f) - g) / BLK, pk = 0; p->vol = v1; // Q28, so 4 = +12 dB fits when read as Q12 in the top half
     f32 cs = part == 0 ? VA[p->patch].cho : part == 1 ? FM[p->patch].cho : 0; i32 cg = (i32)(cs * 20000);

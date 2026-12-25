@@ -16,7 +16,7 @@ bool blk_write(u32 sector, u32 n, const void *buf);
 int  fat_mount(u32 card_sectors, bool readonly, const char **msg); // msg: one short ASCII line for the log, also on success
 bool fat_readonly(void);                     // also true after the first failed write
 bool fat_path_writable(const char *path);    // THE place that decides which paths may be written
-int  fat_open(const char *path, int mode);   // 0 read; 1 create or replace (the old content stays valid until fat_close); 2 read + write, existing or new
+int  fat_open(const char *path, int mode);   // 0 read; 1 create or replace (the old content stays until fat_close, and for good when a write did not fit); 2 read + write, existing or new
 i32  fat_read(int fd, u32 off, void *buf, u32 n);
 i32  fat_write(int fd, u32 off, const void *buf, u32 n);
 int  fat_size(int fd, u32 *size);

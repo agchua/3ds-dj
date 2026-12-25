@@ -13,6 +13,7 @@ typedef struct {
   uint32_t t_edge, t_valid, period; int quality; uint8_t st, nbit, half; uint16_t sh;
   // bytes to MIDI messages
   uint8_t status, need, got, dat[2]; uint32_t held[16][4]; bool carrier;
+  bool run; uint32_t clocks;                       // the synth's sequencer runs; clocks since its start or the last bar line
   // output: clock and start/stop overtake everything else
   uint8_t rt[16], tx[1024]; uint16_t rt_r, rt_w, tx_r, tx_w;
   // counters

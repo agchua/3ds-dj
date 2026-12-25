@@ -179,7 +179,7 @@ static void fuzz(const char *path, int rounds) {
 
 int main(int argc, char **argv) {
   const char *home = getenv("USERPROFILE"); if (argc > 1) snprintf(ff, sizeof ff, "%s", argv[1]); else snprintf(ff, sizeof ff, "%s/.stacher/ffmpeg.exe", home ? home : ".");
-  _mkdir("build"); _mkdir("build/mp3t"); setvbuf(stdout, NULL, _IOLBF, 4096);
+  clock_t begin = clock(); _mkdir("build"); _mkdir("build/mp3t"); setvbuf(stdout, NULL, _IOLBF, 4096);
   // 1. every table must be a complete prefix code
   for (int t = 0; t < 15; t++) {
     int n = huff_src[t].side * huff_src[t].side; double sum = 0; int clash = 0;
@@ -214,5 +214,5 @@ int main(int argc, char **argv) {
   // 4. fuzz
   unsigned long old; u8 *v = VirtualAlloc(0, 5 * 4096, 0x3000, 4); VirtualProtect(v + 4 * 4096, 4096, 1, &old); guard_page = v + 4 * 4096;
   fuzz("build/mp3t/128k_joint.mp3", 3000); fuzz("build/mp3t/320k.mp3", 1500); fuzz("build/mp3t/r_is_ms.mp3", 2000); fuzz("build/mp3t/r2_is_ms.mp3", 3000); fuzz("build/mp3t/r25_8k_short.mp3", 2000); fuzz("build/mp3t/22k_mono.mp3", 2000);
-  printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
+  printf("%.1f s: ", (double)(clock() - begin) / CLOCKS_PER_SEC); printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
 }

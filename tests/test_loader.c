@@ -12,8 +12,9 @@ static int bad;
 #define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
 // ---- stubs: mathx. With -DREAL the real mathx.c, analyze.c and mp3.c are linked and only load, cancel and a smaller fuzz are run
+// -DREALMATH: only mathx.c is the real one, so the filter table is made with the console's own sine and square root
 u32 mx_rand(u32 *s);
-#ifndef REAL
+#if !defined REAL && !defined REALMATH
 f32 mx_sin(f32 t) { return (f32)sin(6.283185307179586 * (double)t); }
 f32 mx_sqrt(f32 x) { return sqrtf(x); }
 int sx_copy(char *d, const char *s, int cap) { int i = 0; for (; i < cap - 1 && s[i]; i++) d[i] = s[i]; d[i] = 0; return i; }
@@ -23,7 +24,7 @@ bool sx_ends(const char *s, const char *e) { int n = (int)strlen(s), k = (int)st
 #endif
 // arena with guard zones
 static struct { u8 *p; u32 n; } al[32]; static int nal;
-#ifndef REAL
+#if !defined REAL && !defined REALMATH
 void *arena_alloc(u32 n, u32 a) { u8 *p = calloc(1, n + 256 + a); p += 128; p += (a - (uintptr_t)p % a) % a; memset(p - 64, 0xA5, 64); memset(p + n, 0xA5, 64); al[nal].p = p; al[nal++].n = n; return p; }
 #endif
 static bool guards(void) { for (int i = 0; i < nal; i++) for (int k = 0; k < 64; k++) if (al[i].p[k - 64] != 0xA5 || al[i].p[al[i].n + (u32)k] != 0xA5) return false; return true; }
@@ -55,12 +56,13 @@ int mp3_decode(void *st, const u8 *p, int n, i16 *pcm, mp3_info *f) {
 }
 #endif
 // ---- stubs: hal
+static u32 short_read, fail_at; // hal_read: at most so many bytes per call; error from this offset on
 static struct { char name[300]; u8 *d; u32 n; } fs[64]; static int nfs; static u64 now_us; static int open_fds;
 static int look(const char *p) { for (int i = 0; i < nfs; i++) if (!strcmp(fs[i].name, p)) return i; return -1; }
 static void put(const char *name, const u8 *d, u32 n) { int i = look(name); if (i < 0) { i = nfs++; sx_copy(fs[i].name, name, 300); } fs[i].d = realloc(fs[i].d, n + 1); memcpy(fs[i].d, d, n); fs[i].n = n; }
 int hal_open(const char *p, int w) { int i = look(p); if (w == 1) { put(p, (const u8 *)"", 0); i = look(p); } if (i >= 0) open_fds++; return i; }
 static void audio_thread(void);
-i32 hal_read(int f, u32 o, void *b, u32 n) { audio_thread(); now_us += n / 4; if (o >= fs[f].n) return 0; if (n > fs[f].n - o) n = fs[f].n - o; memcpy(b, fs[f].d + o, n); return (i32)n; }
+i32 hal_read(int f, u32 o, void *b, u32 n) { audio_thread(); now_us += n / 4; if (fail_at && o + n > fail_at) return -1; if (short_read && n > short_read) n = short_read; if (o >= fs[f].n) return 0; if (n > fs[f].n - o) n = fs[f].n - o; memcpy(b, fs[f].d + o, n); return (i32)n; }
 i32 hal_write(int f, u32 o, const void *b, u32 n) { if (o + n > fs[f].n) { fs[f].d = realloc(fs[f].d, o + n); fs[f].n = o + n; } memcpy(fs[f].d + o, b, n); return (i32)n; }
 u32 hal_size(int f) { return fs[f].n; } void hal_close(int f) { (void)f; open_fds--; }
 void hal_dmb(void) {}
@@ -78,7 +80,7 @@ static void audio_thread(void) {
   if (w_ready) for (int i = 0; i < 20; i++) { u32 b = mx_rand(&rng) % w_ready, o = 4 + mx_rand(&rng) % 100; w_reads++; if (t->audio[b * ADPCM_BLOCK + o] != w_mark) w_torn++; }
   w_ready = t->blocks_ready; w_mark = mark_of(t->path); tick = now_us + 7800;
 }
-#ifndef REAL
+#if !defined REAL && !defined REALMATH
 u32 mx_rand(u32 *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
 #endif
 
@@ -166,6 +168,41 @@ static void t_fetch(void) {
   trk_fetch(t, &c, INT32_MAX - 5, 700, x); e += x[699] != 0; trk_fetch(t, &c, INT32_MIN, 700, x); e += x[0] != 0;
   CHECK(!e, "trk_fetch: %d wrong samples", e); printf("trk_fetch: 20000 random reads, %d wrong samples\n", e);
 }
+// ---- regression tests from the review
+static bool step_until(bool (*f)(void), int max) { while (max-- > 0) { if (f()) return true; if (!loader_poll()) return f(); } return false; }
+static bool b_ready(void) { return loader_track(1)->state == TRK_READY; }
+static bool a_playing(void) { return loader_track(0)->state == TRK_LOADING && loader_track(0)->blocks_ready > 4; }
+static bool a_ready(void) { return loader_track(0)->state == TRK_READY; }
+static void ima_ref(const u8 *b, i16 *o) { // an independent decoder, straight from the IMA description: difference = (nibble + 1/2) * step / 4 with the bits summed one by one
+  int ix = b[2]; i32 p = (i16)(b[0] | b[1] << 8);
+  static const int fix[89] = { 7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767 };
+  for (int i = 0; i < BLK; i++) { int c = b[4 + i / 2] >> (i % 2 * 4) & 15, s = fix[ix], v = s / 8 + (c & 1 ? s / 4 : 0) + (c & 2 ? s / 2 : 0) + (c & 4 ? s : 0); p += c & 8 ? -v : v; p = p > 32767 ? 32767 : p < -32768 ? -32768 : p; ix += (c & 7) < 4 ? -1 : ((c & 7) - 3) * 2; ix = ix < 0 ? 0 : ix > 88 ? 88 : ix; o[i * 2] = (i16)p; }
+}
+static void t_review(void) {
+  u32 r = 31; int e = 0; u8 z[ADPCM_BLOCK]; i16 a[BLK * 2], b[BLK * 2 + 1];
+  for (int k = 0; k < 2000; k++) { for (int i = 0; i < ADPCM_BLOCK; i++) z[i] = (u8)(k % 4 ? mx_rand(&r) : mx_rand(&r) | 0x77); z[2] %= 89; z[134] %= 89; adpcm_decode(z, a); ima_ref(z, b); ima_ref(z + 132, b + 1); e += memcmp(a, b, sizeof a) != 0; }
+  CHECK(!e, "adpcm_decode is not IMA ADPCM in %d blocks", e);
+  // a small track must not wait until the other deck has loaded a long one
+  fA = 440; wav(SR, 2, 16, false, false, false, 60 * SR, tone); put("big.wav", F, Fn); wav(SR, 2, 16, false, false, false, 9000, tone); put("small.wav", F, Fn);
+  loader_request(0, "big.wav"); CHECK(step_until(a_playing, 100000), "big.wav does not start"); loader_request(1, "small.wav"); CHECK(step_until(b_ready, 100000) && loader_track(0)->state == TRK_LOADING, "deck B is starved while deck A loads"); 
+  printf("both decks loading: the short one is ready when the long one has %u of %u blocks\n", loader_track(0)->blocks_ready, loader_track(0)->frames / BLK); while (loader_poll()) {}
+  // silence behind the loaded part, no stale cache after a change of tracks
+  static trk_cache c; track_t *t = loader_track(0); loader_request(0, "big.wav"); step_until(a_playing, 100000); u32 edge = t->blocks_ready * BLK; trk_fetch(t, &c, (i32)edge - 100, 200, a); e = 0; for (int i = 0; i < 200; i++) e += i >= 100 && (a[i * 2] || a[i * 2 + 1]); CHECK(!e && (a[0] || a[2]), "not silent behind the loaded part");
+  while (loader_poll()) {} trk_fetch(t, &c, 1000, 200, a); djt(30, 0x31); load(0, "n.djt"); trk_fetch(t, &c, 1000, 200, b); adpcm_decode(t->audio + 1000 / BLK * ADPCM_BLOCK, a); CHECK(!memcmp(b, a + 1000 % BLK * 2, (BLK - 1000 % BLK) * 4), "cache kept the old track");
+  // a grid corrected by hand survives: a cue saved while the track loads again, and the analysis that ends later
+  wav(SR, 2, 16, false, false, false, 60 * SR, tone); t = load(0, "g.wav"); t->bpm = 87; t->beat0 = 4321; loader_save_cues(0); while (loader_poll()) {}
+  loader_request(0, "g.wav"); step_until(a_playing, 100000); CHECK(t->bpm == 87, "corrected grid not loaded"); t->cue[3] = 700; loader_save_cues(0); while (loader_poll()) {}
+  t = load(0, "g.wav"); CHECK(t->bpm == 87 && t->beat0 == 4321 && t->cue[3] == 700, "cue saved while loading wiped the corrected grid: bpm %.0f beat0 %d cue %u", (double)t->bpm, t->beat0, t->cue[3]);
+  put("h.wav", fs[look("g.wav")].d, fs[look("g.wav")].n); loader_request(0, "h.wav"); step_until(a_playing, 100000); t->bpm = 93; t->beat0 = 11; loader_save_cues(0); step_until(a_ready, 100000);
+  CHECK(t->bpm == 93 && t->beat0 == 11 && t->key == 5 && t->gain == 1.5f, "analysis overwrote the user's grid: bpm %.0f", (double)t->bpm); while (loader_poll()) {} t = load(0, "h.wav"); CHECK(t->bpm == 93 && t->beat0 == 11, "grid corrected while loading was not saved: bpm %.0f", (double)t->bpm);
+  // storage that hands out little at a time, and storage that fails half way
+  wav(44100, 2, 24, false, false, false, 44100, tone); short_read = 701; t = load(0, "sr.wav"); CHECK(t->state == TRK_READY && t->frames == SR, "short reads, wav: %u frames", t->frames); mp3(60, 0, true, false); t = load(0, "sr.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)(60 * 1152 - ENC - 1200) * SR / 44100), "short reads, mp3: %u", t->frames);
+  short_read = 301; djt(40, 0x22); t = load(0, "sr.djt"); CHECK(t->state == TRK_READY && t->blocks_ready == 40 && t->audio[39 * ADPCM_BLOCK + 200] == 0x22, "short reads, djt: %u blocks", t->blocks_ready); short_read = 0;
+  wav(44100, 2, 16, false, false, false, 88200, tone); put("re.wav", F, Fn); fail_at = 150000; loader_request(0, "re.wav"); while (loader_poll()) {} fail_at = 0; CHECK(t->state == TRK_READY && t->frames < 2 * SR && t->error[0], "read error is not reported: state %d, %u frames, '%s'", t->state, t->frames, t->error);
+  // right channel and channel order through the resampler
+  capmax = 30000; cap = malloc(capmax * 4); fA = 1000; double an, no; Fn = 0; wav(44100, 2, 16, false, false, false, 30000, tone); for (u32 i = Fn - 120000; i < Fn; i += 4) F[i] = F[i + 1] = 0; load(0, "right.wav"); fit(cap + 1, 1000, 15000, 1000, &an, &no); e = 0; for (int i = 0; i < 15000; i++) e += cap[i * 2] != 0;
+  CHECK(!e && fabs(an - 16383.5) < 20 && db(no / 16383.5) < -65, "right channel: left has %d samples, amplitude %.0f, noise %.1f dB", e, an, db(no / 16383.5)); free(cap); cap = NULL;
+}
 static void t_resample(void) {
   static const u32 rates[] = { 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000 }; capmax = 200000; cap = malloc(capmax * 4);
   for (int k = 0; k < 10; k++) {
@@ -224,6 +261,22 @@ static void t_cancel(void) {
   while (loader_poll()) {} watch = false; CHECK(!strcmp(loader_track(0)->path, n) && loader_track(0)->state == TRK_READY, "newest request did not win at the end");
   printf("cancellation: 3000 requests, %d finished loads, %d reads by the audio side, %d torn; longest poll %.1f ms (virtual clock)\n", done, w_reads, w_torn, worst / 1000); CHECK(!w_torn && w_reads > 10000, "torn audio");
 }
+#ifdef REAL
+static double sweep(double t, int c) { return .4 * sin(2 * M_PI * (200 * t + 700 * t * t + (c ? .3 : 0))); } // 200 Hz to 3 kHz in 2 s: only one place in time fits
+static void t_lame(void) { // real files, when ffmpeg is on this PC (same place as in test_mp3.c): exact length and exact position
+  static const struct { u32 rate; int ch; const char *opt; } v[] = { { 44100, 2, "-b:a 192k" }, { 44100, 1, "-q:a 2" }, { 48000, 2, "-q:a 0" }, { 22050, 2, "-b:a 64k" } }; const char *home = getenv("USERPROFILE"); char c[900]; static trk_cache tc;
+  for (int k = 0; k < 4; k++) {
+    u32 N = v[k].rate * 2 + 123, len = (u32)((u64)N * SR / v[k].rate); wav(v[k].rate, v[k].ch, 16, false, false, false, N, sweep); FILE *f = fopen("build/lt.wav", "wb"); if (!f) return; fwrite(F, 1, Fn, f); fclose(f); remove("build/lt.mp3");
+    snprintf(c, sizeof c, "\"\"%s/.stacher/ffmpeg.exe\" -v error -y -threads 1 -i build/lt.wav -c:a libmp3lame %s build/lt.mp3 2>nul\"", home ? home : ".", v[k].opt);
+    if (system(c) || !(f = fopen("build/lt.mp3", "rb"))) { puts("no ffmpeg here: real MP3 files not tested"); return; }
+    Fn = (u32)fread(F, 1, sizeof F, f); fclose(f); track_t *t = load(0, "lt.mp3"); static i16 x[60000 * 2]; trk_fetch(t, &tc, 4000, 56000, x); int best = 99; double be = 1e30, sig = 0;
+    for (int lag = -40; lag <= 40; lag++) { double e = 0; for (int i = 0; i < 50000; i++) { double w = 32767 * sweep((4000.0 + i + lag) / SR, 1), d = x[i * 2 + 1] - (v[k].ch == 1 ? 32767 * sweep((4000.0 + i + lag) / SR, 0) : w); e += d * d; if (!lag) sig += w * w; } if (e < be) be = e, best = lag; }
+    printf("LAME %u Hz %d ch %s: %u frames (exact %u), shift %d frames, signal-to-noise with ADPCM %.1f dB\n", v[k].rate, v[k].ch, v[k].opt, t->frames, len, best, 10 * log10(sig / be));
+    CHECK(t->state == TRK_READY && t->frames == len && !best && sig / be > 300, "real MP3 is not gapless");
+  }
+  remove("build/lt.wav"); remove("build/lt.mp3");
+}
+#endif
 static int runs, st_ready, st_err; static trk_cache fc;
 static void one(const char *name) {
   track_t *t = load(0, name); static i16 x[600]; runs++; if (t->state == TRK_READY) st_ready++; else st_err++;
@@ -247,7 +300,7 @@ static void t_fuzz(void) {
 #ifndef REAL
 static void t_long(void) { // longer than the deck buffer
   track_t *t = loader_track(0); u32 capf = t->cap_blocks * BLK; fA = 300; wav(SR, 1, 8, false, false, false, capf + 5000, tone); load(0, "long.wav"); CHECK(t->state == TRK_READY && t->frames == capf && t->error[0], "too long: %d %u", t->state, t->frames);
-  wav(SR * 2, 1, 8, false, false, false, capf * 2 + 9000, tone); load(0, "long2.wav"); CHECK(t->state == TRK_READY && t->frames == capf && t->error[0], "too long, resampled: %d %u", t->state, t->frames); CHECK(guards(), "write outside a buffer"); printf("too long track: cut at the buffer's end, note '%s'\n", t->error);
+  wav(SR * 2, 1, 8, false, false, false, capf * 2 + 9000, tone); load(0, "long2.wav"); CHECK(t->state == TRK_READY && t->frames == capf && t->error[0], "too long, resampled: %d %u", t->state, t->frames); CHECK(guards(), "write outside a buffer"); wav(SR, 1, 8, false, false, false, capf, tone); load(0, "exact.wav"); CHECK(t->state == TRK_READY && t->frames == capf && !t->error[0], "fits exactly, but: %u '%s'", t->frames, t->error); wav(SR, 1, 8, false, false, false, capf + 5000, tone); load(0, "long.wav"); printf("too long track: cut at the buffer's end, note '%s'\n", t->error);
 }
 static void t_lib(void) {
   static lib_entry e[20]; int n = lib_scan("sdmc:/", e, 20); static const char *w[] = { "alpha", "Zed", "a.wav", "b.MP3", "C.djt", "caf\xC3\xA9.mp3" };
@@ -257,7 +310,7 @@ static void t_lib(void) {
 }
 #endif
 int main(void) {
-#ifdef REAL
+#if defined REAL || defined REALMATH
   static u8 mem[16 << 20]; arena_init(mem, sizeof mem);
 #endif
   loader_init(4 << 20); if (nal) printf("fixed memory per deck without analysis and mp3 state: %u bytes\n", al[0].n); else printf("analysis state %u, mp3 state %u bytes per deck\n", ana_state_size(), mp3_state_size()); track_t *t = loader_track(0); CHECK(t->state == TRK_EMPTY && !loader_poll(), "start"); double t0 = secs();
@@ -265,9 +318,9 @@ int main(void) {
   mp3(2000, 1, true, false); double t1 = secs(); t = load(1, "x.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)(2000 * 1152 - ENC - 1200) * SR / 44100), "real mp3: %d '%s' %u", t->state, t->error, t->frames);
   printf("real decoder: 2000 frames (52 s), title '%s', bpm %.1f, %.0f ns per output frame on this PC\n", t->title, (double)t->bpm, (secs() - t1) * 1e9 / t->frames);
   mp3(60, 0, false, true); t = load(1, "x.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)60 * 1152 * SR / 44100), "real mp3 with junk: %u", t->frames);
-  t_cancel();
+  t_lame(); t_cancel();
 #else
-  t_adpcm(); t_fetch(); t_formats(); t_cues(); t_lib(); t_long(); t_cancel(); t_resample();
+  t_adpcm(); t_fetch(); t_review(); t_formats(); t_cues(); t_lib(); t_long(); t_cancel(); t_resample();
 #endif
   t_fuzz();
   printf("%s, %d failures, %.1f s\n", bad ? "FAILED" : "PASSED", bad, secs() - t0); return bad != 0;

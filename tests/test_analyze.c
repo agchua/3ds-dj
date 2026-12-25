@@ -1,4 +1,4 @@
-// Tests analyze.c on generated tracks. Build with core/analyze.c core/mathx.c. Usage: test_analyze [all|tempo|key|misc|rhythm [seed [rounds]]]
+// Tests analyze.c on generated tracks. Build with core/analyze.c core/mathx.c. Usage: test_analyze [all|edge|tempo|key|misc|rhythm [seed [rounds]]]
 // The rules were tuned on rhythm seed 1; other seeds are unseen tracks. ALL=1 in the environment lists every rhythm track.
 #include "dj.h"
 #include <stdio.h>
@@ -114,7 +114,7 @@ static void tempo(void) { // 20 tempos, 6 minutes each
     res r = run(make(&s)); verdict v = judge(&s, &r, true, sname[s.style]); ok += v.tempo; oct += v.octave; ph += v.phase; bar += v.bar; if (v.tempo && v.drift > worst) worst = v.drift;
   }
   printf("TEMPO: right %d/20, octave errors %d, beat phase %d/20, bar start %d/20, worst drift %.2f ms in 6 min\n", ok, oct, ph, bar, worst);
-  need(ok >= 18, "tempo hit rate"); need(worst < 10, "drift"); need(ph >= 18, "beat phase"); need(bar >= 16, "bar start");
+  need(ok == 20, "tempo hit rate"); need(worst < 3, "drift"); need(ph == 20, "beat phase"); need(bar == 20, "bar start");
 }
 static void rhythm(int rounds, u32 seed) { rng = seed; // every style at its usual tempos, with swing, sparse intro, break; 100 s each
   static const struct { int style; double lo, hi; } R[NSTYLE] = { { HOUSE, 118, 130 }, { BREAK, 100, 140 }, { DNB, 165, 178 }, { HIPHOP, 78, 100 }, { TRANCE, 128, 145 }, { ROCK, 90, 150 }, { TWOSTEP, 128, 136 }, { DEMBOW, 88, 102 }, { HALFTIME, 136, 150 } };
@@ -129,7 +129,7 @@ static void rhythm(int rounds, u32 seed) { rng = seed; // every style at its usu
   for (int c = 0; c < 5; c++) printf("%s %d/%d  ", ((const char *[]){ "straight", "swing", "sparse+break", "drums only", "human" })[c], tally[c][1], tally[c][0]);
   for (int y = 0; y < NSTYLE; y++) printf("%s%s %d/%d", y ? ", " : "\n", sname[y], sty[y], rounds * 5);
   printf("\nRHYTHM, only tracks with an error are listed: right %d/%d, octave errors %d, beat phase %d, bar start %d, worst drift inside the 100 s track %.2f ms, with +-10 ms human timing %.2f ms\n", all[0], n, all[1], all[2], all[3], worst, wh);
-  need(all[0] >= n * 8 / 10, "rhythm tempo"); need(all[2] >= n * 3 / 4, "rhythm phase");
+  need(all[0] >= n * 95 / 100, "rhythm tempo"); need(all[2] >= n * 95 / 100, "rhythm phase"); need(all[3] >= n * 94 / 100, "rhythm bar start"); need(worst < 10 && wh < 10, "grid inside the track");
 }
 static const char *kname(int k) { static char b[2][8]; static int i; static const char *const N[12] = { "C","Db","D","Eb","E","F","F#","G","Ab","A","Bb","B" }; if (k > 23) return "?"; i ^= 1; snprintf(b[i], 8, "%s%s", N[k % 12], k > 11 ? "m" : ""); return b[i]; }
 static void key(void) { // 24 keys x (chords alone, with drums and bass) x progressions; 30 s each
@@ -146,7 +146,7 @@ static void key(void) { // 24 keys x (chords alone, with drums and bass) x progr
     hits += h; rels += rel; fifth += f; tot += 12;
   }
   printf("KEY, music starting inside the progression (not a pass condition): right %d/%d, relative %d\n", cold, cn, crel);
-  printf("KEY: right %d/%d, relative %d, fifth %d, other %d\n", hits, tot, rels, fifth, tot - hits - rels - fifth); need(hits >= tot * 7 / 10, "key hit rate"); need(hits + rels + fifth >= tot * 9 / 10, "key compatible rate");
+  printf("KEY: right %d/%d, relative %d, fifth %d, other %d\n", hits, tot, rels, fifth, tot - hits - rels - fifth); need(hits >= tot * 9 / 10, "key hit rate"); need(hits + rels + fifth >= tot * 95 / 100, "key compatible rate");
 }
 static void misc(void) {
   // silence, noise, pad only, short, early call, gain, energy order, waveform
@@ -160,14 +160,33 @@ static void misc(void) {
   for (int i = 0; i + BLK <= n; i += BLK) { ana_block(st, pcm + 2 * i, &w); if (w.low > top.low) top.low = w.low; if (w.mid > top.mid) top.mid = w.mid; if (w.high > top.high) top.high = w.high; if (w.peak > top.peak) top.peak = w.peak; if (i == BLK * 1280 || i == BLK * 5000) { ana_finish(st, (u32)i, &e.bpm, &e.beat0, &e.key, &e.energy, &e.gain); printf("early guess after %d s: %.3f bpm, beat0 %d\n", i / SR, (double)e.bpm, e.beat0); need(fabs((double)e.bpm - 126) < 0.2, "early guess"); } }
   ana_finish(st, (u32)n, &e.bpm, &e.beat0, &e.key, &e.energy, &e.gain); printf("with early calls %.4f %d, without %.4f %d; waveform maxima peak %d low %d mid %d high %d\n", (double)e.bpm, e.beat0, (double)r.bpm, r.beat0, top.peak, top.low, top.mid, top.high);
   need(e.bpm == r.bpm && e.beat0 == r.beat0 && e.key == r.key && e.gain == r.gain, "early call changes result");
-  r = run(BLK * 3); need(r.bpm == 0, "very short"); r = run(0); need(r.bpm == 0 && r.key == 255, "empty");
+  r = run(BLK * 3); need(r.bpm == 0, "very short"); r = run(0); need(r.bpm == 0 && r.key == 255 && r.energy == 1 && r.gain == 1 && r.beat0 == 0, "empty");
   memset(pcm, 0, (size_t)MAXF * 4); ana_init(st); for (int k = 0; k < 160000; k++) ana_block(st, pcm + 2 * (k % 1000) * BLK, NULL); // 20 minutes: longer than the envelope memory
   ana_finish(st, 160000u * BLK, &r.bpm, &r.beat0, &r.key, &r.energy, &r.gain); printf("20 minutes of silence: no overrun\n");
+}
+static int tone_band(f32 hz, wave_pt *w) { // the strongest band of a steady sine, without the display scale of ana_block
+  wave_pt p = {0}; ana_init(st); for (int b = 0; b < 40; b++) { i16 lr[BLK * 2]; for (int i = 0; i < BLK; i++) lr[2 * i] = lr[2 * i + 1] = (i16)(12000 * mx_sin((f32)((b * BLK + i) % SR) * (hz / SR))); ana_block(st, lr, &p); }
+  *w = p; f32 l = p.low, m = p.mid / 1.4f, h = p.high / 2.0f; return l > m && l > h ? 0 : m > h ? 1 : 2;
+}
+static void edge(void) { // regressions found in review
+  static const struct { int style; double bpm, want; } L[] = { { HOUSE, 183, 91.5 }, { DNB, 182.4, 91.2 }, { HIPHOP, 69, 138 }, { HIPHOP, 70, 70 }, { DNB, 180, 180 }, { HOUSE, 60, 120 }, { HOUSE, 200, 100 } }; // always 70..180
+  for (int i = 0; i < 7; i++) { spec s = { .style = L[i].style, .bpm = L[i].bpm, .start = 0.3, .key = 5, .drums = 0.8f, .chords = 1, .secs = 60 }; res r = run(make(&s)); char w[80]; snprintf(w, sizeof w, "limit: %s %.1f gave %.3f, wanted %.1f", sname[s.style], s.bpm, (double)r.bpm, L[i].want); need(fabs((double)r.bpm - L[i].want) < 0.05, w); }
+  spec h = { .style = HOUSE, .bpm = 126, .start = 0, .key = 17, .prog = 1, .drums = 0.8f, .chords = 1, .secs = 60 }; int n = make(&h); res r = run(n); verdict v = judge(&h, &r, true, "kick on frame 0"); need(v.bar && r.key == 17, "kick on frame 0");
+  for (int i = 0; i < n; i++) pcm[2 * i + 1] = (i16)-pcm[2 * i];
+  r = run(n); v = judge(&h, &r, true, "right side inverted"); need(v.bar && r.key == 17, "right side inverted: the mono sum is silent");
+  n = make(&h); for (int i = 0; i < 2 * n; i++) pcm[i] = (i16)(pcm[i] / 100);
+  r = run(n); v = judge(&h, &r, true, "40 dB quieter"); need(v.bar && r.key == 17 && r.gain == 4, "quiet track");
+  for (int y = 0; y < NSTYLE; y++) { spec d = { .style = y, .bpm = y == DNB ? 174 : y == HIPHOP ? 90 : 128, .start = 0.3, .key = -1, .drums = 0.8f, .secs = 40 }; r = run(make(&d)); if (r.key != 255) printf("drums only, %s: key %s\n", sname[y], kname(r.key)); need(r.key == 255, "drums alone have no key"); }
+  for (u32 k = 1; k < 6; k++) { rng = k * 991; for (int i = 0; i < SR * 30 * 2; i++) pcm[i] = (i16)(nz() * 8000); r = run(SR * 30); need(r.key == 255 && r.bpm == 0, "noise has no key and no tempo"); }
+  for (int p = 0; p < 12; p += 5) { spec b = { .style = ROCK, .bpm = 120, .start = 0.1, .key = 12 + p, .prog = 1, .drums = 0.8f, .chords = 0, .secs = 30 }; r = run(make(&b)); need(r.key != 255, "bass line and drums have a key"); }
+  wave_pt a, b, c; need(tone_band(50, &a) == 0 && tone_band(700, &b) == 1 && tone_band(9000, &c) == 2, "waveform bands"); need(a.peak > 88 && a.peak < 98 && c.peak > 88 && c.peak < 98, "waveform peak"); need(a.high < 8 && c.low < 8, "waveform bands leak");
+  ana_init(st); ana_block(st, pcm, NULL); ana_finish(st, 0, &r.bpm, &r.beat0, &r.key, &r.energy, &r.gain); need(r.bpm == 0 && r.beat0 == 0, "0 frames"); ana_finish(st, 0xFFFFFFFFu, &r.bpm, &r.beat0, &r.key, &r.energy, &r.gain); need(r.bpm == 0, "wrong frame count");
 }
 int main(int c, char **v) {
   setvbuf(stdout, NULL, _IONBF, 0); const char *w = c > 1 ? v[1] : "all"; bool all = !strcmp(w, "all"); static u8 m[4096]; arena_init(m, sizeof m); // also fills the sine table
   mixb = malloc(MAXF * sizeof *mixb); pcm = malloc((size_t)MAXF * 4); st = malloc(ana_state_size()); if (!mixb || !pcm || !st) return 2;
   printf("state %u bytes\n", ana_state_size()); drums(); clock_t t = clock();
+  if (all || !strcmp(w, "edge")) edge();
   if (all || !strcmp(w, "misc")) misc();
   if (all || !strcmp(w, "rhythm")) rhythm(c > 3 ? atoi(v[3]) : 2, c > 2 ? (u32)atoi(v[2]) : 1);
   if (all || !strcmp(w, "tempo")) tempo();

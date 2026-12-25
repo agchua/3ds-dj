@@ -110,7 +110,7 @@ int main(void) {
   }
   // ---- zipper noise: everything above 5 kHz while a 200 Hz tone plays, relative to the tone. A bare 0/1 step would be about -5 dB
   static const struct { const char *n; int ch, p; } K[] = { { "trim", CH_A, P_GAIN }, { "low", CH_A, P_LOW }, { "mid", CH_A, P_MID }, { "filter", CH_A, P_FILTER }, { "resonance", CH_A, P_RESO }, { "fader", CH_A, P_VOL }, { "crossfader", CH_MASTER, P_XFADE } };
-  for (int i = 0; i < 7; i++) { char s[80]; snprintf(s, 80, "zipper %s: knob jumps end to end, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 0), -300, -43); snprintf(s, 80, "zipper %s: turning, 60 steps/s, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 1), -300, -60); }
+  for (int i = 0; i < 7; i++) { char s[80]; snprintf(s, 80, "zipper %s: knob jumps end to end, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 0), -300, -43); snprintf(s, 80, "zipper %s: turning, 60 steps/s, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 1), -300, -75); }
   check("zipper high: knob jumps end to end, dB", click(CH_A, P_HIGH, 0), -300, -40);
   check("zipper master volume, at the output, dB", chain_click(CH_MASTER, P_VOL, OUT_STEREO, 0), -300, -40); check("zipper crossfader with the cut curve, dB", chain_click(CH_MASTER, P_XFADE, OUT_STEREO, 1), -300, -40); check("zipper crossfader curve, dB", chain_click(CH_MASTER, P_XCURVE, OUT_STEREO, 0), -300, -40);
   check("zipper cue button, headphones, dB", chain_click(CH_A, P_CUE, OUT_SPLIT_CUE, 1), -300, -40); check("zipper cue volume, dB", chain_click(CH_MASTER, P_CUEVOL, OUT_SPLIT_CUE, 1), -300, -40); check("zipper cue mix, dB", chain_click(CH_MASTER, P_CUEMIX, OUT_SPLIT_CUE, 1), -300, -40);

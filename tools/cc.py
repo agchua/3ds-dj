@@ -3,12 +3,18 @@ python tools/cc.py --arm a.c ...   compile-check for the console's ARM11 with gc
 import sys,os,time,subprocess,pathlib
 R=pathlib.Path(__file__).resolve().parent.parent; S=R.parent/'pico-scope'; B=R/'build'; B.mkdir(exist_ok=True); L=B/'lock'
 A=[str(S/'.toolchain/arm/bin/arm-none-eabi-gcc.exe'),'-c','-std=gnu11','-O2','-Wall','-Wextra','-ffreestanding','-march=armv6k','-mtune=mpcore','-mfloat-abi=hard','-mfpu=vfp','-mtp=soft','-Wdouble-promotion','-I',str(R/'core')]
+def calm(i):   # children inherit this: two threads per slot, low priority. The compiler would otherwise use every core at once
+    try:
+        import ctypes; k=ctypes.WinDLL('kernel32'); k.GetCurrentProcess.restype=ctypes.c_void_p; h=ctypes.c_void_p(k.GetCurrentProcess()); n=os.cpu_count() or 4
+        if n>=8: k.SetProcessAffinityMask(h,ctypes.c_size_t(3<<(n-2-2*i)))
+        k.SetPriorityClass(h,0x4000)
+    except Exception: pass
 def lock():   # three light single-thread jobs at most, together about 15 % of this PC
     global L
     while True:
         for i in range(3):
             q=B/f'lock{i}'
-            try: f=os.open(q,os.O_CREAT|os.O_EXCL); os.close(f); L=q; return
+            try: f=os.open(q,os.O_CREAT|os.O_EXCL); os.close(f); L=q; calm(i); return
             except (FileExistsError,PermissionError):
                 try:
                     if time.time()-q.stat().st_mtime>600: q.unlink()

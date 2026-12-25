@@ -10,10 +10,10 @@
 typedef struct { i32 op, a, b; f32 f; } cmd_t;
 static cmd_t ring[RING]; static volatile u32 ring_w, ring_r;
 static eng_view V, P; static volatile u32 pseq;              // V: working copy of the audio thread. P: published under pseq
-static f32 cl[4][BLK], cr[4][BLK], sl[BLK], sr[BLK], wl[BLK], wr[BLK], dl0[BLK], dr0[BLK];
+static f32 cl[4][BLK], cr[4][BLK], sl[BLK], sr[BLK], wl[BLK], wr[BLK], dl0[BLK], dr0[BLK] /* what unit 0 added */;
 static f32 fxg[2][5], chain, fxlev[2]; static bool fxquiet[2]; static i16 mlr[BLK * 2]; static u8 pulse[BLK];
 static i16 tapbuf[TAPN * 2]; static volatile u32 tap_w;
-static int part_last, fx_last, xy_idle; static bool xy_auto; // the XY pads act on the part and the effect unit used last
+static int part_last, fx_last, xy_idle, xy_unit; static bool xy_auto; // the XY pads act on the part and the effect unit used last
 
 void eng_cmd(int op, int a, int b, f32 f) {
   u32 w = ring_w; if (w - ring_r >= RING) return;
@@ -27,8 +27,9 @@ static double rnd(double x) { return (double)(i32)(x < 0 ? x - 0.5 : x + 0.5); }
 static void clock_step(void) {
   const deck_view *d = V.d; bool ok[NDECK]; f32 w[NDECK]; int want;
   for (int i = 0; i < NDECK; i++) { ok[i] = d[i].loaded && d[i].playing && d[i].bpm > 20; ck.lvl[i] += (d[i].level - ck.lvl[i]) * 0.02f; w[i] = ck.lvl[i] * mix_fader(i); }
-  if (ck.mode >= 0) want = ok[ck.mode] ? ck.mode : -1;
-  else if (ck.mode == -2) want = -1;
+  int mode = V.autodj ? -1 : ck.mode;                        // Auto DJ mixes on the beat of the playing deck, so the clock has to follow it
+  if (mode >= 0) want = ok[mode] ? mode : -1;
+  else if (mode == -2) want = -1;
   else if (ck.cur < 0 || !ok[ck.cur]) want = ok[0] && ok[1] ? w[1] > w[0] : ok[0] ? 0 : ok[1] ? 1 : -1;
   else { int o = !ck.cur; want = ck.cur; if (ok[o] && w[o] > w[want] * 1.5f + 0.001f) { if (++ck.cand > 64) want = o; } else ck.cand = 0; } // clearly louder for half a second
   if (want != ck.cur) { ck.cur = want; ck.cand = 0; ck.aligned = false; }
@@ -39,7 +40,7 @@ static void clock_step(void) {
     double b = (double)d[m].beat, moved = b - ck.prev[m]; f32 lb = d[m].loop_beats;
     bool steady = !d[m].touched && !d[m].reverse && moved > (double)(step * 0.7f) && moved < (double)(step * 1.3f) && (!d[m].looping || (lb >= 1 && lb == mx_floor(lb)));
     if (steady) {                                            // else run free: scratch, brake, seek, short loop
-      bool heard = V.seq_run || (d[!m].playing && d[!m].synced); double e = b + ck.off - ck.beat;
+      bool heard = V.seq_run || V.outmode == OUT_SYNC || V.outmode == OUT_MIDI || (d[!m].playing && d[!m].synced); double e = b + ck.off - ck.beat;
       if (!ck.aligned || e > 0.5 || e < -0.5) { double q = heard ? 1 : 4; ck.off = q * rnd((ck.beat - b) / q); e = b + ck.off - ck.beat; ck.aligned = true; } // to the bar while nobody hears the clock
       f32 lim = step * (heard ? 0.04f : 0.5f); corr = mx_clamp((f32)e * 0.1f, -lim, lim);
     }
@@ -63,7 +64,7 @@ static void xy(int pad, f32 x, f32 y) {
   if (pad == 0) {                                            // deck effects: x = character, y = amount, sounds while touched
     int u = fx_last; if (!V.fx_assign[u]) V.fx_assign[u] = 1 << (ck.cur > 0);
     set_param(CH_FX0 + u, P_FXA, x); set_param(CH_FX0 + u, P_WET, y); xy_idle = 0;
-    if (!V.fx_on[u]) { set_fx(u, true); xy_auto = true; }    // the UI switches the unit itself; this is for callers that only send C_XY
+    if (!V.fx_on[u]) { set_fx(u, true); xy_auto = true; xy_unit = u; }    // the UI switches the unit itself; this is for callers that only send C_XY
   } else { int p = part_last > 2 ? 0 : part_last; set_param(CH_PART0 + p, P_CUTOFF, x); set_param(CH_PART0 + p, p == 1 ? P_MOD : P_RESO, y); }
 }
 static struct { i16 *buf; u32 cap; volatile u32 w, r; volatile u8 run, busy, err; bool want; int fd; u32 total, headed; int num; } R; // recorder
@@ -84,19 +85,19 @@ void eng_do(int op, int a, int b, f32 f) {
   case C_FX_TYPE: a &= 1; if (b >= 0 && b < FX_COUNT) { fx_last = a; V.fx_type[a] = (u8)b; fx_type(a, b); } break;
   case C_FX_ON: a &= 1; set_fx(a, b == 2 ? !V.fx_on[a] : b != 0); xy_auto = false; break;
   case C_FX_ASSIGN: V.fx_assign[a & 1] = b & 31; break;
-  case C_FX_BEATS: a &= 1; V.fx_beats[a] = f; fx_beats(a, f); break;
+  case C_FX_BEATS: if (f != f) break; a &= 1; V.fx_beats[a] = mx_clamp(f, 1 / 32.0f, 32); fx_beats(a, V.fx_beats[a]); break;
   case C_NOTE: if (a >= 0 && a <= NPART) { seq_live(a, b, f); if (a < 3) part_last = a; } break;
   case C_ALLOFF: for (int i = 0; i <= NPART; i++) if (a < 0 || a == i) { seq_cmd(op, i, b, f); if (i < NPART) syn_alloff(i); } break;
-  case C_PATCH: if (a >= 0 && a < NPART) { V.patch[a] = (u8)b; syn_patch(a, b); part_last = a; } break;
+  case C_PATCH: if (a >= 0 && a < NPART) { b = mx_iclamp(b, 0, 15); V.patch[a] = (u8)b; syn_patch(a, b); part_last = a; } break;
   case C_SEQ_RUN: // from standstill the pattern starts at once: nothing is running that could hear the clock move to the next bar
     if (b && !V.seq_run && ck.cur < 0 && !V.d[0].playing && !V.d[1].playing) { double q = ck.beat / 4; i32 k = (i32)q; ck.beat = 4.0 * (k + ((double)k < q)); } // fall through
   case C_ARP: case C_SCALE: case C_SEQ_REC: case C_SEQ_PAT: case C_SEQ_STEP: case C_SEQ_CLEAR: case C_SEQ_LEN: case C_SEQ_CELL: case C_SWING: seq_cmd(op, a, b, f); break;
   case C_PAD: seq_live(NPART, a, f); break;
   case C_MIC_REC: mic_want(b != 0); // fall through
   case C_PAD_MODE: case C_PAD_SLICE: case C_PAD_GRAB: case C_PAD_CLEAR: case C_RESAMPLE: smp_cmd(op, a, b, f); break;
-  case C_TEMPO: if (ck.cur < 0) ck.bpm = mx_clamp(f, 30, 300); break;
+  case C_TEMPO: if (ck.cur < 0 && f == f) ck.bpm = mx_clamp(f, 30, 300); break;
   case C_MASTER: ck.mode = mx_iclamp(a, -2, NDECK - 1); break;
-  case C_NUDGE: if (ck.cur < 0) ck.nudge += f; break;
+  case C_NUDGE: if (ck.cur < 0 && f == f) ck.nudge = mx_clamp(ck.nudge + f, -4, 4); break;
   case C_AUTODJ: V.autodj = b == 2 ? !V.autodj : b != 0; adj_enable(V.autodj); break;
   case C_OUTMODE: if (b >= 0 && b < OUT_COUNT) V.outmode = (u8)b; break;
   case C_PANIC: panic(); break;
@@ -108,24 +109,35 @@ void eng_do(int op, int a, int b, f32 f) {
 
 // ------------------------------------------------------------------ effects. A unit hears the sum of its sources after their faders; only the
 // difference it makes is added to the master bus, so the dry path stays with the mixer and echo tails survive a closed fader.
-static void ramp_add(f32 *ol, f32 *or, const f32 *l, const f32 *r, f32 *g, f32 to) {
-  f32 a = *g, k = (to - a) * (1.0f / FADE); int i = 0; *g = to; if (a == 0 && to == 0) return;
-  for (; i < FADE; i++) { ol[i] += l[i] * a; or[i] += r[i] * a; a += k; }
-  for (; i < BLK; i++) { ol[i] += l[i] * to; or[i] += r[i] * to; }
+static void mac(f32 *restrict o, const f32 *restrict x, f32 g, int i) { // four at a time: hides the 8 cycle latency of the VFP
+  for (; i < BLK; i += 4) { f32 a = o[i], b = o[i + 1], c = o[i + 2], d = o[i + 3]; a += x[i] * g; b += x[i + 1] * g; c += x[i + 2] * g; d += x[i + 3] * g; o[i] = a; o[i + 1] = b; o[i + 2] = c; o[i + 3] = d; }
 }
+static void ramp_add(f32 *restrict ol, f32 *restrict or, const f32 *restrict l, const f32 *restrict r, f32 *g, f32 to) {
+  f32 a = *g, k = (to - a) * (1.0f / FADE); int i = 0; *g = to; if (a == 0 && to == 0) return;
+  if (a != to) for (; i < FADE; i++) { ol[i] += l[i] * a; or[i] += r[i] * a; a += k; }
+  if (to != 0) { mac(ol, l, to, i); mac(or, r, to, i); }
+}
+typedef u32 __attribute__((may_alias)) bits_t;
+static void add_diff(f32 *restrict b, const f32 *restrict w, const f32 *restrict s, f32 *restrict d) {
+  for (int i = 0; i < BLK; i += 4) { f32 x = w[i] - s[i], y = w[i + 1] - s[i + 1], z = w[i + 2] - s[i + 2], q = w[i + 3] - s[i + 3]; d[i] = x; d[i + 1] = y; d[i + 2] = z; d[i + 3] = q; b[i] += x; b[i + 1] += y; b[i + 2] += z; b[i + 3] += q; }
+}
+static f32 peak4(const f32 *p) { const bits_t *q = (const bits_t *)p; union { u32 i; f32 f; } m = { 0 }; for (int i = 0; i < BLK; i += 4) { u32 a = q[i] << 1 >> 1; if (a > m.i) m.i = a; } return m.f; } // as integers: a compare on the VFP costs far more
+static bool silent(const f32 *l, const f32 *r) { const bits_t *a = (const bits_t *)l, *b = (const bits_t *)r; u32 m = 0; for (int i = 0; i < BLK; i++) m |= a[i] | b[i]; return !(m << 1); }
 static u8 fxuse[2];                                           // masks in use
 static void fx_unit(int u, const u8 mask[2], f32 *bl, f32 *br) {
   u8 m = mask[u], o = mask[!u]; bool all = m & 16;
   memset(sl, 0, sizeof sl); memset(sr, 0, sizeof sr);
   if (!V.fx_on[u] && fxquiet[u] && V.fx_type[u] != FX_ROLL && V.fx_type[u] != FX_GATE) { // off and rung out: no sums (roll and gate always listen)
-    memset(fxg[u], 0, sizeof fxg[u]); if (u) chain = 0; fxlev[u] *= 0.95f; fx_run(u, sl, sr, ck.bpm, ck.beat); return;
+    memset(fxg[u], 0, sizeof fxg[u]); if (u) chain = 0; memset(wl, 0, sizeof wl); memset(wr, 0, sizeof wr); fx_run(u, wl, wr, ck.bpm, ck.beat);
+    if (silent(wl, wr)) { fxlev[u] *= 0.95f; return; }        // else an echo came back after a gap between two hits: heard below
+  } else {
+    for (int c = 0; c < 4; c++) ramp_add(sl, sr, cl[c], cr[c], &fxg[u][c], !all && m >> c & 1 ? mix_fader(c) : 0);
+    ramp_add(sl, sr, bl, br, &fxg[u][4], all);
+    if (u) ramp_add(sl, sr, dl0, dr0, &chain, !((m | o) & 16) && (m & o));     // same source on both units: in series
+    memcpy(wl, sl, sizeof wl); memcpy(wr, sr, sizeof wr); fx_run(u, wl, wr, ck.bpm, ck.beat);
   }
-  for (int c = 0; c < 4; c++) ramp_add(sl, sr, cl[c], cr[c], &fxg[u][c], !all && m >> c & 1 ? mix_fader(c) : 0);
-  ramp_add(sl, sr, bl, br, &fxg[u][4], all);
-  if (u) ramp_add(sl, sr, dl0, dr0, &chain, !((m | o) & 16) && (m & o));     // same source on both units: in series
-  memcpy(wl, sl, sizeof wl); memcpy(wr, sr, sizeof wr); fx_run(u, wl, wr, ck.bpm, ck.beat);
-  f32 pk = 0;
-  for (int i = 0; i < BLK; i++) { f32 x = wl[i] - sl[i], y = wr[i] - sr[i]; bl[i] += x; br[i] += y; if (!u) dl0[i] = x, dr0[i] = y; x = x < 0 ? -x : x; y = y < 0 ? -y : y; if (x > pk) pk = x; if (y > pk) pk = y; }
+  static f32 xl[BLK], xr[BLK]; f32 *dl = u ? xl : dl0, *dr = u ? xr : dr0; add_diff(bl, wl, sl, dl); add_diff(br, wr, sr, dr);
+  f32 pk = peak4(dl), q = peak4(dr); if (q > pk) pk = q;     // every fourth frame will do: a unit taken for quiet by mistake is found out by silent()
   fxquiet[u] = pk == 0;
   fxlev[u] = pk > fxlev[u] ? pk : fxlev[u] * 0.95f;
 }
@@ -177,7 +189,7 @@ void eng_tap(i16 *lr) {
 static void block(i16 *lr) {
   hal_dmb();
   for (u32 w = ring_w; ring_r != w;) { hal_dmb(); cmd_t c = ring[ring_r % RING]; hal_dmb(); ring_r++; eng_do(c.op, c.a, c.b, c.f); }
-  if (xy_auto && ++xy_idle > SR / BLK / 3) { xy_auto = false; set_fx(fx_last, false); } // finger lifted: no C_XY for a third of a second
+  if (xy_auto && ++xy_idle > SR / BLK / 3) { xy_auto = false; set_fx(xy_unit, false); } // finger lifted: no C_XY for a third of a second
   for (int d = 0; d < NDECK; d++) deck_get(d, &V.d[d]);
   adj_block(&V); seq_view(&V); clock_step();
   double beat = ck.beat, inc = (double)(ck.adv * (1.0f / BLK));
@@ -198,6 +210,7 @@ static void block(i16 *lr) {
   rec_push(); ck.beat = beat + (double)ck.adv; publish();
 }
 void eng_render(i16 *lr, int frames) {
+  if (frames < BLK) return;
   u64 t = hal_us(); for (int i = 0; i + BLK <= frames; i += BLK) block(lr + i * 2);
   f32 u = (f32)(u32)(hal_us() - t) * (SR * 1e-6f) / frames; V.cpu += (u - V.cpu) * 0.1f; if (u > 1) V.xruns++;
 }
@@ -242,7 +255,7 @@ bool eng_background(void) { bool a = rec_bg(), b = mic_bg(), c = adj_background(
 
 void eng_init(void) {
   memset(&V, 0, sizeof V); memset(&ck, 0, sizeof ck); memset(&R, 0, sizeof R); memset(&M, 0, sizeof M); memset(fxg, 0, sizeof fxg);
-  ring_w = ring_r = 0; tap_w = 0; chain = 0; xy_auto = false;
+  memset(fxquiet, 0, sizeof fxquiet); memset(fxlev, 0, sizeof fxlev); ring_w = ring_r = 0; tap_w = 0; chain = 0; xy_auto = false;
   ck.bpm = 120; ck.mode = ck.cur = -1; R.fd = -1; R.num = 1; V.armed_pad = -1;
   for (R.cap = 65536; R.cap >= 16384 && !(R.buf = arena_alloc(R.cap * 4, 32)); R.cap /= 2) { } // 2 seconds
   deck_init(); mix_init(); fx_init(); syn_init(); seq_init(); midi_init(); adj_init(); smp_init();  // sampler last: it takes what is left

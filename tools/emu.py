@@ -21,6 +21,8 @@ import sys,os,time,re,struct,zlib,subprocess,pathlib,shutil,argparse,ctypes as C
 from ctypes import wintypes as W
 R=pathlib.Path(__file__).resolve().parent.parent; OUT=R/'build/emu'; EXE=next((R/'.tools/azahar').glob('*/azahar.exe'),None)
 k32=C.WinDLL('kernel32',use_last_error=True); u32=C.WinDLL('user32',use_last_error=True); g32=C.WinDLL('gdi32')
+for f,t in {'GetWindowThreadProcessId':[W.HWND,C.c_void_p],'IsWindowVisible':[W.HWND],'GetWindowTextW':[W.HWND,W.LPWSTR,C.c_int],'SetForegroundWindow':[W.HWND],'GetWindowRect':[W.HWND,C.c_void_p]}.items(): getattr(u32,f).argtypes=t   # handles can be 64 bits wide
+u32.GetForegroundWindow.restype=W.HWND
 
 SVC='SRV FRD FS ERR APT BOSS GSP AC AM PTM LDR MIC NDM NFC NIM NS NWM CAM CECD CFG CSND DSP DLP HID HTTP SOC IR Y2R PS NEWS'.split()
 FILTER=' '.join(['*:Info','Kernel.SVC:Debug','Debug.Emulated:Debug','Service:Debug','Loader:Debug']+[f'Service.{s}:Debug' for s in SVC])

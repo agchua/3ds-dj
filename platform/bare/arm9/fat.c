@@ -23,7 +23,7 @@ static struct {
   bool up, ro, fat32, freeok, infodirty; u8 sh;          // sectors per cluster = 1 << sh
   u32 copy0, copies, fatsz, fat0, root, rootsecs, rootclus, data, nclus, info, hint, nfree;
 } V;
-typedef struct { bool used, write, dirty, replace; u32 first, size, chain, last, cidx, cclus, dsec, doff, oldfirst, oldsize, since; } file_t;
+typedef struct { bool used, write, dirty, replace, failed; u32 first, size, chain, last, cidx, cclus, dsec, doff, oldfirst, oldsize, since; } file_t;
 static file_t F[FAT_NFD];
 static u8 win[WIN * 512] __attribute__((aligned(32))), dbuf[512] __attribute__((aligned(32))), scratch[512] __attribute__((aligned(32)));
 static u32 winbase, wdirty, dsec;
@@ -305,6 +305,7 @@ static u32 cbytes(void) { return 512u << V.sh; }
 static int commit(file_t *f) {             // everything the directory entry refers to is on the card already
   if (!f->dirty) return 0;
   int e = fat_flush(); if (e) return e;
+  if (f->replace && f->failed) { f->dirty = f->replace = false; e = chain_free(f->first, 0); return e ? e : FE_FULL; } // the new content is not complete (card full): the old file stays
   if (!dload(f->dsec)) return FE_IO;
   u8 *o = dbuf + f->doff; if (V.ro) return FE_DENIED;
   if (V.fat32) w16(o + 20, f->first >> 16); w16(o + 26, f->first); w32(o + 28, f->size); w16(o + 22, 0); w16(o + 24, FAT_DATE); o[11] |= 0x20;
@@ -374,7 +375,7 @@ static int wbytes(u32 sec, u32 in, const u8 *b, u32 n, u64 old) {
   }
   return 0;
 }
-static i32 write_(file_t *f, u32 off, const u8 *b, u32 n) {  // off <= size
+static i32 write_some(file_t *f, u32 off, const u8 *b, u32 n) {  // off <= size
   u32 done = 0;
   while (done < n) {
     u32 want = n - done, len = 0; u64 cap = (u64)f->chain << (V.sh + 9); int e;
@@ -400,6 +401,7 @@ static i32 write_(file_t *f, u32 off, const u8 *b, u32 n) {  // off <= size
   }
   return (i32)done;
 }
+static i32 write_(file_t *f, u32 off, const u8 *b, u32 n) { i32 r = write_some(f, off, b, n); if (r != (i32)n) f->failed = true; return r; }
 i32 fat_write(int fd, u32 off, const void *buf, u32 n) {
   file_t *f = fd_(fd); if (!f) return V.up ? FE_ARG : FE_NOSD;
   if (!f->write || V.ro) return FE_DENIED;

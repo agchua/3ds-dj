@@ -43,8 +43,8 @@ typedef struct {
   struct { f32 s[2][6], y[2], c[2], lfl, lfr, fb, gi; } ph;
   struct { f32 cnt, hl, hr; } cr;
   struct { i16 *t; int w, valid; bool mono, rolling; } hi;                     // the last seconds of input, for roll and slicer
-  struct { int step, d0, d1, x; bool open; f32 g; } ga;
-  struct { int w; double at, spb, el; loop_t lp; f32 gate, fade, lpl, lpr, hpl, hpr; } ro;
+  struct { int step, want, d0, d1, x; bool open; f32 g; } ga;
+  struct { int w, rec; bool gap; f32 keep; double at, spb, el; loop_t lp; f32 gate, fade, lpl, lpr, hpl, hpr; } ro;
   struct { f32 t, f, s[2][2]; } no;
   struct { f32 ph, f; } rm;
 } unit;
@@ -253,8 +253,9 @@ static bool fx_gate(unit *u, inst *in, const ctx *c, bool on) { // u->hi already
     if (st != u->ga.step) {
       int s = st & 15, d = 0; u->ga.step = st; u->ga.open = pat >= NGATE || (gate_pat[pat] >> s & 1);
       if (pat >= NGATE && t) { int k = s - slice_pat[pat - NGATE][s], room = u->hi.valid - 2 * BLK; while (k > 0 && k * sf > room) k -= 4; if (k > 0) d = (int)(k * sf + 0.5f); }
-      if (u->ga.x == 0 && d != u->ga.d1) { u->ga.d0 = u->ga.d1; u->ga.d1 = d; u->ga.x = XF; }
+      u->ga.want = d;
     }
+    if (u->ga.want != u->ga.d1 && u->ga.x == 0) { u->ga.d0 = u->ga.d1; u->ga.d1 = u->ga.want; u->ga.x = XF; } // waits for a crossfade that still runs
     f32 l = c->l[i], r = c->r[i];
     if (u->ga.d1 | u->ga.x) {
       f32 v[4]; int d[2] = { u->ga.d1, u->ga.d0 };
@@ -288,11 +289,17 @@ static bool roll_start(unit *u, const ctx *c) { // called before the block is re
   if (!u->on || u->hi.valid < need) return false;
   int cap = mono ? RING * 2 : RING; u->hi.rolling = true;
   u->ro.w = u->hi.w >= 3 ? u->hi.w - 3 : u->hi.w - 3 + cap; u->ro.spb = c->spb; u->ro.at = c->b - 3 / (double)c->spb; u->ro.el = 0;
+  u->ro.rec = 0; u->ro.gap = false; u->ro.keep = roll_need(s < 1 ? 1 : s, c->spb);
   u->ro.lp.beats = 0; u->ro.gate = u->ro.fade = 1; u->ro.lpl = u->ro.lpr = u->ro.hpl = u->ro.hpr = 0; return true;
+}
+static void roll_listen(unit *u, const f32 *l, const f32 *r) { // records on behind the loop, so that the next press has its history. Stops before it eats the loop or the last beat
+  f32 k = roll_need(u->ro.lp.beats, u->ro.spb); if (k < u->ro.keep) k = u->ro.keep;
+  if (u->ro.gap || (u->hi.mono ? RING * 2 : RING) - u->ro.rec - BLK < k) { u->ro.gap = true; return; }
+  hist_write(u, l, r); u->ro.rec += BLK;
 }
 static bool fx_roll(unit *u, inst *in, const ctx *c, bool on) {
   if (!u->hi.rolling) return on;
-  f32 s = roll_size(u, (f32)u->ro.spb), room = u->hi.valid; while (roll_need(s, u->ro.spb) > room && s > 0.01f) s *= 0.5f;
+  f32 s = roll_size(u, (f32)u->ro.spb), room = u->hi.valid - u->ro.rec; while (roll_need(s, u->ro.spb) > room && s > 0.01f) s *= 0.5f;
   loop_t old = u->ro.lp, *o = &u->ro.lp; double x = (c->b - u->ro.at) / (double)s, len = (double)s * u->ro.spb, olen = (double)old.beats * u->ro.spb; x -= floord(x);
   bool fade = old.beats != 0 && (old.beats != s || c->jump);                       // other size or the beat jumped: 5 ms from the old loop to the new
   o->beats = s; o->len = fix(len); o->q = fix(x * len) - o->len; if (o->q >= 0) o->q -= o->len; o->inc = fix((double)c->db * u->ro.spb);
@@ -347,7 +354,7 @@ static void fresh(unit *u, int t) { // a type starts from silence and its input 
   if (t == FX_FLANGER) { memset(u->fl.t, 0, FLN * 8); u->fl.fb = u->fl.gi = 0; u->fl.lfl = u->fl.lfr = 0.5f; u->fl.dl = u->fl.dr = 51; }
   if (t == FX_PHASER) { memset(&u->ph, 0, sizeof u->ph); u->ph.lfl = u->ph.lfr = 0.5f; u->ph.c[0] = u->ph.c[1] = -0.8f; }
   if (t == FX_CRUSH) u->cr.cnt = 1;
-  if (t == FX_GATE) { u->ga.step = -(1 << 30); u->ga.g = 1; u->ga.open = true; u->ga.d0 = u->ga.d1 = u->ga.x = 0; }
+  if (t == FX_GATE) { u->ga.step = -(1 << 30); u->ga.g = 1; u->ga.open = true; u->ga.want = u->ga.d0 = u->ga.d1 = u->ga.x = 0; }
   if (t == FX_NOISE) memset(&u->no, 0, sizeof u->no);
   if (t == FX_RINGMOD) u->rm.f = 20 * mx_exp2(7.6f * u->p[1]) * (1.0f / SR);
   if (t == FX_ECHO) { u->ec.valid = u->ec.quiet = 0; u->ec.fb = 0; }
@@ -377,6 +384,7 @@ static bool clock_to(unit *u, f32 bpm, double beat, ctx *c) { // the own beat me
   if (dl == 0) end = u->b + e;                                                    // stopped clock: go on alone
   else {
     double err = beat - u->b; if (err > 0.02 || err < -0.02) { u->b = beat; jump = true; }
+    if (dl > 8 * e || dl < -8 * e) dl = e;                                          // that is a jump, not a speed: nothing may run away
     double off = dl - e, ch = dl - u->dl;                                           // a clock at another speed than bpm says, or backwards: follow it once it is steady
     end = beat + ((off > 0.5 * e || off < -0.5 * e) && ch < 0.5 * e && ch > -0.5 * e ? dl : e);
   }
@@ -398,10 +406,10 @@ void fx_run(int k, f32 *l, f32 *r, f32 bpm, double beat) {
   if (cur == FX_ECHO && !u->ec.t && (u->ec.t = ring_get())) u->ec.w = u->ec.valid = 0;
   if (hist && !u->hi.t && (u->hi.t = ring_get())) { u->hi.w = u->hi.valid = 0; u->hi.mono = u->hi.rolling = false; }
   if (u->hi.t) {
-    if (u->hi.rolling && !u->in[FX_ROLL].act) { u->hi.rolling = false; u->hi.valid = 0; } // roll over: listen again
+    if (u->hi.rolling && !u->in[FX_ROLL].act) { u->hi.rolling = false; if (u->ro.gap) u->hi.valid = 0; } // roll over; after a long one listen again
     if (cur == FX_GATE && !u->hi.rolling && u->hi.mono) { u->hi.mono = false; u->hi.w = u->hi.valid = 0; }
     if (cur == FX_ROLL && !u->hi.rolling && !u->in[FX_GATE].act) roll_start(u, &c);
-    if ((hist || u->in[FX_GATE].act) && !u->hi.rolling) hist_write(u, l, r);
+    if ((hist || u->in[FX_GATE].act) && !u->hi.rolling) hist_write(u, l, r); else if (u->hi.rolling) roll_listen(u, l, r);
   }
   bool on = u->on && (cur != FX_ROLL || u->hi.rolling) && (cur != FX_ECHO || u->ec.t);
   // dry part

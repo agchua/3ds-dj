@@ -12,7 +12,7 @@ void front_run(front_t *f, brx_t *d, const uint16_t *s, int n) {
     f->env += (a * 256 - f->env) >> 8;
     if ((y ^ p) < 0) f->cross = f->t - (uint64_t)f->step * (uint32_t)a / (uint32_t)(a + (p < 0 ? -p : p)); // straight line between two samples
     f->prev = y;
-    int32_t h = f->env >> 10;                    // hysteresis: a quarter of the mean deviation
+    int32_t h = f->env >> 9;                     // hysteresis: half of the mean deviation
     if (f->high ? y < -h : y > h) {              // the crossing counts once the signal is clearly on the other side
       f->high = !f->high;
       if (f->env > MIN_ENV) brx_edge(d, (uint32_t)(f->cross >> 16));

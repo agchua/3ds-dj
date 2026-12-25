@@ -27,7 +27,7 @@ typedef struct {
   int page, back, var; u32 key; void (*modal)(void);
   u32 act; bool inside, moved, longp, seen, dbl, press; int x, y, x0, y0, mx, my, px, py; f32 val0, dt; u64 us, t0; // one touch. dbl: second tap on the same widget
   bool td, tu; u32 kd, kr, kheld;             // touch down/up this frame; keys newly down, with repeat, held
-  int wi; u16 ink; int part, sel_pad; u32 npx, nw;  // ink: text colour chosen by the last btn(); npx, nw: pixels and widgets repainted, for the test
+  int wi; u16 ink; int part, sel_pad; u32 npx, nw, tiny;  // ink: text colour chosen by the last btn(); npx, nw: pixels and widgets repainted, tiny: touch areas below 28x28, for the test
 } ui_t;
 extern ui_t U;
 #define G (*U.g)
@@ -35,6 +35,7 @@ extern ui_t U;
 void go(int page); void lay(int variant); void open_modal(void (*fn)(void)); void ask(const char *l1, const char *l2, const char *yes, void (*fn)(int), int arg); void toast(const char *a, const char *b);
 void rel_set(int slot, int op, int a, int b, f32 f); void rel_fire(int slot);   // command to send when the touch (slot 0) or button (1 + bit) ends
 f32 pget(int ch, int p); void pset(int ch, int p, f32 v); void cfg_dirty(void);
+void grab(int d, int who /*1 finger, 2 circle pad*/, bool on); // platter held: C_TOUCH goes out for the first and after the last of the two
 // widgets: input pass returns events (0 in the draw pass)
 int hit(int x, int y, int w, int h); bool fresh(int x, int y, int w, int h, u32 hash);          // fresh: draw pass and it must be repainted
 int btn(int x, int y, int w, int h, const char *t, const char *sub, u16 col, int st);
@@ -58,5 +59,5 @@ char *sx_cat(char *end, const char *s); char *sx_time(char *d, i32 sec);
 void home_page(void); void decks_page(void); void mixer_page(void); void loops_page(void); void tricks_page(void); void fx_page(void); void music_page(void);
 void keys_page(void); void xy_page(void); void sound_page(void); void drums_page(void); void sample_page(void); void seq_page(void);
 void vis_page(void); void apps_page(void); void out_page(void); void prefs_page(void); void grid_page(void); void clock_page(void); void midi_page(void); void help_page(void); void power_page(void);
-void ui_dj_init(void); void ui_vis_tick(void); void deck_zoom(int d, int x, int y, int w, int h); void ui_exit(void);
+void ui_dj_init(void); void ui_list_init(void); void ui_apps_init(void); void ui_vis_tick(void); void deck_zoom(int d, int x, int y, int w, int h); void ui_exit(void); void latch_clear(void);
 f32 ui_depth(void); // 3D depth chosen in the settings, 0..1; multiply with the console's slider

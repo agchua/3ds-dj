@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <time.h>
-int syn_cost(void);
+int syn_cost(void), syn_wraps(int *line), syn_true(void);
 #define PI 3.14159265358979
 #define N 16384
 static u8 mem[1 << 20]; static int bad; static f32 *wl, *wr; static int wn; static const char *PN[4] = { "poly", "fm", "acid", "drums" };
@@ -34,8 +34,47 @@ static double jump(int a, int b) { double m = 0; for (int i = a + 1; i < b; i++)
 #define DB(x) (20 * log10((double)(x) + 1e-12))
 static void plain(int part) { syn_param(part, P_DETUNE, part == 1 ? 0.5f : 0); syn_param(part, P_LFO, 0); syn_param(part, P_RESO, 0); syn_param(part, P_DRIVE, 0); if (part != 1) syn_param(part, P_CUTOFF, 1); if (part == 0) syn_param(0, P_MOD, 0); syn_param(part, P_SUSTAIN, 1); }
 
-int main(void) {
+// ------------------------------------------------------------------ regressions found in review
+static double kink(int a, int b) { double m = 0; for (int i = a + 2; i < b; i++) { double d = fabs((double)wl[i] - 2 * (double)wl[i - 1] + (double)wl[i - 2]); m = fmax(m, d); } return m; } // corner or step: second difference
+static double tone(const f32 *x, int len, double f) { double c = 0, s = 0; for (int i = 0; i < len; i++) { double w = 1 - cos(2 * PI * i / len), t = 2 * PI * f * i / SR; c += (double)x[i] * w * cos(t); s += (double)x[i] * w * sin(t); } return 2 * sqrt(c * c + s * s) / len; }
+static void review(void) {
+  int ln; (void)syn_wraps(&ln); srand(11); // fixed point overflow anywhere, every preset, knobs at the ends
+  for (int part = 0; part < 4; part++) for (int q = 0; synth_patch_name[part][q]; q++) { int tot = 0, bad_t = -1; for (int t = 0; t < 12; t++) {
+    fresh(part, q); for (int i = P_CUTOFF; i <= P_DRIVE; i++) syn_param(part, i, t == 0 ? 0.5f : t == 1 ? 1 : t == 2 && i != P_CUTOFF ? 1 : rand() % 3 * 0.5f); if (t < 3) syn_param(part, P_ATTACK, 0), syn_param(part, P_GAIN, 1); if (t == 2) syn_param(part, P_CUTOFF, 0.4f), syn_param(part, P_WAVE, 0.55f);
+    for (int b = 0; b < 48; b++) { if (b % 12 == 0) for (int i = 0; i < 6; i++) syn_note(part, part == 3 ? rand() % 16 : (b % 24 ? 24 : 48) + i * (t & 1 ? 0 : 7) + (part == 2 ? rand() % 24 : 0), 1, i); wn = 0; run(1); }
+    int w = syn_wraps(&ln); if (w && bad_t < 0) bad_t = t; tot += w; }
+    if (tot) printf("  %s %s: %d overflows (try %d, line %d)\n", PN[part], synth_patch_name[part][q], tot, bad_t, ln); CHECK(!tot, "fixed point overflow"); }
+  // a full event list must not lose a note off
+  fresh(0, 8); syn_note(0, 60, 0.9f, 0); run(4); syn_note(0, 60, 0, 250); for (int i = 0; i < 30; i++) syn_note(0, 64 + i % 6, 0.8f, i), syn_note(0, 64 + i % 6, 0, i); run(200); printf("voices after an event flood: %d\n", syn_voices()); CHECK(syn_voices() == 0, "stuck note");
+  // a note out of range must not act as "all notes off"
+  fresh(0, 8); syn_note(0, 60, 0.9f, 0); run(20); syn_note(0, -3, 0, 0); run(60); printf("held note after a negative note number: %d voice\n", syn_voices()); CHECK(syn_voices() == 1, "negative note silences the part");
+  // a held chord survives a long solo
+  fresh(0, 8); plain(0); syn_param(0, P_RELEASE, 1); run(8); syn_note(0, 48, 0.9f, 0); run(20); double h0 = 0, h1 = 0; h0 = tone(wl + 12 * BLK, 8 * BLK, 130.8128); for (int i = 0; i < 1600; i++) { wn = 0; syn_note(0, 70 + i % 12, 0.3f, 0); run(1); syn_note(0, 70 + i % 12, 0, 0); } run(1); syn_param(0, P_RELEASE, 0.5f); run(120); wn = 0; run(8); h1 = tone(wl, 8 * BLK, 130.8128); printf("held note %.1f dB, after 1600 other notes %.1f dB\n", DB(h0), DB(h1)); CHECK(h1 > h0 * 0.5, "old held note stolen before released ones");
+  // the filter of the FM part switches in and out without a click
+  fresh(1, 7); syn_note(1, 40, 0.9f, 0); syn_note(1, 47, 0.9f, 0); run(40); double k0 = kink(20 * BLK, wn); int a = wn; for (int i = 0; i < 24; i++) { syn_param(1, P_CUTOFF, i & 1 ? 0.5f : 0.46f); run(7); } double k1 = kink(a, wn); printf("fm cutoff across the bypass: kink %.5f, calm %.5f\n", k1, k0); CHECK(k1 < k0 * 2 + 0.002, "stale filter click");
+  // drive turned in steps, like a finger does
+  a = wn; for (int i = 0; i < 40; i++) { syn_param(1, P_DRIVE, 0.5f + i / 80.0f); run(2); } k1 = kink(a, wn); int e = wn; run(40); k0 = kink(e + 8 * BLK, wn); printf("fm drive turned: kink %.5f, calm at the top %.5f\n", k1, k0); CHECK(k1 < k0 * 1.5 + 0.002, "drive zipper");
+  for (int t = 0; t < 2; t++) { fresh(3, 0); syn_note(3, 0, 1, 0); run(20); k0 = kink(8 * BLK, wn); a = wn; if (t) syn_patch(3, 9); else syn_alloff(3); run(12); k1 = kink(a, wn); printf("%s on a ringing kick: kink %.5f, calm %.5f\n", t ? "kit change" : "all off", k1, k0); CHECK(k1 < k0 * 4 + 0.0015, "kick cut with a click"); }
+  // acid: slide from a soft to an accented note
+  fresh(2, 7); syn_param(2, P_RATIO, 1); syn_param(2, P_CUTOFF, 0); syn_note(2, 33, 0.2f, 0); run(30); k0 = kink(10 * BLK, wn); a = wn; syn_note(2, 33, 0, 100); syn_note(2, 33, 1, 100); run(8); k1 = kink(a, wn); printf("acid soft to accent: kink %.5f, calm %.5f\n", k1, k0); CHECK(k1 < k0 * 4 + 0.004, "accent click");
+  // governor
+  fresh(0, 8); syn_patch(1, 7); int over = 0, worst_c = 0; for (int b = 0; b < 200; b++) { for (int i = 0; i < 4; i++) syn_note(b & 1, 48 + b % 40 + i * 5, 0.7f, 0); if (b % 8 == 0) for (int i = 0; i < 6; i++) syn_note(0, 40 + i * 5, 0.7f, 0), syn_note(1, 40 + i * 5, 0.7f, 0), syn_note(3, i, 1, 0); if (b == 100) syn_note(2, 33, 1, 0); wn = 0; run(1); int c = syn_true(); if (c > worst_c) worst_c = c; over += c > 1000; } printf("notes in every block: true cost up to %d, over budget in %d of 200 blocks\n", worst_c, over); CHECK(!over, "governor miscounts");
+  fresh(0, 8); for (int i = 0; i < 6; i++) syn_note(0, 48 + i * 4, 0.7f, 0); run(20); int least = 9; for (int b = 0; b < 64; b++) { if (b % 4 == 0) syn_note(3, 4, 0.8f, 0); run(1); if (syn_voices() < least) least = syn_voices(); } printf("six note chord with a hat roll: never fewer than %d voices\n", least); CHECK(least >= 6, "hat restrikes eat the chord");
+  // every preset plays the note it was given (detune, vibrato and drive off)
+  for (int part = 0; part < 3; part++) for (int q = 0; synth_patch_name[part][q]; q++) { if (part == 0 && q == 13) continue; // the riser moves on purpose; chorus and noise presets show other partials of -17 dB and below, that is meant
+    fresh(part, q); plain(part); if (part == 1) syn_param(1, P_MOD, 0.2f); run(4); wn = 0; syn_note(part, 57, 0.6f, 0); run(160); double c = 1200 * log2(pitch_at(wl + 40 * BLK, 220) / 220); fft(wl + 40 * BLK); double al = alias_db(110); printf("  %s %s: %.2f cents, other partials %.1f dB\n", PN[part], synth_patch_name[part][q], c, al); CHECK(fabs(c) < 6, "%s out of tune", synth_patch_name[part][q]); }
+  // aliasing with the drive up
+  for (int part = 0; part < 3; part += 2) for (int n = 60; n <= 84; n += 12) { fresh(part, part ? 0 : 4); plain(part); syn_param(part, P_DRIVE, 1); syn_param(part, P_RESO, 0.5f); run(4); wn = 0; syn_note(part, n, 0.6f, 0); run(200); fft(wl + 100 * BLK); double al = alias_db(440 * pow(2, (n - 69) / 12.0) * (part ? 1 : 0.5)); printf("alias, drive 1, %s note %d: %.1f dB\n", PN[part], n, al); CHECK(al < -35, "aliasing with drive"); }
+  // the chord of a full step from silence: some notes are refused at once, none is cut a moment later
+  fresh(0, 0); syn_patch(1, 4); for (int i = 0; i < 6; i++) syn_note(0, 48 + i * 4, 0.8f, 0), syn_note(1, 50 + i * 4, 0.8f, 0), syn_note(3, i, 1, 0); syn_note(2, 33, 1, 0); run(1); int v0 = syn_voices(), c0 = syn_true(); run(3); printf("19 notes at once from silence: %d voices, %d cycles; three blocks later %d voices\n", v0, c0, syn_voices()); CHECK(c0 <= 1000 && syn_voices() == v0, "voices cut right after their start");
+  // meters come to rest at zero, and a NaN is refused
+  fresh(0, 8); syn_note(0, 60, 0.9f, 0); run(10); syn_alloff(0); for (int i = 0; i < 400; i++) { wn = 0; run(1); } printf("meter at rest: %g\n", (double)syn_level(0)); CHECK(syn_level(0) == 0, "meter decays into denormal numbers");
+  fresh(0, 2); syn_param(0, P_LFORATE, __builtin_nanf("")); syn_note(0, 60, 0.9f, 0); run(8); syn_param(0, P_LFORATE, 0.5f); run(40); CHECK(isfinite(wl[wn - 1]) && peak(20 * BLK, wn) > 0.001f, "NaN stays");
+}
+
+int main(int argc, char **argv) {
   int cap = SR * 80; wl = malloc(cap * 4); wr = malloc(cap * 4); arena_init(mem, sizeof mem); syn_init(); printf("arena used %u bytes\n", (u32)sizeof mem - arena_left());
+  review(); if (argc > 1 && argv[1][0] == 'r') { printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0; }
   // every preset: phrase, level, DC, silence
   for (int part = 0; part < 4; part++) {
     int cnt = 0; while (cnt < 16 && synth_patch_name[part][cnt]) cnt++; CHECK(cnt >= 12 && cnt <= 15, "%s has %d presets", PN[part], cnt); syn_init(); wn = 0;

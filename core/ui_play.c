@@ -14,6 +14,7 @@ static void part_row(int stay_drum) { static const int P[4] = { PG_KEYS, PG_KEYS
   if (btn(161, 16, 28, 28, "<", NULL, WHT, 0) & EV_TAP) eng_cmd(C_PATCH, p, (k + n - 1) % n, 0); if (btn(291, 16, 28, 28, ">", NULL, WHT, 0) & EV_TAP) eng_cmd(C_PATCH, p, (k + 1) % n, 0); if (btn(191, 16, 98, 28, synth_patch_name[p][k] ? synth_patch_name[p][k] : "-", NULL, WHT, 0) & EV_TAP) open_modal(patch_box); }
 static void strike(int p, int n, f32 vel) { cur_note = n; rel_set(0, C_NOTE, p, n, 0); eng_cmd(C_NOTE, p, n, vel); }
 static void unlatch(int p) { memset(held[p], 0, sizeof held[p]); eng_cmd(C_ALLOFF, p, 0, 0); }
+void latch_clear(void) { memset(held, 0, sizeof held); }
 static int deg(int i, int sc, int root, int o) { int c = __builtin_popcount(SCM[sc]), k = i % c, b = 0; for (; b < 12; b++) if (SCM[sc] >> b & 1 && k-- == 0) break; return mx_iclamp((o + 1 + i / c) * 12 + root + b, 0, 127); }
 static void press_note(int p, int e, int n, f32 vel) { if (!(e & EV_ON)) { if (e & EV_OFF) cur_note = -1; return; } if (n < 0 || n > 127) return; if (G.latch) { if (!(e & EV_DOWN)) return; u32 *h = &held[p][n >> 5], b = 1u << (n & 31); *h ^= b; eng_cmd(C_NOTE, p, n, *h & b ? vel : 0); cur_note = n; } else if (e & EV_DOWN || n != cur_note) strike(p, n, vel); }
 static bool lit(int p, int n, bool pr) { return (pr && cur_note == n) || (held[p][n >> 5] >> (n & 31) & 1); }

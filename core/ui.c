@@ -15,14 +15,15 @@ char *sx_time(char *d, i32 s) { if (s < 0) { *d++ = '-'; s = -s; } d = sx_int(d,
 void cfg_dirty(void) { cfg_at = U.us + 2000000; }
 void toast(const char *a, const char *b) { int n = sx_copy(note.t, a, sizeof note.t); if (b) sx_copy(note.t + n, b, (int)sizeof note.t - n); note.end = U.us + 3000000; }
 void rel_set(int s, int op, int a, int b, f32 f) { rel_fire(s); rel[s].op = op; rel[s].a = a; rel[s].b = b; rel[s].f = f; }
-void rel_fire(int s) { int o = rel[s].op; rel[s].op = 0; if (o) eng_cmd(o, rel[s].a, rel[s].b, rel[s].f); }
+static u8 holds[2]; void grab(int d, int who, bool on) { u8 o = holds[d]; holds[d] = (u8)(on ? o | who : o & ~who); if (!o != !holds[d]) eng_cmd(C_TOUCH, d, holds[d] != 0, 0); }
+void rel_fire(int s) { int o = rel[s].op; rel[s].op = 0; if (o == C_TOUCH) grab(rel[s].a, 1, false); else if (o) eng_cmd(o, rel[s].a, rel[s].b, rel[s].f); }
 // A value just sent is shown for some frames until the engine's view has it too, so that faders do not flicker back.
 f32 pget(int ch, int p) { for (int i = 0; i < 8; i++) if (echo[i].ttl && echo[i].ch == ch && echo[i].p == p) return echo[i].v; return U.v.param[ch][p]; }
 void pset(int ch, int p, f32 v) { int k = 0; for (int i = 0; i < 8; i++) { if (echo[i].ttl && echo[i].ch == ch && echo[i].p == p) { k = i; break; } if (echo[i].ttl < echo[k].ttl) k = i; } echo[k].ch = ch; echo[k].p = p; echo[k].v = v; echo[k].ttl = 8; eng_cmd(C_PARAM, ch, p, v); }
 
 // ---- pages
 static void (*const page_fn[PG_COUNT])(void) = { home_page, decks_page, mixer_page, loops_page, tricks_page, fx_page, music_page, keys_page, xy_page, sound_page, drums_page, sample_page, seq_page, vis_page, apps_page, out_page, prefs_page, grid_page, clock_page, midi_page, help_page, power_page };
-static const char *const page_name[PG_COUNT] = { "", "DECKS", "MIXER", "LOOPS", "TRICKS", "FX", "MUSIC", "KEYS", "XY", "SOUND", "DRUMS", "SAMPLE", "SEQ", "VISUAL", "APPS", "OUTPUT", "DECKS", "GRID", "CLOCK", "MIDI", "HELP", "POWER" };
+static const char *const page_name[PG_COUNT] = { "", "DECKS", "MIXER", "LOOPS", "TRICKS", "FX", "MUSIC", "KEYS", "XY", "SOUND", "DRUMS", "SAMPLE", "SEQ", "VISUAL", "APPS", "OUTPUT", "SETUP", "GRID", "CLOCK", "MIDI", "HELP", "POWER" };
 static const u8 nav_dj[] = { PG_DECKS, PG_MIXER, PG_LOOPS, PG_TRICKS, PG_FX, PG_MUSIC }, nav_play[] = { PG_KEYS, PG_XY, PG_SOUND, PG_DRUMS, PG_SAMPLE, PG_SEQ }, nav_set[] = { PG_OUT, PG_PREFS, PG_GRID, PG_CLOCK, PG_MIDI, PG_HELP }, nav_misc[] = { PG_DECKS, PG_MIXER, PG_DRUMS, PG_VIS, PG_APPS, PG_POWER };
 static void let_go(void) { rel_fire(0); if (U.act) U.act = DEAD; }
 void go(int p) { let_go(); if (p == PG_HOME && U.page != PG_HOME) U.back = U.page; U.page = p; U.modal = NULL; }
@@ -71,10 +72,10 @@ static void keys(void) { static const u16 K[2][4] = { { K_UP, K_RIGHT, K_DOWN, K
   for (int d = 0; d < 2; d++) if (dn & (d ? K_ZR : K_ZL)) { int slot = d ? 16 : 15; if (sh[d]) { rel_set(slot, C_CENSOR, d, 0, 0); eng_cmd(C_CENSOR, d, 1, 0); } else { rel_set(slot, C_FX_ON, d, 0, 0); eng_cmd(C_FX_ON, d, 1, 0); } } }
 static f32 bend(int c) { f32 x = (f32)c * (1 / 150.0f); x = mx_clamp(x, -1, 1); return x < 0 ? -x * x : x * x; }
 static void circle(void) { static int axis, who; static f32 base[2], last; int cx = U.in.cx, cy = U.in.cy, ax = cx < 0 ? -cx : cx, ay = cy < 0 ? -cy : cy; bool l = U.in.held & K_L, r = U.in.held & K_R;
-  if (!axis) { if (ax < 30 && ay < 30) return; axis = ax > ay ? 1 : 2; who = l && !r ? 1 : r && !l ? 2 : 3; last = 9; for (int d = 0; d < 2; d++) base[d] = pget(d, P_FILTER); if (axis == 1 && who < 3) eng_cmd(C_TOUCH, who - 1, 1, 0); } // one direction at a time, until the pad is back in the middle
+  if (!axis) { if (ax < 30 && ay < 30) return; axis = ax > ay ? 1 : 2; who = l && !r ? 1 : r && !l ? 2 : 3; last = 9; for (int d = 0; d < 2; d++) base[d] = pget(d, P_FILTER); if (axis == 1 && who < 3) grab(who - 1, 2, true); } // one direction at a time, until the pad is back in the middle
   bool end = ax < 22 && ay < 22; f32 x = end ? 0 : bend(cx), y = end ? 0 : bend(cy);
   if (axis == 1 && who == 3) { if (x != 0) pset(CH_MASTER, P_XFADE, mx_clamp(pget(CH_MASTER, P_XFADE) + x * U.dt * 1.8f, 0, 1)); }
-  else if (axis == 1) { if (x != last) eng_cmd(C_SCRATCH, who - 1, 0, x * 3); if (end) eng_cmd(C_TOUCH, who - 1, 0, 0); }
+  else if (axis == 1) { if (x != last && !(holds[who - 1] & 1)) eng_cmd(C_SCRATCH, who - 1, 0, x * 3); if (end) grab(who - 1, 2, false); }
   else if (y != last) for (int d = 0; d < 2; d++) if (who >> d & 1) pset(d, P_FILTER, mx_clamp(base[d] + y * 0.5f, 0, 1));
   last = axis == 2 ? y : x; if (end) axis = 0; }
 static void tilt(void) { static int on; static f32 zero, f, sent; if (!G.tilt || !(U.in.ax | U.in.ay | U.in.az)) { if (on) { for (int d = 0; d < 2; d++) if (on >> d & 1) pset(d, P_FILTER, 0.5f); on = 0; } return; }
@@ -82,6 +83,7 @@ static void tilt(void) { static int on; static f32 zero, f, sent; if (!G.tilt ||
 
 // ---- touch
 int hit(int x, int y, int w, int h) { u32 id = (U.key << 18 | (u32)y << 9 | (u32)x) + 1; static u32 tap_id; static u64 tap_at;
+  if (w < 28 || h < 28) U.tiny++;
   if (U.draw) { U.press = U.act == id && U.inside; return 0; }
   if (U.td && !U.act && U.x >= x && U.x < x + w && U.y >= y && U.y < y + h) { U.act = id; U.seen = U.inside = true; U.moved = U.longp = false; U.dbl = tap_id == id && U.us - tap_at < 400000; tap_id = 0; return EV_DOWN | EV_ON; }
   if (U.act != id || U.seen) return 0;
@@ -104,7 +106,7 @@ void ui_input(const input_t *in) { static u32 prev; static u64 rep; static int l
 void ui_draw(surf_t *s) { cc = NULL; for (int i = 0; i < 2; i++) if (cache[i].px == s->px) { cc = &cache[i]; last_c = i; } if (!cc) { last_c ^= 1; cc = &cache[last_c]; cc->px = s->px; cc->key = DEAD; }
   U.draw = true; U.s = s; U.npx = U.nw = 0; frame(); for (int i = U.wi; i < cc->used; i++) cc->h[i] = 0; cc->used = U.wi < 190 ? U.wi : 190; U.draw = false; }
 void ui_init(void) { cfg_t c; int fd = hal_open(CFG_PATH, 0); if (fd >= 0) { if (hal_read(fd, 0, &c, sizeof c) == (i32)sizeof c && c.magic == cfg.magic) { cfg = c; if (cfg.outmode >= OUT_COUNT) cfg.outmode = 0; if (cfg.range > 3) cfg.range = 0; if (cfg.vauto > 3) cfg.vauto = 0; cfg.tilt &= 3; cfg.curve = cfg.curve >= 0 && cfg.curve <= 1 ? cfg.curve : 0; cfg.depth = cfg.depth >= 0 && cfg.depth <= 1 ? cfg.depth : 1; } hal_close(fd); }
-  cache[0].px = cache[1].px = NULL; U.back = PG_DECKS; ui_dj_init(); }
+  cache[0].px = cache[1].px = NULL; U.back = PG_DECKS; ui_dj_init(); ui_list_init(); ui_apps_init(); }
 void ui_exit(void) { want_exit = true; }
 bool ui_wants_exit(void) { return want_exit; }
 f32 ui_depth(void) { return G.depth; }

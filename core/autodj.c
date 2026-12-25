@@ -10,9 +10,10 @@ static struct { // audio thread
   bool on; int st, live, next, cool; f32 at, len, prog, xf0, vol, low; u32 gen; bool synced, bare;
   int gdeck; f32 gfrom, gprog, gset;
 } A;
+static struct { u32 id, gen; int deck, live, n, i, best; f32 c; } S; // the running search
 static struct { volatile u32 req, done; volatile u8 ok; int deck, live; f32 bpm; u8 key, energy; volatile u32 gen; } Q; // one request at a time
 static volatile u8 active; static volatile f32 outro[NDECK]; static volatile u32 outro_gen[NDECK]; // outro: beat; gen + 1, 0 = none yet
-static u32 hist[HIST], hist_n, played[NDECK]; static seen_t seen[SEEN]; static u32 seen_n, bad[8], bad_n, last_pick;
+static u32 hist[HIST], hist_n, played[NDECK], same[NDECK]; static seen_t seen[SEEN]; static u32 seen_n, bad[8], bad_n, last_pick; // same: generation + 1 of the block before
 static lib_entry *ent; static int ent_max; static u8 lvl[SPAN];
 
 static u32 hash(const char *s) { u32 h = 2166136261u; while (*s) h = (h ^ (u8)*s++) * 16777619u; return h | 1; }
@@ -25,17 +26,22 @@ static void neutral(int d) { par(d, P_LOW, 0.5f); par(d, P_HIGH, 0.5f); par(d, P
 
 // ------------------------------------------------------------------ audio thread
 void adj_init(void) {
-  memset(&A, 0, sizeof A); memset(&Q, 0, sizeof Q); memset(hist, 0, sizeof hist); memset(played, 0, sizeof played); memset(seen, 0, sizeof seen); memset(bad, 0, sizeof bad);
+  memset(&A, 0, sizeof A); memset(&Q, 0, sizeof Q); memset(&S, 0, sizeof S); memset(same, 0, sizeof same); memset(hist, 0, sizeof hist); memset(played, 0, sizeof played); memset(seen, 0, sizeof seen); memset(bad, 0, sizeof bad);
   active = 0; hist_n = seen_n = bad_n = last_pick = 0; A.live = -1; A.gdeck = -1; for (int d = 0; d < NDECK; d++) outro_gen[d] = 0;
   ent = NULL; for (ent_max = 512; ent_max >= 64 && !(ent = arena_alloc((u32)ent_max * sizeof *ent, 8)); ent_max /= 2) { }
 }
+static void cancel(void) { if (Q.done != Q.req) { Q.deck = -1; hal_dmb(); Q.req++; } }  // the search must not load a deck that the user has taken meanwhile
+static void release(void) { // hand everything back in a normal state
+  if (A.st >= ARMED) { neutral(A.next); par(A.next, P_VOL, A.vol); if (A.st == BLEND) neutral(A.live); }
+  A.st = WATCH; A.live = -1;
+}
 void adj_enable(bool on) {
   if (on == A.on) return;
-  if (!on && A.st >= ARMED) { neutral(A.next); neutral(A.live); par(A.next, P_VOL, A.vol); }  // hand everything back in a normal state
-  A.on = on; A.st = WATCH; A.live = -1; A.cool = 0; A.gdeck = -1; active = on;
+  if (!on) release();
+  cancel(); A.on = on; A.st = WATCH; A.live = -1; A.cool = 0; A.gdeck = -1; active = on;
 }
 static void request(int deck, int live, f32 bpm) {
-  const track_t *t = loader_track(live); Q.deck = deck; Q.live = live; Q.bpm = bpm; Q.key = t->key; Q.energy = t->energy; hal_dmb(); Q.req++; A.next = deck; A.st = LOAD;
+  const track_t *t = loader_track(live); Q.deck = deck; Q.live = live; Q.bpm = bpm; Q.key = t->key; Q.energy = t->energy; Q.gen = loader_track(deck)->generation; hal_dmb(); Q.req++; A.next = deck; A.st = LOAD;
 }
 static f32 first_beat(const track_t *t) { f32 bar = 4 * 60.0f * SR / tbpm(t), b = (f32)t->beat0; if (t->bpm <= 20) return 0; b -= mx_floor(b / bar) * bar; return b; } // first downbeat inside the file
 static void arm(const eng_view *v, f32 lb, f32 end) { // the next deck is loaded: silent, bass closed, waiting for the outro
@@ -45,7 +51,7 @@ static void arm(const eng_view *v, f32 lb, f32 end) { // the next deck is loaded
   A.at = outro[A.live]; while (A.at < lb + 1) A.at += 4;                              // late: next bar
   A.len = A.synced ? MIX : 8; while (A.len > 4 && A.at + A.len > end) A.len *= 0.5f;
   par(A.next, P_SPEED, 1); eng_do(C_KEYLOCK, A.next, A.synced, 0); eng_do(C_SYNC, A.next, A.synced, 0); eng_do(C_SEEK, A.next, 0, first_beat(t));
-  neutral(A.next); if (!A.bare) { par(A.next, P_VOL, 0); par(A.next, P_LOW, 0); }
+  neutral(A.next); par(A.next, P_MID, 0.5f); if (!A.bare) { par(A.next, P_VOL, 0); par(A.next, P_LOW, 0); }
   A.st = ARMED;
 }
 static void moves(f32 u, f32 beats) { // u 0..1 over the blend
@@ -63,7 +69,8 @@ static void finish(const eng_view *v) {
 }
 void adj_block(const eng_view *v) {
   const deck_view *d = v->d;
-  for (int i = 0; i < NDECK; i++) { const track_t *t = loader_track(i); if (d[i].playing && played[i] != t->generation + 1) { played[i] = t->generation + 1; hist[hist_n++ % HIST] = hash(t->path); } }
+  for (int i = 0; i < NDECK; i++) { const track_t *t = loader_track(i); u32 g = t->generation + 1; // twice the same: a deck that was playing when a new track arrives still looks so for one block
+    if (d[i].playing && same[i] == g && played[i] != g) { played[i] = g; hist[hist_n++ % HIST] = hash(t->path); } same[i] = g; }
   if (!A.on) return;
   f32 bb = v->bpm * (BLK / (60.0f * SR));                                              // beats in this block
   if (A.gdeck >= 0) {
@@ -73,15 +80,18 @@ void adj_block(const eng_view *v) {
   }
   if (A.cool > 0) A.cool--;
   if (A.st == WATCH) {
+    if (Q.done != Q.req) return;                                                       // a cancelled search has to end first
     if (d[0].playing && d[1].playing) { if (A.live < 0) A.live = mix_fader(1) * d[1].level > mix_fader(0) * d[0].level; return; } // the user mixes: wait
     if (!d[0].playing && !d[1].playing) {                                              // silence: start what is loaded, else load something
       for (int k = 0; k < NDECK; k++) { int i = k ^ (v->param[CH_MASTER][P_XFADE] > 0.5f); const track_t *t = loader_track(i);
         if (t->state == TRK_READY && played[i] != t->generation + 1) { A.live = !i; A.next = i; arm(v, 0, 0); return; } }
+      if (loader_track(0)->state == TRK_LOADING || loader_track(1)->state == TRK_LOADING) return; // somebody has chosen already
       if (!A.cool) { int i = A.live >= 0 ? !A.live : 0; request(i, !i, 0); A.live = !i; }
       return;
     }
     A.live = d[1].playing; int n = !A.live; const track_t *t = loader_track(A.live), *o = loader_track(n);
     if (outro_gen[A.live] != t->generation + 1 || A.cool) return;
+    hal_dmb();
     f32 left = outro[A.live] - beat_of(t, d[A.live].pos), lead = sx_ends(t->path, ".djt") ? 32 : 128; // an MP3 has to be decoded and analysed first: ask earlier
     if (left > lead) return;
     if (o->state == TRK_READY && played[n] != o->generation + 1) { A.next = n; Q.gen = o->generation - 1; Q.ok = 1; A.st = LOAD; } // the user has put a fresh track there: take it
@@ -90,16 +100,19 @@ void adj_block(const eng_view *v) {
   }
   const track_t *l = loader_track(A.live), *t = loader_track(A.next); f32 lb = beat_of(l, d[A.live].pos), end = beat_of(l, (double)l->frames);
   if (A.st == LOAD) {
-    if (d[A.next].playing) { A.st = WATCH; A.live = -1; return; }                      // the user took the deck
+    if (d[A.next].playing) { cancel(); release(); return; }                            // the user took the deck
     if (Q.done != Q.req) return;
+    hal_dmb();
     if (!Q.ok) { A.st = WATCH; A.cool = 5 * SR / BLK; return; }
     if (t->generation == Q.gen) return;
-    if (t->state == TRK_ERROR) { A.st = WATCH; A.cool = SR / BLK; return; }
-    if (t->state == TRK_READY) arm(v, lb, end);
+    if (t->state == TRK_ERROR || t->state == TRK_EMPTY) { A.st = WATCH; A.cool = SR / BLK; return; } // unreadable, or ejected by the user
+    if (d[A.live].playing && outro_gen[A.live] != l->generation + 1) return;            // the playing track is new too: its outro is not known yet
+    if (t->state == TRK_READY) { hal_dmb(); arm(v, lb, end); }
     return;
   }
-  if (t->generation != A.gen) { neutral(A.next); neutral(A.live); par(A.next, P_VOL, A.vol); A.st = WATCH; A.live = -1; return; } // the user loaded something else
+  if (t->generation != A.gen) { release(); return; } // the user loaded something else
   if (A.st == ARMED) {
+    if (d[A.next].playing) { release(); return; }                                      // the user started it himself
     f32 step = d[A.live].bpm * (BLK / (60.0f * SR)); if (step <= 0) step = bb;
     if (!d[A.live].playing) { A.bare = true; A.len = 4; A.xf0 = v->param[CH_MASTER][P_XFADE]; }
     else if (lb > A.at + 1) { arm(v, lb, end); return; }                               // the user jumped past the point
@@ -108,7 +121,7 @@ void adj_block(const eng_view *v) {
     f32 per = 60.0f * SR / tbpm(t); eng_do(C_SEEK, A.next, 0, first_beat(t) + (A.bare ? 0 : (lb - A.at) * per)); eng_do(C_PLAY, A.next, 1, 0);
     A.prog = A.bare ? 0 : lb - A.at; A.st = BLEND;
   }
-  if (!d[A.next].playing && A.prog > 1) { neutral(A.next); neutral(A.live); par(A.next, P_VOL, A.vol); A.st = WATCH; A.live = -1; return; } // stopped by hand
+  if (!d[A.next].playing && A.prog > 1) { release(); return; } // stopped by hand
   if (A.bare) { par(A.next, P_VOL, A.vol); par(A.next, P_LOW, 0.5f); par(CH_MASTER, P_XFADE, lerp(A.xf0, A.next ? 1 : 0, A.prog)); }
   else moves(A.prog / A.len, A.prog);
   A.prog += bb; if (A.prog >= (A.bare ? 1.1f : A.len)) finish(v);
@@ -140,19 +153,20 @@ static f32 cost(u32 h, f32 bpm, int key, int energy) {
   for (u32 k = 0; k < HIST && k < hist_n; k++) if (hist[(hist_n - 1 - k) % HIST] == h) return c + 10000 - 200 * (f32)k; // played already: only when nothing else is left, oldest first
   return c;
 }
-static struct { u32 id; int n, i, best; f32 c; } S; // the running search
 static bool search(void) {
   if (Q.done == Q.req) return false;
   hal_dmb();
   if (S.id != Q.req || !S.n) {
-    S.id = Q.req; S.i = 0; S.best = -1; S.c = 1e8f; S.n = 0; track_t *t = loader_track(Q.deck); if (t->state == TRK_ERROR && last_pick) bad[bad_n++ % 8] = last_pick;
-    char dir[256]; int k = sx_copy(dir, loader_track(Q.live)->path, sizeof dir); if (!k) k = sx_copy(dir, t->path, sizeof dir);
+    S.id = Q.req; hal_dmb(); S.deck = Q.deck; S.live = Q.live; S.i = 0; S.best = -1; S.c = 1e8f; S.n = 0;
+    if (S.deck < 0) { Q.ok = 0; hal_dmb(); Q.done = S.id; return true; }                // cancelled
+    track_t *t = loader_track(S.deck); S.gen = Q.gen; if (t->state == TRK_ERROR && last_pick) bad[bad_n++ % 8] = last_pick;
+    char dir[256]; int k = sx_copy(dir, loader_track(S.live)->path, sizeof dir); if (!k) k = sx_copy(dir, t->path, sizeof dir);
     while (k && dir[k - 1] != '/') k--;
     if (k > 1 && dir[k - 2] != ':') k--;                                                // "sdmc:/" keeps its slash
     dir[k] = 0;
     const char *try[] = { dir, "sdmc:/3ds/dj3/music", "sdmc:/music" };
     for (int j = 0; j < 3 && ent && S.n <= 0; j++) if (try[j][0]) { S.n = lib_scan(try[j], ent, ent_max); int files = 0; for (int e = 0; e < S.n; e++) files += !ent[e].is_dir; if (!files) S.n = 0; }
-    if (S.n <= 0) { S.n = 0; Q.ok = 0; hal_dmb(); Q.done = Q.req; }
+    if (S.n <= 0) { S.n = 0; Q.ok = 0; hal_dmb(); Q.done = S.id; }
     return true;
   }
   for (int k = 0; k < 8 && S.i < S.n; k++, S.i++) {
@@ -163,8 +177,10 @@ static bool search(void) {
     f32 c = cost(h, bpm, key, en); if (c < S.c) { S.c = c; S.best = S.i; }
   }
   if (S.i < S.n) return true;
-  S.n = 0; Q.ok = S.best >= 0;
-  if (Q.ok) { Q.gen = loader_track(Q.deck)->generation; last_pick = hash(ent[S.best].path); loader_request(Q.deck, ent[S.best].path); }
+  S.n = 0; hal_dmb(); if (Q.req != S.id) return true;                                   // cancelled or asked anew meanwhile
+  bool own = loader_track(S.deck)->generation != S.gen;                                  // the user has loaded this deck during the search: his choice counts
+  Q.ok = own || S.best >= 0;
+  if (!own && Q.ok) { last_pick = hash(ent[S.best].path); loader_request(S.deck, ent[S.best].path); }
   hal_dmb(); Q.done = S.id; return true;
 }
 bool adj_background(void) {

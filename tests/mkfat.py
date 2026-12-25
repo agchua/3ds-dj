@@ -17,8 +17,7 @@ class Vol:
         v.re = 0 if bits == 32 else 512; v.fat0 = v.part + v.res; v.root = v.fat0 + nfat * v.fs; v.data = v.root + v.re * 32 // 512; v.tot = v.data - v.part + clusters * spc + spc // 2
         v.img = bytearray(v.r.randbytes(1 << 20) * ((v.part + v.tot) * 512 // (1 << 20) + 1))[:(v.part + v.tot) * 512]  # free space holds rubbish on purpose
         v.fat = [0] * (clusters + 2); v.fat[0] = 0x0FFFFFF8 if bits == 32 else 0xFFF8; v.fat[1] = 0x0FFFFFFF if bits == 32 else 0xFFFF; v.nfat = nfat; v.active = active
-        v.img[0:v.data * 512 if False else 0] = b''
-        for s in range(v.part and 0, v.data): v.img[s * 512:s * 512 + 512] = bytes(512)
+        for s in range(v.data): v.img[s * 512:s * 512 + 512] = bytes(512)
         v.nextc = 2; v.sfn = {}; v.list = []
         tree = {}
         for p, size in FILES:
@@ -79,7 +78,7 @@ class Vol:
                 w = u[(p - 1) * 26:p * 26]; e = bytearray(32); e[0] = p | (0x40 if p == parts else 0); e[1:11] = w[:10]; e[11] = 15; e[13] = sfn_sum(s); e[14:26] = w[10:22]; e[28:32] = w[22:26]
                 if deleted: e[0] = 0xE5
                 ls += e
-        e = bytearray(32); e[:11] = s; e[11] = attr; struct.pack_into('<HHHHHHI', e, 18, 0x5A21, clus >> 16, 0, 0x5A21, clus & 0xFFFF, size & 0xFFFF, size >> 16) if False else None
+        e = bytearray(32); e[:11] = s; e[11] = attr
         struct.pack_into('<H', e, 20, clus >> 16); struct.pack_into('<HHHI', e, 22, 0, 0x5A21, clus & 0xFFFF, size)
         if deleted: e[0] = 0xE5
         return ls + bytes(e)

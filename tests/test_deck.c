@@ -1,4 +1,4 @@
-// python tools/cc.py test_deck.exe tests/test_deck.c core/deck.c -- [part 1..10]     with the real maths: add core/mathx.c -DREAL_MATH
+// python tools/cc.py test_deck.exe tests/test_deck.c core/deck.c -- [part 1..13]     with the real maths: add core/mathx.c -DREAL_MATH
 #include "dj.h"
 #include <math.h>
 #include <stdio.h>
@@ -11,11 +11,12 @@ f32 mx_exp2(f32 x) { return (f32)exp2((double)x); }
 void *arena_alloc(u32 n, u32 a) { (void)a; return calloc(1, n); }
 #endif
 #define N (SR * 150)
-static i16 *pcm[2]; static track_t T[2]; static int frames_bad;
+static i16 *pcm[2]; static track_t T[2]; static int frames_bad; static u32 slot[2][64]; static int misses; // the real cache holds 64 blocks, direct mapped
 track_t *loader_track(int d) { return &T[d]; }
 void trk_fetch(const track_t *t, trk_cache *c, i32 f, int n, i16 *o) {
   (void)c; i64 end = (i64)t->blocks_ready * BLK; const i16 *p = pcm[t == &T[1]]; if (t->frames < end) end = t->frames;
   if (n < 0 || n > 1600) frames_bad++;
+  for (i64 b = f < 0 ? 0 : f / BLK; n > 0 && b <= ((i64)f + n - 1) / BLK && b * BLK < end; b++) { u32 *z = &slot[t == &T[1]][b & 63]; if (*z != (u32)b + 1) { *z = (u32)b + 1; misses++; } }
   for (int i = 0; i < n; i++) { i64 k = (i64)f + i; bool ok = k >= 0 && k < end; o[2 * i] = ok ? p[2 * k] : 0; o[2 * i + 1] = ok ? p[2 * k + 1] : 0; }
 }
 // ---- helpers
@@ -188,6 +189,63 @@ static void t_fuzz(int count) {
   }
   CHECK(!bad && !frames_bad, "%d commands, %d blocks: %d bad values, %d bad fetches, peak %.2f", count, blocks, bad, frames_bad, pk / 2);
 }
+// ---- defects found by the review, each with the situation that showed it
+static double kick_err(double at, int src) { // where the attack of the kick at track frame src is in the record, frames away from `at`
+  double best = 0; int bi = 0; for (int i = 0; i <= 2400; i++) { double z = 0; for (int j = 0; j < 100; j++) z += HP(rec + (int)at - 1204 + i + j, 1) * HP(pcm[0] + 2 * (src - 4 + j), 2); if (z > best) { best = z; bi = i; } } return bi - 1200 - (at - floor(at));
+}
+static void t_review(void) {
+  puts("review"); deck_view v; double a, e, w = 0;
+  // the expected length of an MP3 can be too short: the loader then raises frames together with blocks_ready
+  tone(0, 220, .5); fresh(120, 0); T[0].state = TRK_LOADING; T[0].blocks_ready = 60; T[0].frames = 60 * BLK; c0(C_PLAY, 1, 0); int stops = 0;
+  for (int i = 0; i < 2000; i++) { if (i % 3) { T[0].blocks_ready++; T[0].frames = T[0].blocks_ready * BLK; } run(1); stops += !V(0).playing; } CHECK(!stops && V(0).pos > 200000, "length underestimated while loading: waits, stopped in %d blocks, at %.0f", stops, V(0).pos); CHECK(kink(0) < .02, "no click there: %.4f", kink(0));
+  // the loader empties the track before it raises the generation
+  fresh(120, 0); c0(C_PLAY, 1, 0); for (int i = 0; i < 20; i++) { run(9 + i % 7); T[0].blocks_ready = 0; T[0].state = TRK_LOADING; run(1 + i % 3); ready(0, 120, 0); run(3); c0(C_PLAY, 1, 0); } CHECK(kink(0) < .024, "audio thread runs in the middle of a track change: largest second difference %.4f", kink(0));
+  // backspin over the start of the record
+  fresh(120, 0); c0(C_PLAY, 1, 0); run(20); c0(C_TOUCH, 1, 0); c0(C_SCRATCH, 0, -2); run(30); a = V(0).pos; c0(C_TOUCH, 0, 0); run(100); v = V(0); CHECK(a < 0 && v.playing && v.speed == 1, "backspin past the start (%.0f) goes on playing: speed %.2f at %.0f", a, (double)v.speed, v.pos);
+  // quantised starts
+  for (int k = 0; k < 8; k++) for (int sl = 0; sl < 2; sl++) {
+    fresh(120, 0); deck_cmd(1, C_PLAY, 1, 0); mbpm = 120; mdeck = 1; c0(C_SLIP, sl, 0); c0(C_SEEK, 0, 16364 * 8); c0(C_LOOP_BEATS, 0, k & 1 ? 1 : 4); run(100 + 8 * k); c0(C_PLAY, 1, 0); run(200); if (!V(0).looping) w++;
+    if (sl) { c0(C_LOOP_BEATS, 0, 0); run(2); e = remainder(V(0).pos / 16364 - mb, 1); if (fabs(e) > .001) w++; } }
+  CHECK(w == 0, "a loop set on a stopped deck survives a quantised start, with slip in phase: %.0f of 16 wrong", w);
+  w = 0; for (int k = 0; k < 8; k++) { fresh(120, 0); deck_cmd(1, C_PLAY, 1, 0); mbpm = 120; mdeck = 1; run(100 + 8 * k); c0(C_SEEK, 0, 16364 * 8); run(1); c0(C_PLAY, 1, 0); run(2); double m = V(0).pos; c0(C_PLAY, 0, 0); run(2); if (m < 16364 * 8 && V(0).pos != 16364 * 8) w++; } CHECK(w == 0, "play and stop again before the beat comes: playhead back where it was, %.0f of 8 wrong", w);
+  // half and double tempo starts
+  w = 0; for (int k = 0; k < 12; k++) { f32 tb = k % 3 == 0 ? 70 : k % 3 == 1 ? 170 : 125; double m = k % 3 == 0 ? 138 : k % 3 == 1 ? 87 : 130; fresh(tb, 777); mbpm = m; run(50 + 7 * k); c0(C_SYNC, 1, 0); run(20); c0(C_PLAY, 1, 0); for (int i = 0; i < 300; i++) { run(1); double b = (V(0).pos - 777) / (SR * 60. / (double)tb); e = k % 3 == 1 ? remainder(b - mb * 2, 1) / 2 : remainder(k % 3 ? b - mb : b * 2 - mb, 1); if (fabs(e * 60000 / m) > w) w = fabs(e * 60000 / m); } } CHECK(w < 2, "synced starts at 70/138, 170/87, 125/130 bpm: at most %.4f ms from the first block on", w);
+  // a nudge by hand
+  for (int k = 0; k < 3; k++) { fresh(120, 0); mbpm = 121; c0(C_SYNC, 1, 0); c0(C_PLAY, 1, 0); run(200); c0(C_BEND, 0, .03); run(40); c0(C_BEND, 0, 0); run(100); double x = remainder(V(0).pos / 16364 - mb, 1); if (k == 0) c0(C_SEEK_REL, 0, 4); else if (k == 1) { c0(C_ROLL, 0, .25); run(70); c0(C_ROLL, 0, 0); } else { c0(C_LOOP_BEATS, 0, 2); c0(C_LOOP_MOVE, 0, 2); } run(1200); e = remainder(V(0).pos / 16364 - mb, 1); CHECK(fabs(x) > .01 && fabs(e - x) < .002, "nudge kept after a %s: %.4f beats before, %.4f after", k == 0 ? "beat jump" : k == 1 ? "roll" : "loop move", x, e); }
+  // roll between other loop commands
+  fresh(120, 0); c0(C_PLAY, 1, 0); run(100); c0(C_LOOP_IN, 0, 0); run(20); c0(C_ROLL, 0, .25); run(20); c0(C_ROLL, 0, 0); run(80); c0(C_LOOP_OUT, 0, 0); v = V(0); CHECK(v.looping && v.loop_b - v.loop_a >= 16363, "roll between loop in and loop out: loop %d, %.0f frames", v.looping, v.loop_b - v.loop_a);
+  c0(C_LOOP_OUT, 0, 0); run(100); c0(C_ROLL, 0, .25); run(20); c0(C_ROLL, 0, 0); run(20); c0(C_LOOP_OUT, 0, 0); CHECK(V(0).looping && V(0).loop_a == v.loop_a && V(0).loop_b == v.loop_b, "reloop still works after a roll");
+  w = 0; for (int k = 0; k < 9; k++) { fresh(120, 0); c0(C_PLAY, 1, 0); run(100); c0(C_LOOP_BEATS, 0, k % 3 ? k % 3 : .5); run(90); c0(C_LOOP_OUT, 0, 0); run(131 + 9 * k); a = V(0).beat; c0(C_LOOP_OUT, 0, 0); v = V(0); e = fabs(remainder((double)v.beat - a, k % 3 ? 1 : .5)); if (!v.looping || v.pos >= v.loop_b) e = 9; if (e > w) w = e; } CHECK(w < 1e-3, "quantised reloop keeps the beat: phase change %.5f", w);
+  fresh(120, 0); c0(C_SEEK, 0, N); run(1); c0(C_REVERSE, 1, 0); c0(C_PLAY, 1, 0); run(20); v = V(0); CHECK(v.playing && v.pos < N - 4000 && v.pos > N - 9000, "reverse play from the end: at %.0f of %d", v.pos, N);
+  w = 0; for (int k = 0; k < 8; k++) { fresh(120, 0); deck_cmd(1, C_PLAY, 1, 0); mbpm = 120; mdeck = 1; run(100 + 8 * k); c0(C_SEEK, 0, 16364 * 8); c0(C_REVERSE, 1, 0); run(1); c0(C_PLAY, 1, 0); run(40); rn = 0; run(20); if (rms(rec, rn) < .1) w++; } CHECK(w == 0, "quantised start in reverse is heard: %.0f of 8 silent", w);
+  // long loops: length
+  for (int n = 32; n <= 64; n *= 2) { fresh(174, 0); double F = SR * 60. / 174; c0(C_PLAY, 1, 0); deck_param_speed(0, 4); run(20); c0(C_LOOP_BEATS, 0, n); v = V(0); a = v.pos; int wraps = 0; double p = a, sum = 0; for (int i = 0; i < 4000; i++) { run(1); double q = V(0).pos; if (q < p) { wraps++; sum += q + n * F - p; } else sum += q - p; p = q; } CHECK(wraps >= 3 && fabs(v.loop_b - v.loop_a - n * F) < 1e-3 && fabs(sum - 4000. * BLK * 4) < 1, "%d beat loop: %.3f frames, %d rounds, %.4f frames lost", n, v.loop_b - v.loop_a, wraps, sum - 4000. * BLK * 4); }
+  // attacks in a loop with keylock
+  double F = SR * 60. / 124; kicks(0, F, 5000); f32 sp[] = {.8f, 1.06f, 1.25f, 1}; for (int k = 0; k < 4; k++) for (int n = 1; n <= 2; n++) { fresh(124, 5000); deck_param_speed(0, sp[k]); c0(C_KEYLOCK, 1, 0); if (k == 3) c0(C_KEYSHIFT, 0, 4); run(40); c0(C_SEEK, 0, 5000 + 8 * F); c0(C_LOOP_BEATS, 0, n); rn = 0; c0(C_PLAY, 1, 0); run(700); double we = 0; int c = 0;
+    for (int b = 2; ; b++) { double at = b * F / (double)sp[k]; if (at + 3000 > rn) break; double x = kick_err(at, (int)(5000 + (8 + b % n) * F)) * 1000 / SR; c++; if (fabs(x) > fabs(we)) we = x; } CHECK(fabs(we) < 2, "keylock loop of %d at speed %.2f: %d kicks, worst timing %+.2f ms", n, (double)sp[k], c, we); }
+  // nothing to play
+  fresh(120, 0); T[0].frames = 0; T[0].blocks_ready = 0; c0(C_PLAY, 1, 0); c0(C_LOOP_BEATS, 0, 1); c0(C_HOTCUE, 0, 0); c0(C_ROLL, 0, .25); run(20); static i16 g[64]; int got; deck_grab(0, 1, g, 64, &got); CHECK(rms(rec, rn) == 0, "empty track: silence");
+}
+static void t_clickfuzz(int count) { // random commands on a 100 Hz tone: nothing but jumps can make a kink. At 6 times the speed the tone itself has 0.007, and the shortest crossfade (32 frames, tiny loops only) at most 1/32
+  puts("random commands, clicks"); tone(0, 100, .5); for (int i = 0; i < 1000; i++) for (int c = 0; c < 2; c++) { pcm[0][2 * i + c] = (i16)(pcm[0][2 * i + c] * i / 1000); i16 *z = &pcm[0][2 * (N - 1 - i) + c]; *z = (i16)(*z * i / 1000); }
+  for (int kind = 0; kind < 3; kind++) { fresh(123, 200); u32 s = 77 + (u32)kind; double w = 0, y1 = 0, y2 = 0; int over = 0; char log[8][40] = {{0}}; int ln = 0; if (kind == 2) { T[0].state = TRK_LOADING; T[0].blocks_ready = 3000; }
+    for (int i = 0; i < count; i++) {
+      int op = C_PLAY + (int)(RND % (C_TAP - C_PLAY)), b = (int)(RND % 11) - 1; u32 k = RND % 4; f32 f = op == C_BRAKE || op == C_SPINUP ? (f32)(RND % 100) / 80 : op == C_SEEK ? (f32)(RND % (N - 100000)) : op == C_KEYSHIFT ? (f32)(RND % 25) - 12 : op == C_GRID_BPM ? 60 + (f32)(RND % 140) : k < 2 ? (f32)(1 << RND % 7) / 16 : (f32)((i32)(RND % 2001) - 1000) * .002f;
+      if (op == C_GRID_BPM && RND % 20) op = C_PLAY, b = 1;
+      if (kind == 1 && op == C_KEYLOCK) b = 1;
+      c0(op, b, (double)f); snprintf(log[ln++ & 7], 40, "op %d b %d f %g", op, b, (double)f);
+      if (RND % 20 == 0) deck_param_speed(0, .5f + (f32)(RND % 200) * .01f);
+      if (RND % 100 == 0) mbpm = RND % 4 ? 60 + RND % 120 : 0;
+      if (kind == 2) { if (T[0].blocks_ready < N / BLK && RND % 8 == 0) T[0].blocks_ready++; }
+      if (RND % 3 == 0) { rn = 0; run(1 + (int)(RND % 4)); for (int j = 0; j < rn; j++) { double x = rec[j], q = fabs(x - 2 * y1 + y2); y2 = y1; y1 = x; if (q > w) w = q; if (q > .035 && over++ < 2) { printf("         %.3f at command %d, pos %.0f speed %.2f:", q, i, V(0).pos, (double)V(0).speed); for (int g = 0; g < 8; g++) printf(" [%s]", log[(ln + g) & 7]); puts(""); } } }
+    }
+    CHECK(w < .035, "%d commands%s: largest second difference %.4f, %d above 0.035", count, kind == 1 ? ", keylock" : kind == 2 ? ", loading" : "", w, over); }
+}
+static void t_cache(void) { // ADPCM blocks decoded per block of sound: each costs about 512 samples of decoding
+  puts("decoding"); kicks(0, 16364, 0); struct { const char *n; f32 s; int kl; double loop; int rev; } q[] = {{"speed 1", 1, 0, 0, 0}, {"keylock 1.06", 1.06f, 1, 0, 0}, {"keylock 2", 2, 1, 0, 0}, {"keylock 1.2, loop 1", 1.2f, 1, 1, 0}, {"loop 4", 1, 0, 4, 0}, {"loop 1/4", 1, 0, .25, 0}, {"keylock 1.2 reverse", 1.2f, 1, 0, 1}, {"keylock 1.2, loop 1/2, reverse", 1.2f, 1, .5, 1}};
+  for (int k = 0; k < 8; k++) { fresh(120, 0); deck_param_speed(0, q[k].s); c0(C_KEYLOCK, q[k].kl, 0); run(40); c0(C_SEEK, 0, 2000000); c0(C_REVERSE, q[k].rev, 0); c0(C_PLAY, 1, 0); if (q[k].loop > 0) c0(C_LOOP_BEATS, 0, q[k].loop); run(20); int m0 = misses, mx = 0; for (int i = 0; i < 2000; i++) { int m = misses; run(1); m = misses - m; if (m > mx) mx = m; }
+    double av = (misses - m0) / 2000.; CHECK(av < 1.6 * (double)q[k].s + .1 && mx <= 14, "%s: %.2f on average, at most %d", q[k].n, av, mx); }
+}
 static double cpu(int blocks) { clock_t t = clock(); for (int i = 0; i < blocks; i++) deck_render(0, L[0], R[0]); return (double)(clock() - t) / CLOCKS_PER_SEC * 1e9 / (blocks * (double)BLK); }
 static void t_cost(void) {
   puts("cost on this PC, with checks compiled in, ns per frame"); kicks(0, 15000, 0); f32 sp[] = {1, 1.06f, 1.5f, 2}; for (int k = 0; k < 2; k++) for (int j = 0; j < 4; j++) { fresh(SR * 60 / 15000.f, 0); c0(C_KEYLOCK, k, 0); deck_param_speed(0, sp[j]); c0(C_PLAY, 1, 0); run(5); printf("       speed %.2f keylock %d: %.1f\n", (double)sp[j], k, cpu(4000)); }
@@ -196,6 +254,9 @@ int main(int c, char **v) {
   int only = c > 1 ? atoi(v[1]) : 0; setvbuf(stdout, NULL, _IONBF, 0); rec = malloc(N * sizeof *rec); pcm[0] = calloc(N, 4); pcm[1] = calloc(N, 4);
   void (*t[])(void) = {t_speed, t_keylock, t_loop, t_jumps, t_sync, t_clicks, t_scratch, t_loading, t_cost};
   for (int i = 0; i < 9; i++) if (!only || only == i + 1) t[i]();
+  if (!only || only == 11) t_review();
+  if (!only || only == 12) t_clickfuzz(60000);
+  if (!only || only == 13) t_cache();
   if (!only || only == 10) t_fuzz(1000000);
-  printf(fails ? "%d FAILED\n" : "all passed\n", fails); return fails != 0;
+  printf(fails ? "%d FAILED" : "all passed", fails); printf(", %.1f s\n", (double)clock() / CLOCKS_PER_SEC); return fails != 0;
 }

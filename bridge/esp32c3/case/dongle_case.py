@@ -1,6 +1,7 @@
 """In-line 3DS -> MIDI dongle case for an ESP32-C3 SuperMini.  All sizes in mm.
   python dongle_case.py            build: STEP + STL of body and lid, assembly STEP, then all checks
-  python dongle_case.py --draw     also draw the two pictures (small numpy painter, one process, no GPU)
+  python dongle_case.py --quick --nocheck --draw     only draw the two pictures (small numpy painter, one process, no GPU)
+Print: PETG or PLA, 0.2 mm layers, 0.4 nozzle, no supports, both parts as exported (the lid lies on its outer face); light colour for the lid.
 Frame: x = 0 is the 3DS end, x = L the output end, USB-C looks to -y, z = 0 is the underside.
 Assembly order: wires on the jacks -> jacks in from above, nuts on -> board down into its slot -> lid hook in, lid down -> two screws from below."""
 import copy, os, sys
@@ -35,8 +36,9 @@ SCREW_X, SCREW_Y = 5.6, 7.9                 # 2 x M2 x 10 countersunk, from belo
 SCREW_L, HEAD_D, THRU_D, PILOT_D, POST_R, POST_Z, BOSS_R = 10.0, 4.0, 2.3, 1.6, 2.4, 5.4, 2.2
 TAB_W, TAB_T, TAB_CUT, TAB_ROOT, TAB_TIP, NUB_GAP = 5.4, 1.0, 0.6, 8.5, 3.0, 0.3
 EYE_H = 4.2                                 # lanyard eye, thickness
-SKIN, WIN_D = 0.6, 3.2                      # thin spot over the LED
-TEXT, TEXT_H = 0.4, 3.6
+SKIN, WIN_D = 0.6, 3.0                      # thin spot over the LED
+RST_D = 1.5                                 # pinhole over RST for a paper clip
+TEXT, TEXT_H = 0.4, 4.2
 LINE_IN, LINE_W, LINE_T = 2.5, 0.6, 0.3      # engraved line around the lid: distance from the edge, width, depth
 # ---------------- derived
 JZ = FLOOR + .4 + JACK_D / 2                # jack axis
@@ -80,7 +82,10 @@ def shell():
 def collars():
     c = xcyl(-COLLAR, 3, 0, JZ, COLLAR_R)
     p = JACK_PITCH / 2
-    return c + xcyl(L - 3, L + COLLAR, p, JZ, COLLAR_R) + xcyl(L - 3, L + COLLAR, -p, JZ, COLLAR_R) + box(L - 3, L + COLLAR, -p, p, JZ - COLLAR_R, JZ + COLLAR_R)
+    c = c + xcyl(L - 3, L + COLLAR, p, JZ, COLLAR_R) + xcyl(L - 3, L + COLLAR, -p, JZ, COLLAR_R) + box(L - 3, L + COLLAR, -p, p, JZ - COLLAR_R, JZ + COLLAR_R)
+    z = JZ - COLLAR_R + 1.2                                   # lower side bevelled at 45 degrees: no ledge in the air while printing
+    for x, d in ((-COLLAR, -1), (L + COLLAR, 1)): c -= Pos(0, W, 0) * extrude(Plane.XZ * make_face(Polyline((x, z), (x - d * 4, z - 4), (x + d, z - 4), (x + d, z), close=True)), 2 * W)
+    return c
 
 
 def hook(g=0.):
@@ -149,7 +154,8 @@ def make_lid():
     # light tube and thin spot over the LED
     s += cyl(*LED, ZT + 2.6, SEAM + .5, WIN_D / 2 + .8)
     s -= cyl(*LED, 0, H - SKIN, WIN_D / 2)
-    s -= cyl(*LED, H - .3, H + 1, 2.9) - cyl(*LED, 0, H + 2, 2.4)
+    s -= cyl(*LED, H - .3, H + 1, 2.3) - cyl(*LED, 0, H + 2, 1.8)
+    s -= cyl(*RST, 0, H + 1, RST_D / 2)
     # push tab over BOOT: U-shaped cut, thinned from inside
     x, y = BOOT; x0, x1, y0 = x - TAB_W / 2, x + TAB_W / 2, y - TAB_TIP
     s -= box(x0 - TAB_CUT, x1 + TAB_CUT, y0 - TAB_CUT, TAB_ROOT, SEAM - .01, H - TAB_T)
@@ -159,7 +165,7 @@ def make_lid():
     s -= cyl(x, y, H - .3, H + 1, 1.5)
     for s_ in (1, -1): s -= cyl(SCREW_X, s_ * SCREW_Y, 0, SCREW_L + .9, PILOT_D / 2)
     # labels
-    s -= text("3DS IN", 11.4, 0) + text("MIDI", L - 10.9, JACK_PITCH / 2 - .4) + text("AUDIO", L - 10.9, -JACK_PITCH / 2 + .4) + text("USB", XU, -8.4, 2.9)
+    s -= text("3DS IN", 11.4, 0) + text("MIDI", L - 10.9, JACK_PITCH / 2 - .4) + text("AUDIO", L - 10.9, -JACK_PITCH / 2 + .4) + text("USB", XU, -8.35, 3.4)
     s -= Pos(0, 0, H - LINE_T) * (extrude(outline(LINE_IN), 1) - extrude(outline(LINE_IN + LINE_W), 1))
     return finish(s, "dongle_lid")
 
@@ -202,15 +208,15 @@ def make_parts():
     for i in range(8):                                        # solder joints with cut wire ends
         for v in (PIN_EDGE, PCB_W - PIN_EDGE): out.append(lab(cyl(XB + v, YB + PIN_FIRST + i * PIN_PITCH, ZB - 1.0, ZT + 1.0, .85) - box(0, L, -30, 30, ZB, ZT), "joint", "#b8bcc2"))
     for k, (x, y, z) in enumerate(RES): out.append(lab(xcyl(x - 3.15, x + 3.15, y, z, 1.2) + xcyl(x - 4.4, x + 4.4, y, z, .3), f"resistor {k + 1}", "#d9b98a"))
-    x, y, z = CAP; out.append(lab(xcyl(x - CAP_L / 2, x + CAP_L / 2, y, z, CAP_D / 2), "capacitor", "#2f4fa0"))
+    out.append(lab(fillet(box(*CAP).edges().filter_by(Axis.Y), 1.2), "capacitor 100 nF", "#c98a2b"))
     for s_ in (1, -1):
         out.append(lab(cyl(SCREW_X, s_ * SCREW_Y, .15, 1.15, 1.9, 1.0) + cyl(SCREW_X, s_ * SCREW_Y, 1.1, .15 + SCREW_L, 1.0), "screw M2 x 10", "#aeb3ba"))
     return out
 
 
-CAP_D, CAP_L = 5.0, 7.0
-RES = [(13.0, 6.1, 3.7), (13.0, 9.0, 3.7), (13.0, 9.6, 6.5), (13.0, -6.1, 3.7), (13.0, -9.0, 3.7)]
-CAP = (13.4, -8.0, 7.4)
+# 1 k, 2 x 10 k, 10 ohm, 2 x 68 ohm (side by side = 33 ohm 0.5 W), all 0.25 W: body 6.3 x 2.4; ceramic 100 nF
+RES = [(13.0, 6.1, 3.7), (13.0, 9.0, 3.7), (13.0, 9.6, 6.5), (13.0, -6.1, 3.7), (13.0, -9.0, 3.7), (13.0, -9.6, 6.5)]
+CAP = (10.5, 15.5, -7.9, -4.7, 5.2, 10.0)
 
 
 def wire_space():
@@ -276,11 +282,16 @@ def check(body, lid, parts, wires):
     print("-- walls (ray thickness from outside where both faces are about parallel, 6000 points a part)")
     for s in (body, lid):
         m = mesh(s); np.random.seed(1); q, fi = trimesh.sample.sample_surface(m, 6000, seed=1); nn = m.face_normals[fi]; (t, hit) = rays(m, q - nn * 1e-3, -nn)
-        out = (np.abs(q[:, 1]) > IW / 2) | (q[:, 0] < END - .1) | (q[:, 0] > L - END + .1) | (q[:, 2] < .01) | (q[:, 2] > H - .5); out &= (m.face_normals[hit] * nn).sum(1) < -.8; t2, q2 = t[out], q[out]
+        out = (np.abs(q[:, 1]) > IW / 2) | (q[:, 0] < END - .1) | (q[:, 0] > L - END + .1) | (q[:, 2] < .01) | (q[:, 2] > H - .5); out &= (m.face_normals[hit] * nn).sum(1) < -.8; out &= ~((q[:, 2] > H - .45) & (q[:, 2] < H - 1e-5) & (np.abs(q[:, 1]) < 11.3)); t2, q2 = t[out], q[out]
         o = np.argsort(t2); print(f"     {s.label}: 1 % {np.percentile(t2, 1):.2f}, 5 % {np.percentile(t2, 5):.2f}, median {np.median(t2):.2f}; thinnest:", "; ".join(f"{t2[k]:.2f} at ({q2[k][0]:.1f},{q2[k][1]:.1f},{q2[k][2]:.1f})" for k in o[:400:50]))
     print(f"     nominal: side {WALL}, ends {END} + collar {COLLAR} = {END + COLLAR} (nut has {THREAD_L - END - COLLAR:.1f} of thread), floor {FLOOR}, roof {ROOF}, under text {ROOF - TEXT:.1f}, USB web {RECESS_Y * -1 - IW / 2:.2f}, LED skin {SKIN}, tab {TAB_T}")
-    k = R_IN * (1 - 1 / sqrt(2)); e = box(-9, 9, -.02, .02, -1, 9); cut = Pos(k + .9, W / 2 - k - .9, 0) * Rot(0, 0, 45) * e & body      # section where the eye meets the wall
-    print(f"     lanyard eye: joined to the wall over {cut.volume / .04:.1f} mm2 (section 1.3 mm inside the corner), ring wall {3.6 - 1.55:.2f} x {EYE_H}")
+    for s, up in ((body, 1), (lid, -1)):                      # print direction: body upwards, lid on its outer face
+        m = mesh(s); nz = m.face_normals[:, 2] * up; zc = m.triangles_center[:, 2]; bed = (zc < .01) if up > 0 else (zc > H - .01); o = (nz < -.72) & ~bed; c = m.triangles_center[o]; ar = m.area_faces[o]
+        groups = {}
+        for (x, y, z), g_ in zip(c, ar): kk = (int(round(x / 6) * 6), int(round(y / 6) * 6), float(round(z, 1))); groups[kk] = groups.get(kk, 0) + g_
+        print(f"     {s.label}: {ar.sum():.1f} mm2 steeper than 45 degrees off the bed;", "; ".join(f"{a:.1f} near {k_}" for k_, a in sorted(groups.items(), key=lambda t: -t[1])[:8]))
+    k = R_IN * (1 - 1 / sqrt(2)); e = box(-9, 9, -.02, .02, -1, 9); cut = Pos(k - .1, W / 2 - k + .1, 0) * Rot(0, 0, 45) * e & body      # section where the eye meets the wall
+    print(f"     lanyard eye: joined to the wall over {cut.volume / .04:.1f} mm2 (section just outside the corner), ring wall {3.6 - 1.55:.2f} x {EYE_H}")
     print("-- screws, hook, tab")
     tip = .15 + SCREW_L
     ok(tip - POST_Z > 3.5 and H - (SCREW_L + .9) >= 1.2, f"2 x M2 x {SCREW_L:.0f} countersunk: {tip - POST_Z - .1:.2f} mm in the lid boss, pilot {PILOT_D}, boss wall {BOSS_R - PILOT_D / 2:.2f}, {SCREW_L + .9 - tip:.2f} free below the tip, {H - SCREW_L - .9:.2f} roof left")
@@ -289,6 +300,7 @@ def check(body, lid, parts, wires):
     lift = z; vb = common(Pos(0, 0, .8) * lid & box(L - 8, L + 2, -5, 5, 0, H), body); ok(vb > .3, f"hook: catches after {lift:.1f} mm of lift, overlap at 0.8 mm lift {vb:.2f} mm3, reach {.8 + .2:.1f} mm x 5.2 mm wide, pocket leaves {COLLAR + END - 1.0:.2f} mm wall")
     ln = TAB_ROOT - BOOT[1]; dl = NUB_GAP + .25; I = TAB_W * TAB_T ** 3 / 12
     ok(1.5 * TAB_T * dl / ln ** 2 < .01, f"BOOT tab: length to nub {ln:.2f}, press {dl:.2f} mm -> strain {150 * TAB_T * dl / ln ** 2:.2f} %, force {3 * 2200 * I * dl / ln ** 3:.2f} N at E 2.2 GPa plus the button; nub to plunger {lid.distance_to([p for p in parts if p.label == 'button BOOT'][0]):.2f}")
+    pin = cyl(*RST, ZT + BTN_H + .05, H + 20, .5); print(f"     1 mm pin through the RST hole: gap {lid.distance_to(pin):.2f} (cut {common(pin, lid):.3f} mm3)")
     print("-- assembly order")
     g = lambda n: [p for p in parts if n in p.label]
     for n, xe, y, d in JACKS:                                 # jack goes down 6 mm behind its hole, then forward
@@ -347,8 +359,6 @@ def draw(body, lid, parts):
         dx = (-7 if "3DS" in p.label else 7) if p.label.startswith("nut") else 0; m = m.copy()
         m.apply_translation((dx, 0, -13 if p.label.startswith("screw") else 0)); ins.append((m, p.hexc))
     paint([(mb, c1), (T(ml, flip), c2)] + ins, (.22, -.62, 1.0), "dongle_open", 1700)
-
-
 
 
 if __name__ == "__main__":

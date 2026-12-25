@@ -4,7 +4,7 @@ The Nintendo 3DS has no MIDI output. In the output mode "MIDI cable" the player 
 State: the decoder is tested on a PC against a simulated headphone output (`tests/test_midi.c`), and the firmware compiles for both boards. **It has not run on a real Pico, console or FM-1 yet.**
 
 ## Parts
-Pico or Pico 2 with USB power; resistors 1 k, 2 x 10 k, 10 ohm (0.25 W), 33 ohm (0.5 W, or two 68 ohm 0.25 W in parallel); ceramic capacitor 100 nF ("104"); one 3.5 mm stereo jack for the MIDI output; a cable "3.5 mm stereo plug to two RCA (or two mono) plugs" with matching sockets; a stereo 3.5 mm cable to the synth.
+Pico or Pico 2 with USB power; resistors 1 k, 2 x 10 k, 10 ohm (0.25 W), 33 ohm (0.5 W, or two 68 ohm 0.25 W in parallel); ceramic capacitor 100 nF ("104"); one 3.5 mm stereo jack for the MIDI output; a cable "3.5 mm stereo plug to two RCA (or two mono) plugs" with matching sockets; a stereo 3.5 mm cable (three contacts on both plugs) to the synth.
 
 ## Wiring
 Plug of the console: tip = left, ring = right, sleeve = ground.
@@ -28,10 +28,13 @@ ground -- AGND         +--[10k]-- AGND GND -------- sleeve/
 - The two 10 k resistors hold the input at half of 3.3 V. The 1 k limits the current if the signal is ever too large.
 - An ordinary Y splitter (two stereo sockets) also works, but both branches then carry both channels: connect only the tip and sleeve on the speaker branch, otherwise the right speaker plays the data, a loud 4 to 8 kHz buzz. The same happens on the console's own speakers when nothing is plugged in.
 - Resistor values at 3.3 V: 33 ohm to the supply, 10 ohm to the transmitter, from the MIDI 1.0 Electrical Specification Update, figure 1 ([PDF](https://midi.org/wp-content/uploads/wpforo/default_attachments/1709416667-ca33-MIDI-10-Electrical-Specification-Update.pdf)). Tip = pin 5, ring = pin 4, sleeve = pin 2 is TRS Type A ([Hackaday on the MIDI Association's TRS document](https://hackaday.com/2018/08/23/midi-association-releases-spec-for-trs-jacks)).
+- Current: about 7 mA through the synth's input, which the Pico's pin sinks easily. With a shorted cable the 33 ohm resistor carries up to 0.11 A and 0.38 W (hence 0.5 W). Do not use a mono plug on the MIDI side: it shorts the ring to ground all the time. The console's output only sees 1 k and a capacitor, so no direct current can flow into it.
+- The MIDI specification wants the synth's input isolated from its ground. Whether the FM-1's is, is not documented. If the speakers hum when everything is connected, run the Pico from a separate USB charger or power bank.
 - A synth with a 5-pin DIN input needs a Type A adapter, or a DIN socket wired to pins 4, 5 and 2 as in the table.
 
 ## Load the firmware
 Hold BOOTSEL while plugging the Pico in, then copy `out/midi-bridge-pico.uf2` (Pico) or `out/midi-bridge-pico2.uf2` (Pico 2) to the drive that appears.
+On a Pico W or Pico 2 W the signal path uses the same pins, but the LED stays dark (it hangs on the radio chip there); this is not tested.
 To build: `python tools/cc.py --run python bridge/build.py`.
 
 ## Volume
@@ -69,6 +72,7 @@ Because Continue starts the FM-1's sequencer from step 0, the player always star
 ## How it works
 - Biphase-mark code, 8182 bit/s, 11 cells per byte: 744 bytes per second, 1.34 ms per byte. Idle is a constant 8 kHz tone. Only the time between level changes counts, so polarity and volume do not matter.
 - Measured in the simulation: a note arrives after 4.5 to 9.1 ms (5 ms on average), chords add 2.7 ms per note. Clocks come 1.8 ms late with 0.07 ms jitter; the first clock after a start is up to 4.5 ms late. The MIDI wire itself adds 0.3 ms per byte.
-- Only complete messages are passed on. After a line error the rest of the message is dropped, and every note off is sent a second time 40 ms later.
-- If the signal is gone for 20 ms (cable out, player closed, other output mode), the bridge releases all sounding notes and sends Stop.
+- Only complete messages are passed on. After a line error the rest of the message is dropped, and every note off is sent a second time, about 40 to 90 ms later when the line is free.
+- If the signal is gone for 20 ms (cable out, player closed, other output mode), the bridge releases all sounding notes and sends Stop. When the signal returns, the synth starts again at the next bar line.
+- Two private bytes on the line, never passed on: 0xFD just before every bar line, 0xF9 once a beat while the sequencer stands still. With them the bridge adds clocks that a crackle swallowed, repeats a lost Start or Stop, and starts a synth that was plugged in late. So the synth is back in step at the next bar line.
 - `decode.c` has no hardware in it; the PC test and the firmware compile the same file.

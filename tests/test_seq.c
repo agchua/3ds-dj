@@ -160,6 +160,18 @@ static void t_review(void) { // defects found by the second reader
   fresh(0); step(4, 0, 3, 0.7f); seq_cmd(C_SEQ_CLEAR, 4, SEQ_FACTORY(2), 0); CHECK(seq_pattern(4, 0) == 8, "pads wiped"); seq_cmd(C_SEQ_CLEAR, 2, SEQ_EUCLID(4, 0, 0), 0); CHECK((seq_pattern(2, 0) & 127) > 0, "fill without a note");
   // held keys do not write into a pattern that has just been cleared
   fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); go(120, 0.1); seq_live(1, 60, 0.7f); go(120, 0.5); seq_cmd(C_SEQ_CLEAR, 1, 0, 0); go(120, 1); { u32 any = 0; for (int s = 0; s < 32; s++) any |= seq_cell_get(1, s, 0); CHECK(!any, "cleared pattern has cells"); } seq_live(1, 60, 0);
+  // details that nothing above would notice if they broke
+  const double F = 0.25 / B(120);
+  fresh(0); step(1, 0, 60, 0.8f); cell(1, 0, 0, 4, 7, 0, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 1); { const int x[] = { 60,1, 60,0, 60,1, 60,0, 60,1, 60,0, 60,1, 60,0 }; CHECK(seq_is("synth ratchet", 8, x), "synth ratchet"); for (int i = 1; i < 4; i++) CHECK(fabs((double)(lg[i * 2].t - lg[0].t) - i * F / 4) < 1.01 && lg[i * 2].vel < lg[0].vel * 0.95f, "ratchet %d", i); }
+  fresh(0); step(1, 0, 60, 0.8f); seq_live(1, 60, 0.8f); nl = 0; seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 1); { const int x[] = { 60,0, 60,1 }; CHECK(seq_is("same note live and sequenced", 2, x), "struck again, and the key keeps it"); } seq_live(1, 60, 0); CHECK(!sounding(), "shared note ends");
+  fresh(0); seq_cmd(C_ARP, 1, SEQ_ARP(1, 1, 1), 0); go(120, 0.01); seq_live(1, 60, 0.8f); go(120, 1.9); { int n = 0; for (int i = 0; i + 1 < nl; i++) if (lg[i].vel > 0) { double g = (lg[i + 1].t - lg[i].t) * B(120); CHECK(g > 0.28 && g < 0.32 && !(lg[i + 1].vel > 0), "arp note length %f", g); n++; } CHECK(n >= 3, "arp notes"); } seq_live(1, 60, 0);
+  fresh(0); seq_cmd(C_SCALE, 9, 6, 0); seq_cmd(C_ARP, 0, 5, 0); seq_live(0, 57, 0.8f); { const int x[] = { 57,1, 60,1, 64,1 }; CHECK(seq_is("pentatonic chord", 3, x), "chord in the pentatonic scale"); } seq_live(0, 57, 0);
+  // a note held into the first step of the next pattern; both steps 0 differ
+  fresh(0); step(2, 15, 40, 0.7f); seq_cmd(C_SEQ_PAT, 2, 13, 0); seq_cmd(C_SEQ_LEN, 2, 12, 0); cell(2, 0, 0, 1, 7, 0, 1); seq_cmd(C_SEQ_PAT, 2, 0, 0); seq_cmd(C_SEQ_LEN, 2, 16, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 14); nl = 0; seq_cmd(C_SEQ_PAT, 2, 13, 0); go(120, 2.9); { const int x[] = { 40,1, 40,0 }; CHECK(seq_is("hold across the change", 2, x) && fabs((double)(lg[1].t - lg[0].t) - 1.6 * F) < 2, "hold across the change"); }
+  // the deck loops inside a bar: the new pattern joins at the same place in the bar
+  fresh(0); seq_cmd(C_SEQ_PAT, 3, 13, 0); for (int s = 0; s < 16; s++) step(3, s, s, 0.8f); seq_cmd(C_SEQ_PAT, 3, 0, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); beat = 1; seq_cmd(C_SEQ_PAT, 3, 13, 0); for (int i = 0; i < 3000; i++) { double b = beat; int n = nl; blk(B(120)); if (nl > n) CHECK(lg[n].note == (int)ceil(b * 4 - 1e-9), "step %d at beat %f", lg[n].note, b); if (beat >= 2) beat -= 1; } CHECK(nl > 50, "joined");
+  // swing moved between the two steps of a pair: the pair keeps its old length
+  ladder(); seq_cmd(C_SWING, 0, 0, 0.5f); blk(B(120)); seq_cmd(C_SWING, 0, 0, 0); go(120, 0.7); CHECK(nl == 3 && lg[1].t - lg[0].t > 1.2 * F && fabs((double)lg[2].t - 2 * F) < 1.01, "swing inside a pair: %d %d", (int)lg[1].t, (int)lg[2].t);
   // velocities that are not numbers or too large
   fresh(0); { f32 bad[] = { NAN, INFINITY, 7 }; for (int i = 0; i < 3; i++) for (int p = 0; p < 5; p++) { seq_live(p, 5, bad[i]); seq_live(p, 5, 0); } } CHECK(!sounding(), "bad velocity hangs");
 }

@@ -1,5 +1,5 @@
 // core/midi.c -> simulated headphone output, cable and bridge input -> bridge/decode.c (the same file as in the bridge firmware).
-// Build: python tools/cc.py test_midi.exe tests/test_midi.c bridge/decode.c core/mathx.c -- [quick]
+// Build: python tools/cc.py test_midi.exe tests/test_midi.c bridge/decode.c core/mathx.c -- [quick | trouble]
 #include "../core/midi.c"              // direct access to frame_of for the raw line test
 #include "../bridge/decode.h"
 #include <stdio.h>
@@ -85,15 +85,22 @@ static double min_peak(chan_t c, double secs) { // lowest volume without a singl
 typedef struct { u8 b[3]; double t; } rec_t;
 static rec_t got[60000]; static int ngot; static double clk[60000]; static int nclk; static struct { u8 b; double t; } sys[512]; static int nsys;
 static u8 ms[3]; static int mn;
+static struct { bool run; i32 pos, from; u8 on[16][128]; int stuck; } Y; // the synth: sequencer position in clocks, sounding notes, note-ons for a note whose note off never came
+static void synth(int b) {
+  if (b == 0xF8) { if (Y.run) Y.pos++; } else if (b == 0xFA) { Y.run = true; Y.pos = -1; } else if (b == 0xFB) { Y.run = true; Y.pos = Y.from - 1; } else if (b == 0xFC) Y.run = false;
+  CHECK(b == 0xF8 || (b >= 0xFA && b <= 0xFC), "byte %02X reached the synth", (unsigned)b);
+}
+static void synth_msg(const u8 *b) { if (b[0] == 0xF2) Y.from = (b[1] | b[2] << 7) * 6; else if ((b[0] & 0xF0) == 0x90) { u8 *o = &Y.on[b[0] & 15][b[1]]; if (b[2] && *o) Y.stuck++; *o = b[2] != 0; } }
 static void sink(void *ctx, int b, double t) { (void)ctx;
+  if (b >= 0xF8) synth(b);
   if (b == 0xF8) { if (nclk < 60000) clk[nclk++] = t; return; }
   if (b > 0xF8) { if (nsys < 512) { sys[nsys].b = (u8)b; sys[nsys++].t = t; } return; }
   if (b & 128) { CHECK(!mn, "message cut in half"); ms[0] = (u8)b; mn = 1; return; }
   CHECK(mn > 0, "data byte without status"); if (mn <= 0) return;
-  ms[mn++] = (u8)b; if (mn == 3) { mn = 0; if (ngot < 60000) { memcpy(got[ngot].b, ms, 3); got[ngot++].t = t; } }
+  ms[mn++] = (u8)b; if (mn == 3) { mn = 0; synth_msg(ms); if (ngot < 60000) { memcpy(got[ngot].b, ms, 3); got[ngot++].t = t; } }
 }
 static sim_t S; static brx_t D; static double beat, bpf; static u32 pos;
-static void begin(chan_t c, u32 seed, double bpm) { midi_init(); sim_init(&S, c, seed); brx_init(&D); ngot = nclk = nsys = mn = 0; beat = 0; bpf = bpm / 60 / SR; pos = 0; }
+static void begin(chan_t c, u32 seed, double bpm) { midi_init(); sim_init(&S, c, seed); brx_init(&D); ngot = nclk = nsys = mn = 0; memset(&Y, 0, sizeof Y); beat = 0; bpf = bpm / 60 / SR; pos = 0; }
 static void block(bool run, bool cable) {
   i16 lr[BLK * 2]; for (int i = 0; i < BLK * 2; i++) lr[i] = 1234;
   midi_run(beat, bpf, BLK, run); if (run) beat += bpf * BLK;
@@ -201,8 +208,67 @@ static void test_garbage(void) { // music or an open input on the data channel m
   CHECK(out == 0, "garbage was taken for MIDI");
 }
 
+// Is the synth's sequencer on the same 16th of the bar as ours?
+static bool in_step(void) { if (!Y.run) return false; i32 d = bar_pos(m.tick - 1 - Y.pos); return d <= 1; } // 1: the last clock is still on its way
+static void test_heal(int seeds) { // the synth's sequencer must find back after every kind of trouble, at the latest at the next bar line but one
+  int out[6] = {0};
+  for (int k = 0; k < seeds; k++) {
+    begin(GOOD, 60 + (u32)k, 125); midi_route(0, 1); for (int i = 0; i < 12 + k; i++) block(false, true);
+    for (int i = 0; i < 300; i++) block(true, true);
+    CHECK(in_step(), "undisturbed: synth at %d", (int)Y.pos);
+    // a crackle of 8 ms, five times
+    for (int c = 0; c < 5; c++) { S.c.noise = 400; block(true, true); S.c.noise = 2; for (int i = 0; i < 17 + k; i++) block(true, true); }
+    for (int i = 0; i < 520; i++) block(true, true);
+    out[0] += !in_step();
+    // plug out for 0.2 s
+    for (int i = 0; i < 25; i++) { S.c.peak = 0; block(true, true); } S.c.peak = GOOD.peak; for (int i = 0; i < 520; i++) block(true, true);
+    out[1] += !in_step();
+    // the bridge gets its power back
+    brx_init(&D); mn = 0; memset(&Y, 0, sizeof Y); for (int i = 0; i < 520; i++) block(true, true);
+    out[2] += !in_step();
+    // cable mode switched on while the sequencer runs, a little before a bar line
+    begin(GOOD, 90 + (u32)k, 125); midi_route(0, 1); beat = 4 - .055 * (k + .5) / seeds; for (int i = 0; i < 400; i++) block(true, true);
+    out[3] += !in_step();
+    // the stop is hit by a crackle; the clock runs on, so the synth would play on
+    S.c.noise = 400; block(false, true); block(false, true); S.c.noise = 2; for (int i = 0; i < 80; i++) block(false, true);
+    out[4] += Y.run;
+    // tempo 40 to 300 and back, fast, with chords
+    begin(GOOD, 120 + (u32)k, 125); midi_route(0, 1); for (int i = 0; i < 12 + k; i++) block(false, true);
+    for (int i = 0; i < 700; i++) { bpf = (170 + 130 * sin(i * .07 + k)) / 60 / SR; if (i % 16 == 0) for (int q = 0; q < 4; q++) midi_note(0, 50 + 4 * q, 1, 0); if (i % 16 == 9) midi_note(0, -1, 0, 0); block(true, true); }
+    out[5] += !in_step(); CHECK(nsys == 1, "tempo change: %d start or stop messages", nsys);
+  }
+  printf("synth out of step two bars later, of %d tries: after crackles %d, plug out %d, bridge restarted %d, mode switched on while running %d, still running after a hit stop %d, tempo sweeps %d\n", seeds, out[0], out[1], out[2], out[3], out[4], out[5]);
+  CHECK(!(out[0] + out[1] + out[2] + out[3] + out[4] + out[5]), "the synth's sequencer stays out of step");
+}
+static void test_stuck(int seeds) { // note offs under fire, dense playing
+  int stuck = 0, hang = 0, n = 0;
+  for (int k = 0; k < seeds; k++) {
+    begin(GOOD, 200 + (u32)k, 120); midi_route(0, 1); midi_route(1, 2); u32 r = 5 + (u32)k; for (int i = 0; i < 12; i++) block(false, true);
+    for (int i = 0; i < 1500; i++) { for (int p = 0; p < 2; p++) { int v = 40 + ((i + 3 * p) / 6 % 12); if ((i + 3 * p) % 6 == 0) midi_note(p, v, .5f, 100); if ((i + 3 * p) % 6 == 3) midi_note(p, v, 0, 30); }
+      S.c.noise = i % 13 == 0 && (mx_rand(&r) >> 12 & 1) ? 400 : 2; block(true, true); } // never two bursts within 100 ms
+    S.c.noise = 2; for (int p = 0; p < 2; p++) midi_note(p, -1, 0, 0);
+    for (int i = 0; i < 30; i++) block(true, true);
+    for (int c = 0; c < 16; c++) for (int q = 0; q < 128; q++) hang += Y.on[c][q]; stuck += Y.stuck; n += ngot;
+  }
+  printf("single crackles in dense playing: %d messages, %d note offs lost for good, %d notes hanging at the end\n", n, stuck, hang); CHECK(stuck + hang == 0, "lost note offs");
+}
+static void test_route_crackle(void) { // the note offs of a routing change are hit by a crackle
+  int hang = 0; for (int k = 0; k < 8; k++) { begin(GOOD, 300 + (u32)k, 120); midi_route(0, 1); for (int i = 0; i < 12; i++) block(false, true);
+    for (int i = 0; i < 3; i++) midi_note(0, 60 + i, 1, 0); for (int i = 0; i < 6; i++) block(false, true);
+    midi_route(0, 2); S.c.noise = 400; block(false, true); block(false, true); S.c.noise = 2; for (int i = 0; i < 40; i++) block(false, true); hang += replay(); }
+  printf("routing change under a crackle: %d of 24 notes hanging\n", hang); CHECK(!hang, "routing change left notes");
+}
+static void test_analog(void) { // moving the volume slider, music leaking into the data channel, sample counter wrap (every 17.9 minutes)
+  begin(GOOD, 400, 120); midi_route(0, 1); for (int i = 0; i < 12; i++) block(false, true); int want = 0;
+  for (int i = 0; i < 2000; i++) { S.c.peak = .5 * pow(10, -.5 + .5 * sin(i * .05)); if (i % 4 == 0) midi_note(0, 40 + i / 4 % 40, .5f, 0), want++; if (i % 4 == 2) midi_note(0, 40 + i / 4 % 40, 0, 0); block(true, true); }
+  int on = 0; for (int i = 0; i < ngot; i++) on += got[i].b[0] == 0x90 && got[i].b[2]; printf("volume slider moving 20 dB up and down 2.5 times a second... %d of %d notes, %u line errors\n", on, want, D.errors); CHECK(on >= want - 1 && !D.errors, "volume change");
+  begin(GOOD, 401, 120); midi_route(0, 1); D.n = 0u - 3 * BRX_RATE; D.t_edge = D.t_valid = D.n * 16; for (int i = 0; i < 1200; i++) { if (i % 4 == 0) midi_note(0, 60, .5f, 0); if (i % 4 == 2) midi_note(0, 60, 0, 0); block(true, true); }
+  printf("counter wrap: %u errors, %d messages\n", D.errors, ngot); CHECK(!D.errors, "wrap");
+}
+
 int main(int argc, char **argv) {
   bool quick = argc > 1 && !strcmp(argv[1], "quick"); double T = quick ? 4 : 20;
+  if (argc > 1 && !strcmp(argv[1], "trouble")) { test_heal(8); test_stuck(6); test_route_crackle(); test_analog(); return fails != 0; }
   // 1. matrix: volume, polarity, low-pass, clock error
   static const double gain[] = { .05, .1, .25, .5, 1 }, lp[] = { 12000, 14000, 16000 }, ppm[] = { -10000, -200, 200, 10000 };
   ber_t all = {0}; int k = 0;
@@ -222,6 +288,6 @@ int main(int argc, char **argv) {
   // 4. everything else
   test_clock(); test_continue(); test_notes(GOOD, "notes", quick ? 1000 : 8000);
   chan_t c = { .peak = .05, .invert = 1, .lp = 12000, .ppm = -10000, .noise = 2, .hum = 5 }; test_notes(c, "notes, worst channel", quick ? 500 : 3000);
-  test_chord(); test_dropouts(); test_garbage();
+  test_chord(); test_dropouts(); test_garbage(); test_heal(quick ? 3 : 8); test_stuck(quick ? 2 : 6); test_route_crackle(); test_analog();
   printf(fails ? "%d FAILED\n" : "all passed\n", fails); return fails != 0;
 }

@@ -126,8 +126,84 @@ static void t_speed(void) {
     if (z > a * 3 + 0.02) CHECK(false, "slow in silence: denormal numbers?");
   }
 }
+// ------------------------------------------------------------------ second round: tests from the review
+static f32 smooth(int n, int ch) { return 0.4f * sinf((f32)fmod(n * (ch ? 0.017 : 0.02), 6.283185307179586)); }
+typedef struct { f32 p1, p2, d2; int at; } corner;
+static void corner_run(corner *c, const f32 *x, int k) { for (int i = 0; i < BLK; i++) { f32 d = fabsf(x[i] - 2 * c->p1 + c->p2); if (k > 1 && d > c->d2) c->d2 = d, c->at = k; c->p2 = c->p1; c->p1 = x[i]; } }
+static void t_clock(void) { // the clock stops, runs backwards, at half and at double speed, jumps, all while the effect is on
+  static const int ty[] = { FX_ECHO, FX_REVERB, FX_FLANGER, FX_PHASER, FX_GATE, FX_ROLL, FX_RINGMOD };
+  for (int j = 0; j < 7; j++) { int t = ty[j]; fresh(); corner c = {0}; int n = 0; f32 pk = 0; bool ok = true; double sp = 1; bool rm = t == FX_RINGMOD;
+    set(0, t, 1, rm ? 0.1f : 0.7f, rm ? 0.2f : 0.7f, t == FX_ROLL ? 0.5f : 1);
+    for (int k = 0; k < 128 * 40; k++) { if (k == 200) fx_on(0, true); if (k % 37 == 0) { static const f32 v[] = { 1, 0, -1, 0.5f, 2, 1, -0.3f, 1.3f }; sp = v[(int)(rnd() * 7.99f)]; if (rnd() < 0.3f) beat += rnd() * 9 - 4; }
+      for (int i = 0; i < BLK; i++, n++) L[i] = R[i] = smooth(n, 0);
+      fx_run(0, L, R, 125, beat); beat += sp * 125 / 60 / SR * BLK; ok &= finite_block(&pk); corner_run(&c, L, k); }
+    CHECK(ok && c.d2 < 0.025f, "clock abuse %-8s sharpest corner %.4f (block %d), peak %.2f", fx_name[t], c.d2, c.at, pk); }
+}
+static void t_fastclock(void) { // a beat that rushes along steadily must not drive the loop out of its tape
+  int all = 0, good = 0;
+  for (int t = 0; t < FX_COUNT; t++) for (int z = 0; z < 4; z++) { static const double st[] = { 0.9, 20, 3000, -700 }; fresh(); set(0, t, 1, 0.5f, 0.5f, 1 / 32.0f); f32 pk = 0; all++; bool ok = true;
+    for (int k = 0; k < 600; k++) { if (k == 300) fx_on(0, true); for (int i = 0; i < BLK; i++) L[i] = R[i] = 0.5f; fx_run(0, L, R, 120, beat); beat += k < 310 ? 120.0 / 60 / SR * BLK : st[z]; ok &= finite_block(&pk); }
+    if (ok && pk < 3) good++; else printf("     rushing beat %s %.1f per block: peak %f\n", fx_name[t], st[z], pk); }
+  CHECK(good == all, "a rushing beat (up to 3000 beats per block) stays in bounds: %d of %d", good, all);
+}
+static void t_neutral(void) { // WET 0 = input bit for bit; left input only = left output only
+  for (int t = 0; t < FX_COUNT; t++) { fresh(); set(0, t, 0, 0.9f, 0.9f, 0.5f); fx_on(0, true); int diff = 0, leak = 0;
+    for (int k = 0; k < 300; k++) { f32 a[BLK]; for (int i = 0; i < BLK; i++) a[i] = L[i] = R[i] = 0.5f * mx_randf(&rs); run(0, 120); for (int i = 0; i < BLK; i++) diff += L[i] != a[i] || R[i] != a[i]; }
+    fresh(); set(0, t, 1, 0.6f, 0.6f, 0.5f); for (int k = 0; k < 500; k++) { if (k == 200) fx_on(0, true); for (int i = 0; i < BLK; i++) L[i] = 0.5f * mx_randf(&rs), R[i] = 0; run(0, 120); for (int i = 0; i < BLK; i++) leak += fabsf(R[i]) > 1e-6f; }
+    CHECK(!diff && (!leak || t == FX_REVERB || t == FX_NOISE), "%-8s wet 0 changes %d samples, left leaks into right in %d", fx_name[t], diff, leak); }
+}
+static void t_slices(void) { // the input is the number of the 1/4 beat step: the output shows which step is played
+  static const u8 want[6][16] = { { 0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14 }, { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 }, { 0, 1, 0, 1, 4, 5, 4, 5, 8, 9, 8, 9, 12, 13, 12, 13 },
+    { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 1, 0, 3, 4, 1, 4, 0, 8, 9, 2, 3, 12, 8, 4, 0 }, { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 0, 1, 0, 0, 0, 0 } };
+  int wrong = 0, seen = 0; f32 bpm = 150;
+  for (int p = 0; p < 6; p++) { fresh(); set(0, FX_GATE, 1, (p + 10.5f) / 16, 1, 1); fx_on(0, true); double d = bpm / 60.0 / SR; if (p & 1) beat = 8e6; // = a month of play
+    for (int k = 0; k < 1000; k++) { double b0 = beat; for (int i = 0; i < BLK; i++) L[i] = R[i] = ((int)((b0 + i * d) * 4) & 15) * 0.05f; run(0, bpm);
+      for (int i = 0; i < BLK; i++) { double s = (b0 + i * d) * 4; int n = (int)s; f32 f = (f32)(s - n); if (k < 220 || f < 0.2f || f > 0.8f) continue; seen++; if (fabsf(L[i] - want[p][n & 15] * 0.05f) > 0.001f) wrong++; } } }
+  CHECK(seen > 100000 && !wrong, "slicer plays the right steps: %d of %d samples wrong", wrong, seen);
+}
+static void t_slice_jump(void) { // the beat jumps to a point just before a step: two changes of slice within one crossfade
+  int wrong = 0; f32 bpm = 120; for (int c = 0; c < 40; c++) { fresh(); set(0, FX_GATE, 1, 11.5f / 16, 1, 1); fx_on(0, true); // steps 0 1 2 3 0 1 2 3 0 1 2 3
+    for (int k = 0; k < 400; k++) { if (k == 300) beat = 34 - (c + 0.5) * 0.0004; f32 v = k * 0.002f; for (int i = 0; i < BLK; i++) L[i] = R[i] = v; run(0, bpm); if (k == 306 && fabsf(v - L[0] - 0.256f) > 0.004f) wrong++; } } // step 8 plays step 0: 2 beats = 128 blocks old
+  CHECK(!wrong, "slicer after a jump to just before a step: %d of 40 play the wrong slice for the whole step", wrong);
+}
+static void t_dc(void) { // constant input: whatever moves at a switch is a click. Crush, gate and the rest of the types
+  for (int t = 0; t < FX_COUNT; t++) { if (t == FX_NOISE || t == FX_RINGMOD) continue; fresh(); f32 st = 0, p = 0.4f; set(0, t, 1, t == FX_CRUSH ? 1 : 0.6f, 0.5f, 0.25f);
+    for (int k = 0; k < 128 * 20; k++) { if (k > 300 && rnd() < 0.05f) fx_on(0, rnd() < 0.5f); if (k > 300 && rnd() < 0.05f) fx_param(0, P_WET, rnd()); for (int i = 0; i < BLK; i++) L[i] = R[i] = 0.4f; run(0, 120); for (int i = 0; i < BLK; i++) { st = fmaxf(st, fabsf(L[i] - p)); p = L[i]; } }
+    CHECK(st < 0.03f, "constant input, %-8s largest step while switching %.4f", fx_name[t], st); }
+}
+static void t_pair(void) { // both units change types all the time and fight for the three tapes; also switching in every block
+  for (int m = 0; m < 3; m++) { fresh(); corner c[2] = {{0}}; f32 pk = 0; bool ok = true; int n = 0; static const int ty[] = { FX_ECHO, FX_ROLL, FX_GATE, FX_REVERB, FX_PHASER, FX_FLANGER };
+    for (int k = 0; k < 128 * 60; k++) { double b = beat;
+      for (int u = 0; u < 2; u++) { if (rnd() < (m == 1 ? 0.5f : 0.02f)) set(u, ty[(int)(rnd() * (m == 2 ? 2.99f : 5.99f))], rnd(), rnd(), rnd(), exp2f((int)(rnd() * 5) - 4)); if (rnd() < (m == 1 ? 0.5f : 0.03f)) fx_on(u, rnd() < 0.6f);
+        for (int i = 0; i < BLK; i++) L[i] = smooth(n + i, u), R[i] = smooth(n + i, !u); beat = b; run(u, 130); ok &= finite_block(&pk); corner_run(&c[u], L, k); }
+      n += BLK; }
+    CHECK(ok && c[0].d2 < 0.025f && c[1].d2 < 0.025f, "two units, %s: sharpest corners %.4f %.4f (blocks %d %d), peak %.2f", m == 0 ? "slow changes" : m == 1 ? "changes in every block" : "tape effects only", c[0].d2, c[1].d2, c[0].at, c[1].at, pk); }
+}
+static void t_indep(void) { // unit 0 must sound the same whatever unit 1 does
+  static f32 ref[400 * BLK]; for (int t = 0; t < FX_COUNT; t++) { if (t == FX_NOISE) continue; int diff = 0; for (int pass = 0; pass < 2; pass++) { fresh(); u32 q = 99, h = 5; set(0, t, 0.7f, 0.6f, 0.6f, 0.5f);
+      for (int k = 0; k < 400; k++) { double b = beat; if (k == 150) fx_on(0, true); for (int i = 0; i < BLK; i++) L[i] = R[i] = 0.3f * mx_randf(&q); run(0, 120); for (int i = 0; i < BLK; i++) if (!pass) ref[k * BLK + i] = L[i]; else diff += ref[k * BLK + i] != L[i];
+        if (pass) { if (k % 20 == 0) { fx_type(1, mx_rand(&h) % FX_COUNT); fx_on(1, mx_rand(&h) & 1); } for (int i = 0; i < BLK; i++) L[i] = R[i] = 0.3f * mx_randf(&h); beat = b; run(1, 120); } } }
+    CHECK(!diff, "%-8s in unit 0 is untouched by unit 1 (%d samples differ)", fx_name[t], diff); }
+}
+static void t_full(void) { // no memory: sound passes untouched, nothing crashes
+  static const u32 sz[] = { 64, 100000, 500000, 640000, 690000 }; bool ok = true;
+  for (int c = 0; c < 5; c++) { arena_init(mem, sz[c]); fx_init(); beat = 0; for (int t = 0; t < FX_COUNT; t++) for (int u = 0; u < 2; u++) { set(u, t, 1, 0.5f, 0.5f, 1); fx_on(u, true); for (int k = 0; k < 20; k++) { for (int i = 0; i < BLK; i++) L[i] = R[i] = 0.25f; run(u, 120); for (int i = 0; i < BLK; i++) ok &= L[i] == 0.25f && R[i] == 0.25f; } } }
+  CHECK(ok, "arena too small: the effects pass the sound through");
+}
+static void t_again(void) { // 1 beat roll held for 3/4 beat, released, pressed again on the next beat; then a 1/4 beat roll held for long and made larger
+  static f32 x[SR * 12]; f32 bpm = 60.0f * SR / 16384; for (int i = 0; i < SR * 12; i++) x[i] = (i ? 0.7f * x[i - 1] : 0) + 0.2f * mx_randf(&rs);
+  fresh(); set(0, FX_ROLL, 1, 0.5f, 0.5f, 1); double e = 0, s = 0;
+  for (int k = 0; k < 64 * 20; k++) { int q = k & 63, P = (k - q) * BLK; if (k >= 256) fx_on(0, q < 48); for (int i = 0; i < BLK; i++) L[i] = R[i] = x[k * BLK + i]; run(0, bpm);
+    if (k >= 256 && q > 0 && q < 48) for (int i = 0; i < BLK; i++) { int y = k * BLK + i - 16384 * ((k * BLK + i - P + 3) / 16384 + 1); e += (L[i] - x[y]) * (L[i] - x[y]); s += x[y] * x[y]; } }
+  CHECK(e / s < 1e-3, "roll pressed again a quarter beat after release repeats the last beat at once, error %.1f dB", 10 * log10(e / s + 1e-20));
+  fresh(); set(0, FX_ROLL, 1, 0.5f, 0.5f, 0.25f); e = s = 0; int P = 256 * BLK;
+  for (int k = 0; k < 1000; k++) { if (k == 256) fx_on(0, true); if (k == 800) fx_beats(0, 1); for (int i = 0; i < BLK; i++) L[i] = R[i] = x[k * BLK + i]; run(0, bpm); int len = k < 800 ? 4096 : 16384;
+    if ((k > 256 && k < 800) || k > 801) for (int i = 0; i < BLK; i++) { int o = k * BLK + i, y = o - len * ((o - P + 3) / len + 1); if (y < P - 3 - 170) { e += (L[i] - x[y]) * (L[i] - x[y]); s += x[y] * x[y]; } } }
+  CHECK(e / s < 1e-3, "roll of 1/4 beat made 1 beat long after 4 s: still the beat before the press, error %.1f dB", 10 * log10(e / s + 1e-20));
+}
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0); mem = malloc(MEM); u32 m = fresh(); CHECK(m <= 700000, "arena %u bytes", m);
   t_echo(); t_reverb(); t_gate(); t_roll(); t_click(); t_tails(); t_extreme(); t_speed(); t_long();
+  t_neutral(); t_slices(); t_slice_jump(); t_dc(); t_pair(); t_indep(); t_full(); t_again(); t_clock(); t_fastclock();
   printf("%.1f s\n", now()); printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
 }

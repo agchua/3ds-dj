@@ -14,11 +14,11 @@
 #define Q1 4294967296.0
 
 typedef struct {
-  track_t *t; trk_cache *c; u32 gen; bool loaded;
+  track_t *t; trk_cache *c; u32 gen; bool loaded, had; // had: some audio was there at the last look
   i64 pos, rd, a, b, ghost, ga, gb, oa, ob, mute_to; // ghost wraps in ga..gb; oa..ob = the loop to restore after a roll
   int pre;                                   // rd already jumped ahead over the loop seam: rd = pos + pre * (b - a)
   bool playing, on, touched, glide, synced, keylock, quant, slip, rev, censor, preview, stalled, align, muted;
-  bool loop, have_loop, in_set, ghost_on, gwrap, rolling, oloop, kl;
+  bool loop, have_loop, in_set, ghost_on, gwrap, rolling, oloop, ohave, oin, kl;
   f32 loop_beats, obeats, speed, sp, bend, bend_t, corr, v, s1, scr, m, brake, spinup, rate, shift, pitch;
   f32 fg, dfg, gv, gt, last[2], level, peak;
   int set; double cue;
@@ -112,7 +112,7 @@ static void go(deck_t *d, double to, bool preroll) { // the playhead jumps; prer
   if (!d->t) return;
   if (preroll && d->on && d->v > 0) to -= (double)(d->v * FADE);
   i64 p = qd(dclamp(to, LOW, track_end(d)));
-  jump(d, p, FADE); d->pos = p; d->pre = 0; d->mute_to = INT64_MIN; d->muted = false; d->on_ok = false; d->align = false; d->pofs = 0; d->estable = 0;
+  jump(d, p, FADE); d->pos = p; d->pre = 0; d->mute_to = INT64_MIN; d->muted = false; d->on_ok = false; d->align = false; d->estable = 0; // pofs, the nudge by hand, stays
   if (d->loop && !d->rolling && (p + ((i64)(FADE * 8) << 32) < d->a || p >= d->b)) d->loop = false;
 }
 static void halt(deck_t *d) { voice_off(d); d->playing = d->glide = d->preview = d->align = d->muted = false; d->m = d->v = 0; }
@@ -261,12 +261,12 @@ static void block_sync(deck_t *d) {
   if (ok && d->synced) d->speed = matched(d);
   if (d->align) {
     d->align = false;
-    if (ok && ((d->synced && M.moving) || (d->quant && M.deck >= 0 && D[M.deck].playing && D[M.deck].m > .5f))) {
+    if (ok && d->rev == d->censor && ((d->synced && M.moving) || (d->quant && M.deck >= 0 && D[M.deck].playing && D[M.deck].m > .5f))) {
       double e = phase_err(d, 1), f = fpb(d) / (d->mul > 0 ? 2 : 1); i64 at = d->pos;
       if (e < -.25 * f) e += f;               // a little late: start inside the beat; more: wait for the next one
-      if (d->synced) d->sp = d->speed;
+      bool lp = d->loop; if (d->synced) d->sp = d->speed;
       go(d, fr(d->pos) - e, false); if (e > 0) { d->mute_to = at; d->muted = true; }
-      d->corr = 0;
+      d->corr = 0; d->pofs = 0; d->loop = lp; if (d->ghost_on) d->ghost += d->pos - at;
     }
   }
   if (ok && d->synced && d->playing && d->m >= 1 && !d->touched && !d->glide && !d->stalled && !d->rev && !d->censor) {
@@ -279,9 +279,9 @@ static void block_sync(deck_t *d) {
         f32 x = (f32)wrap1((double)(e - d->pofs), period(d, q));
         d->estable = fabs_((f32)wrap1((double)(e - d->eprev), period(d, q))) < 100 ? d->estable + 1 : 0;
         if (d->estable > 5 && fabs_(x) > .02f * SR && d->quant && !d->cool && !d->ghost_on) {
-          double to = fr(d->pos) - (double)x; f32 po = d->pofs;
+          double to = fr(d->pos) - (double)x;
           if (d->loop) { double l = fr(d->b - d->a); if (to < fr(d->a)) to += l; else if (to >= fr(d->b)) to -= l; }
-          go(d, to, false); d->pofs = po; d->cool = 64; x = 0;
+          go(d, to, false); d->cool = 64; x = 0;
         }
         if (d->estable > 1) want = mx_clamp(-x / (.8f * SR), -.03f, .03f);
       }
@@ -304,17 +304,18 @@ static void step(deck_t *d, f32 *L, f32 *R) {
   else if (d->glide) { v = v0 + (fre - v0) * .035f; if (fabs_(fre - v) < .002f) { d->glide = false; v = fre; ghost_check(d); } }
   // may it move, may it sound
   bool move = d->m > 0 || d->touched || d->glide; i64 end = (i64)track_end(d) << 32;
-  if (move && t->state == TRK_LOADING) {      // wait at the loaded edge
+  bool loading = t->state == TRK_LOADING;
+  if (move && loading) {                      // wait at the loaded edge. The length may still be an underestimate, so the end counts only once the track is ready
     i64 edge = (i64)t->blocks_ready * BLK << 32, need = d->pos + (v > 0 ? qf(v * (SUB + FADE)) : 0) + ((i64)1700 << 32);
     if (d->loop && d->pos < d->b && need > d->b + ((i64)1700 << 32)) need = d->b + ((i64)1700 << 32);
-    d->stalled = edge < end && v >= 0 && need + (d->stalled ? (i64)(SR / 4) << 32 : 0) > edge;
+    d->stalled = v >= 0 ? need + (d->stalled ? (i64)(SR / 4) << 32 : 0) > edge : d->pos + ((i64)300 << 32) > edge; // backwards: only from beyond the edge
   } else d->stalled = false;
   if (d->stalled) move = false;
   if (move && !d->touched && !d->loop && !d->ghost_on) {
-    if (v > 0 && d->pos + qf(v * (FADE + SUB)) >= end) { halt(d); d->pos = d->rd = end; move = false; }
-    else if (v < 0 && d->pos <= qf(-v * (FADE + SUB))) { halt(d); d->pos = d->rd = 0; move = false; }
+    if (!loading && v > 0 && fre >= 0 && d->pos + qf(v * (FADE + SUB)) >= end) { halt(d); d->pos = d->rd = end; move = false; }
+    else if (v < 0 && fre <= 0 && d->pos <= qf(-v * (FADE + SUB))) { halt(d); d->pos = d->rd = 0; move = false; }
   }
-  if (d->muted && (!move || d->pos + qf(fabs_(v) * 64) >= d->mute_to)) d->muted = false;
+  if (d->muted && (d->touched || v < 0 || d->pos + qf(fabs_(v) * 64) >= d->mute_to)) d->muted = false;
   if (v0 == 0 && !d->touched && !d->glide) v0 = v; // an instant start loses no time
   bool on = move && !d->muted;
   if (was && !on) voice_off(d);
@@ -367,7 +368,9 @@ static void unload(deck_t *d) {               // the old audio is gone already: 
 }
 static bool sync_track(int i) {
   deck_t *d = &D[i]; track_t *t = loader_track(i); bool have = t && (t->state == TRK_READY || t->state == TRK_LOADING || (t->state == TRK_ERROR && t->blocks_ready));
-  if (d->loaded && (!have || t->generation != d->gen)) unload(d);
+  bool some = have && t->blocks_ready;        // the loader empties a track a moment before it raises the generation
+  if (d->loaded && (!have || t->generation != d->gen || (d->had && !some))) unload(d);
+  d->had = some;
   if (have && (!d->loaded || t->generation != d->gen)) { d->t = t; d->gen = t->generation; d->gt = mx_clamp(t->gain > 0 ? t->gain : 1, .1f, 4); }
   if (!have) d->t = NULL;
   return d->loaded = have;
@@ -432,11 +435,15 @@ void deck_cmd(int i, int op, int b, f32 f) {
   case C_PLAY: {
     bool want = b == 2 ? !d->playing || d->preview : b != 0; bool pv = d->preview; d->preview = false;
     if (want && !d->playing) {
-      if (d->t->state != TRK_LOADING && d->pos + ((i64)400 << 32) >= (i64)track_end(d) << 32) put(d, d->cue, false);
-      d->playing = true; if (d->m <= 0) d->align = d->quant || d->synced;
-    } else if (!want && (d->playing || pv)) { d->playing = false; d->align = false; }
+      if (d->t->state != TRK_LOADING && d->rev == d->censor && d->pos + ((i64)400 << 32) >= (i64)track_end(d) << 32) put(d, d->cue, false);
+      d->playing = true; if (d->m <= 0) { d->align = d->quant || d->synced; d->pofs = 0; }
+    } else if (!want && (d->playing || pv)) {
+      d->playing = false; d->align = false;
+      if (d->muted) { if (d->ghost_on) d->ghost += d->mute_to - d->pos; d->pos = d->rd = d->mute_to; d->muted = false; d->m = d->v = 0; } // nothing was heard yet
+    }
     break; }
   case C_CUE:
+    d->pofs = 0;
     if (b) {
       if (d->preview) break;
       if (d->playing || d->m > 0) { halt(d); put(d, d->cue, false); }
@@ -444,14 +451,14 @@ void deck_cmd(int i, int op, int b, f32 f) {
       else { d->cue = dclamp(snap(d, d->pos), 0, track_end(d)); put(d, d->cue, false); }
     } else if (d->preview) { halt(d); put(d, d->cue, false); }
     break;
-  case C_SEEK: put(d, (double)f, false); break;
+  case C_SEEK: d->pofs = 0; put(d, (double)f, false); break;
   case C_SEEK_REL: put(d, here + (double)f * F, false); break;
   case C_HOTCUE:
     if (b < 0 || b > 7) break;
     if (d->t->cue[b] == NO_CUE) d->t->cue[b] = (u32)dclamp(dround(snap(d, d->pos)), 0, track_end(d));
     else {
       double c = d->t->cue[b] > 1000000000u ? 0 : (double)d->t->cue[b]; bool q = d->quant && grid(d) && d->playing;
-      if (q) { double n = c + wrap1(beat_at(d, d->pos) - beat_at(d, qd(c)), 1) * F; put(d, n, false); } else put(d, c, true);
+      if (q) { double n = c + wrap1(beat_at(d, d->pos) - beat_at(d, qd(c)), 1) * F; put(d, n, false); } else { d->pofs = 0; put(d, c, true); }
     }
     break;
   case C_HOTCUE_CLEAR: if (b >= 0 && b < 8) d->t->cue[b] = NO_CUE; break;
@@ -466,7 +473,11 @@ void deck_cmd(int i, int op, int b, f32 f) {
       double len = here - fr(d->a); f32 n = 0; if (len <= 0) break;
       if (d->quant && grid(d)) { n = (f32)dround(len / F); if (n < 1) for (n = 1; n > 1.f / 32 && (double)n * F > len * 1.4; n *= .5f); if (n > 64) n = 64; len = (double)n * F; }
       set_loop(d, fr(d->a), len, n); ghost_check(d);
-    } else if (d->have_loop) { double a = fr(d->a); f32 n = d->loop_beats; put(d, a, true); d->loop = true; d->loop_beats = n; ghost_check(d); }
+    } else if (d->have_loop) {
+      double a = fr(d->a), len = fr(d->b - d->a); f32 n = d->loop_beats; bool q = d->quant && grid(d) && d->playing;
+      if (q) { double ph = wrap1(beat_at(d, d->pos) - beat_at(d, d->a), 1) * F; if (ph < 0) ph += F; a += ph - len * dfloor(ph / len); } // keeps the beat
+      put(d, a, !q); d->loop = true; d->loop_beats = n; ghost_check(d);
+    }
     break;
   case C_LOOP_BEATS:
     if (d->rolling) break;
@@ -485,10 +496,10 @@ void deck_cmd(int i, int op, int b, f32 f) {
   case C_ROLL:
     if (f > 0) {
       f = mx_clamp(f, 1.f / 32, 64);
-      if (!d->rolling) { ghost_begin(d); d->oloop = d->loop; d->oa = d->a; d->ob = d->b; d->obeats = d->loop_beats; unpre(d); d->loop = false; d->rolling = true; }
+      if (!d->rolling) { ghost_begin(d); d->oloop = d->loop; d->ohave = d->have_loop; d->oin = d->in_set; d->oa = d->a; d->ob = d->b; d->obeats = d->loop_beats; unpre(d); d->loop = false; d->rolling = true; }
       loop_beats(d, f);
     } else if (d->rolling) {
-      unpre(d); d->rolling = false; d->loop = d->have_loop = d->oloop; d->a = d->oa; d->b = d->ob; d->loop_beats = d->obeats;
+      unpre(d); d->rolling = false; d->loop = d->oloop; d->have_loop = d->ohave; d->in_set = d->oin; d->a = d->oa; d->b = d->ob; d->loop_beats = d->obeats;
       if (d->loop && d->ghost >= d->b) d->loop = false;
       d->ghost_on = false; go(d, fr(d->ghost), false); ghost_check(d);
     }
@@ -497,7 +508,7 @@ void deck_cmd(int i, int op, int b, f32 f) {
   case C_CENSOR: d->censor = b != 0; ghost_check(d); break;
   case C_TOUCH:
     if (b && !d->touched) { d->touched = true; d->glide = false; d->scr = 0; d->s1 = d->v; ghost_check(d); }
-    else if (!b && d->touched) { d->touched = false; d->glide = true; d->pofs = 0; d->estable = 0; }
+    else if (!b && d->touched) { d->touched = false; d->glide = true; if (!d->ghost_on) d->pofs = 0; d->estable = 0; }
     break;
   case C_GRID_SHIFT: d->t->beat0 = (i32)dclamp(d->t->beat0 + (double)f, -1e9, 1e9); break;
   case C_GRID_BPM:

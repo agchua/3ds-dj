@@ -41,7 +41,7 @@ extern "C" {
 #define MIDI_CHAR    "7772e5db-3868-4112-a1a9-f2669d106bf3"
 
 // types first: the Arduino IDE puts its own prototypes in front of the first function
-struct msg_t { uint16_t t; uint8_t n, b[3]; };   // one MIDI message, time in ms
+struct dongle_msg_t { uint16_t t; uint8_t n, b[3]; };   // one MIDI message, time in ms
 struct led_in { bool signal, carrier, bt, linked; uint32_t sinceNote, sinceToggle; };
 
 static adc_continuous_handle_t adc;
@@ -56,20 +56,22 @@ static BLEClient *client;
 static BLERemoteCharacteristic *synthChar;       // the synth's MIDI characteristic: we are the central
 static BLECharacteristic *ownChar;               // ours, for a phone or computer that connects to us
 static BLEServer *server;
-static uint32_t btHeld[16][4];                   // notes sounding on the Bluetooth side
+static uint32_t btHeld[16][4], btSent[16][4];    // on the Bluetooth side: notes sounding, notes that were ever switched on
+static volatile bool btDirty;                    // something got lost on the air: send a note off for everything that should be silent
+static volatile uint32_t phoneAt;                // when a phone connected, 0 = nothing to do
 
 // ------------------------------------------------------------------ receive: ADC -> decoder -> cable, copy to Bluetooth
-static void btQueue(const msg_t &m) {
+static bool droppable(const dongle_msg_t &m) { return m.b[0] == 0xF8 || ((m.b[0] & 0xF0) == 0x90 && m.b[2]); } // clock and note on
+static void btQueue(const dongle_msg_t &m) {
   if (!btOn || !(synthUp || phoneUp)) return;
-  bool droppable = m.b[0] == 0xF8 || ((m.b[0] & 0xF0) == 0x90 && m.b[2]);
-  if (droppable && uxQueueSpacesAvailable(outQ) < 24) return;          // a bad radio link: keep the room for note offs
-  xQueueSend(outQ, &m, 0);
+  if (droppable(m) && uxQueueSpacesAvailable(outQ) < 24) return;          // a bad radio link: keep the room for note offs
+  if (xQueueSend(outQ, &m, 0) != pdTRUE) btDirty = true;
 }
 static void midiByte(uint8_t b) {
-  static msg_t m; static uint8_t need;
+  static dongle_msg_t m; static uint8_t need;
   Serial1.write(b);
   uint16_t now = (uint16_t)millis();
-  if (b >= 0xF8) { msg_t r = { now, 1, { b, 0, 0 } }; btQueue(r); return; } // may stand in the middle of another message
+  if (b >= 0xF8) { dongle_msg_t r = { now, 1, { b, 0, 0 } }; btQueue(r); return; } // may stand in the middle of another message
   if (b & 0x80) { m.n = 0; need = (b & 0xE0) == 0xC0 || b == 0xF1 || b == 0xF3 ? 2 : 3; } // the decoder always sends the status byte
   else if (!m.n) return;
   m.b[m.n++] = b;
@@ -79,7 +81,11 @@ static void rxBlock() {
   static uint8_t raw[FRAME * SOC_ADC_DIGI_RESULT_BYTES]; static uint16_t s[FRAME];
   static uint32_t count, since, last; static bool first = true;
   uint32_t got = 0;
-  if (adc_continuous_read(adc, raw, sizeof raw, &got, 100) != ESP_OK) return;
+  if (adc_continuous_read(adc, raw, sizeof raw, &got, 20) != ESP_OK) {   // no samples: let the decoder see silence, so that it ends the notes
+    for (uint16_t &x : s) x = 2048;
+    front_run(&front, &rx, s, FRAME); for (int b; (b = brx_get(&rx)) >= 0;) midiByte((uint8_t)b);
+    first = true; vTaskDelay(1); return;
+  }
   int n = 0;
   for (uint32_t i = 0; i + SOC_ADC_DIGI_RESULT_BYTES <= got; i += SOC_ADC_DIGI_RESULT_BYTES) {
     const adc_digi_output_data_t *p = (const adc_digi_output_data_t *)&raw[i];
@@ -108,39 +114,63 @@ static bool adcBegin() {
 }
 
 // ------------------------------------------------------------------ Bluetooth: send
-static void btPacket(uint8_t *p, int n) {
+static bool synthWrite(uint8_t *p, int n) {      // false = no free buffer. The lock is given back between tries, so that a dead link can be closed
   xSemaphoreTake(linkMx, portMAX_DELAY);
-  if (synthUp && synthChar) {
-    bool rsp = !synthChar->canWriteNoResponse();
-    for (int i = 0; i < 6 && !synthChar->writeValue(p, n, rsp); i++) vTaskDelay(pdMS_TO_TICKS(5)); // false = no free buffer
-  }
+  bool ok = !synthUp || !synthChar || synthChar->writeValue(p, n, !synthChar->canWriteNoResponse());
   xSemaphoreGive(linkMx);
-  if (phoneUp) { ownChar->setValue(p, n); ownChar->notify(); }
+  return ok;
+}
+static void btPacket(uint8_t *p, int n) {
+  if (phoneUp) { ownChar->setValue(p, n); ownChar->notify(); ownChar->setValue(p, 0); } // the standard wants an empty answer to a read
+  int tries = 0;
+  while (!synthWrite(p, n)) {                    // meanwhile the queue drops clocks and note ons and keeps the note offs
+    if (++tries == 1000) { btDirty = true; return; }  // 5 s, longer than a dead link lives
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
 }
 // Packet: header (time bits 12-7), then for every message: time bits 6-0, status, data. 20 bytes fit every connection.
 static void btSend(uint32_t wait) {
-  msg_t m; if (xQueueReceive(outQ, &m, wait) != pdTRUE) return;
-  uint8_t p[20]; int n = 0; p[n++] = 0x80 | (m.t >> 7 & 0x3F);
-  for (;;) {
+  dongle_msg_t m; uint8_t p[20]; int n = 0; uint16_t last = 0;
+  while (n + 4 <= (int)sizeof p && xQueueReceive(outQ, &m, wait) == pdTRUE) {
+    wait = 0; uint16_t now = (uint16_t)millis(), t = m.t;
+    if ((uint16_t)(now - t) > 100) { if (droppable(m)) continue; t = now; }  // the radio was blocked: no late notes, but every note off
+    if (n && (int16_t)(t - last) < 0) t = last;                              // times in a packet never go backwards
     uint8_t c = m.b[0] & 15, k = m.b[0] >> 4; uint32_t bit = 1u << (m.b[1] & 31);
-    if (k == 9 && m.b[2]) btHeld[c][m.b[1] >> 5] |= bit; else if (k == 9 || k == 8) btHeld[c][m.b[1] >> 5] &= ~bit;
-    p[n++] = 0x80 | (m.t & 0x7F); for (int i = 0; i < m.n; i++) p[n++] = m.b[i];
-    if (n + 4 > (int)sizeof p || xQueueReceive(outQ, &m, 0) != pdTRUE) break;
+    if (k == 9 && m.b[2]) { btHeld[c][m.b[1] >> 5] |= bit; btSent[c][m.b[1] >> 5] |= bit; } else if (k == 9 || k == 8) btHeld[c][m.b[1] >> 5] &= ~bit;
+    if (!n) p[n++] = 0x80 | (t >> 7 & 0x3F);
+    p[n++] = 0x80 | (t & 0x7F); for (int i = 0; i < m.n; i++) p[n++] = m.b[i];
+    last = t;
   }
-  btPacket(p, n);
+  if (n) btPacket(p, n);
 }
-static void btSilence() {                        // before Bluetooth goes off: no note may keep sounding
-  uint16_t now = (uint16_t)millis();
-  for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) if (btHeld[c][k >> 5] >> (k & 31) & 1) {
-    uint8_t p[5] = { (uint8_t)(0x80 | (now >> 7 & 0x3F)), (uint8_t)(0x80 | (now & 0x7F)), (uint8_t)(0x90 | c), (uint8_t)k, 0 };
-    btPacket(p, 5);
+static void btOffs(const uint32_t set[16][4]) {  // a note off for every note in the set, four to a packet
+  uint8_t p[17]; int n = 0;
+  for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) if (set[c][k >> 5] >> (k & 31) & 1) {
+    uint16_t now = (uint16_t)millis(); static uint8_t lo;
+    if (!n) { p[n++] = 0x80 | (now >> 7 & 0x3F); lo = 0x80 | (now & 0x7F); }
+    p[n++] = lo; p[n++] = 0x90 | c; p[n++] = k; p[n++] = 0;
+    if (n == sizeof p) { btPacket(p, n); n = 0; }
   }
-  memset(btHeld, 0, sizeof btHeld);
+  if (n) btPacket(p, n);
+}
+static void btSilence() { btOffs(btHeld); memset(btHeld, 0, sizeof btHeld); }  // before Bluetooth goes off: no note may keep sounding
+static void btRepair() {                         // after a lost link or a full queue. rx.held = what the console holds right now
+  static uint32_t keep[16][4], set[16][4];
+  btDirty = false;
+  for (int c = 0; c < 16; c++) for (int w = 0; w < 4; w++) { keep[c][w] = rx.held[c][w]; set[c][w] = btSent[c][w] & ~keep[c][w]; }
+  btOffs(set);
+  if (btDirty) return;                           // did not get through: again next time
+  for (int c = 0; c < 16; c++) for (int w = 0; w < 4; w++) { btHeld[c][w] &= keep[c][w]; btSent[c][w] &= keep[c][w]; }
+}
+static void sendStep(uint32_t wait) {
+  btSend(wait);
+  if (phoneAt && millis() - phoneAt > 2000) { phoneAt = 0; btDirty = true; }   // by now the phone has subscribed
+  if (btDirty && btOn && (synthUp || phoneUp) && !uxQueueMessagesWaiting(outQ)) btRepair();
 }
 static void sendTask(void *) {
   bool was = false;
   for (;;) {
-    btSend(pdMS_TO_TICKS(50));
+    sendStep(pdMS_TO_TICKS(50));
     bool up = btOn && (synthUp || phoneUp);
     if (was && !btOn) btSilence();               // linkStep waits 300 ms before it hangs up
     was = up;
@@ -149,7 +179,7 @@ static void sendTask(void *) {
 
 // ------------------------------------------------------------------ Bluetooth: find the synth and stay connected
 class PhoneEvents : public BLEServerCallbacks {
-  void onConnect(BLEServer *) override { phoneUp = true; }
+  void onConnect(BLEServer *) override { phoneAt = millis() | 1; phoneUp = true; }
   void onDisconnect(BLEServer *) override { phoneUp = false; advertise = true; }
 };
 static void synthNotify(BLERemoteCharacteristic *, uint8_t *, size_t, bool) {} // what the synth sends is not needed
@@ -168,6 +198,7 @@ static void btBegin() {
 }
 // 0 = not a candidate. Name first, then signal strength.
 static int score(bool midi, String name, int rssi) {
+  if (name == OWN_NAME) return 0;                // a second dongle
   name.toLowerCase(); String want = SYNTH_NAME; want.toLowerCase();
   if (want.length()) return name.indexOf(want) >= 0 ? 1000 + rssi : 0;
   bool fm1 = name.indexOf("fm-1") >= 0 || name.indexOf("fm1") >= 0 || name.indexOf("m-vave") >= 0;
@@ -184,7 +215,7 @@ static bool synthConnect(BLEAdvertisedDevice &dev) {
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 3, 13)
   client->updateConnParams(6, 12, 0, 400);       // 7.5 to 15 ms between packets, 4 s until a dead link counts as lost
 #endif
-  xSemaphoreTake(linkMx, portMAX_DELAY); synthChar = c; synthUp = true; xSemaphoreGive(linkMx);
+  xSemaphoreTake(linkMx, portMAX_DELAY); synthChar = c; synthUp = btDirty = true; xSemaphoreGive(linkMx);
   return true;
 }
 static void synthDrop() { xSemaphoreTake(linkMx, portMAX_DELAY); synthUp = false; synthChar = nullptr; xSemaphoreGive(linkMx); }
@@ -241,7 +272,7 @@ void setup() {
 #endif
   Serial1.begin(31250, SERIAL_8N1, -1, PIN_TX);
   prefs.begin("dongle"); btOn = prefs.getBool("bt", false);
-  outQ = xQueueCreate(96, sizeof(msg_t)); linkMx = xSemaphoreCreateMutex();
+  outQ = xQueueCreate(96, sizeof(dongle_msg_t)); linkMx = xSemaphoreCreateMutex();
   brx_init(&rx); front_init(&front, ADC_RATE);
   if (!adcBegin()) for (;;) { Serial.println("ADC did not start"); delay(1000); }
   xTaskCreate(rxTask, "rx", 4096, nullptr, 18, nullptr);     // above everything but the Bluetooth stack; under a tenth of the CPU

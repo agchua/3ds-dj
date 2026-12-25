@@ -11,7 +11,9 @@
 #define RIN 1152                        // most input frames per resampler call
 #define MAXT 104                        // taps at 96 kHz
 #define NPH 128                         // filter phases, linear interpolation between them
+#ifndef QUIET_US                        // the test proves with 0 that it can see torn audio
 #define QUIET_US 30000
+#endif
 #define SLICE_US 20000
 #define ANYLEN 0xFFFFFFFFu
 
@@ -30,7 +32,8 @@ typedef struct {                        // windowed sinc, polyphase
 } rs_t;
 
 typedef struct {
-  int phase, next, fd; bool published, need_ana, full, eof;
+  int phase, next, fd; bool published, need_ana, full, eof, rerr;
+  f32 bpm0; i32 beat0;                  // the grid as this job last wrote it: anything else in the track is the user's correction
   char path[256]; meta_t m;
   u32 fpos, fend, astart; int ip, il;   // next file offset, end of audio, start of audio; read position and fill of ib
   u32 wave_off, audio_off, blocks, wave_done; // .djt
@@ -48,12 +51,18 @@ static job_t *job[NDECK];
 static req_t req[NDECK][4];
 static volatile u32 ticket[NDECK], save_req[NDECK];
 static u32 seen[NDECK], turn;
+static bool grid_ok[NDECK], again[NDECK]; // the track's analysis values are final; cues were saved before that, save once more at the end
 
 // ------------------------------------------------------------------ small helpers
 static u64 udiv64(u64 n, u32 d) { u64 q = 0, r = 0; for (int i = 63; i >= 0; i--) { r = r << 1 | (n >> i & 1); q <<= 1; if (r >= d) { r -= d; q |= 1; } } return q; }
 static u32 muldiv(u32 a, u32 b, u32 d) { u64 q = d ? udiv64((u64)a * b, d) : 0; return q > 0xFFFFFFFEu ? 0xFFFFFFFEu : (u32)q; }
 static u32 le32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
 static u32 be32(const u8 *p) { return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+static i32 rd(int fd, u32 off, void *buf, u32 n) { // hal_read may hand out less than asked for: go on until it is all there or the file ends
+  u32 got = 0;
+  while (got < n) { i32 k = hal_read(fd, off + got, (u8 *)buf + got, n - got); if (k < 0 && !got) return k; if (k <= 0) break; got += (u32)k; }
+  return (i32)got;
+}
 static u32 umin(u32 a, u32 b) { return a < b ? a : b; }
 static bool sane(f32 x, f32 lo, f32 hi) { return x >= lo && x <= hi; } // false for NaN
 
@@ -173,7 +182,9 @@ static void rs_run(int d, job_t *j, const i16 *lr, int n) { // lr NULL = silence
 static void analysis(int d, job_t *j, u32 frames) {
   track_t *t = &trk[d]; f32 bpm = 0, gain = 1; i32 beat0 = 0; u8 key = 255, energy = 0;
   ana_finish(j->ana, frames, &bpm, &beat0, &key, &energy, &gain);
-  t->beat0 = beat0; t->key = key; t->energy = energy; t->gain = gain; hal_dmb(); t->bpm = bpm;
+  t->key = key; t->energy = energy; t->gain = gain;
+  if (t->bpm != j->bpm0 || t->beat0 != j->beat0) return;  // tapped or shifted by the user meanwhile: keep it
+  t->beat0 = j->beat0 = beat0; hal_dmb(); t->bpm = j->bpm0 = bpm;
 }
 static bool put_block(int d, job_t *j) { // pcm_out is full
   track_t *t = &trk[d]; j->bn = 0;
@@ -202,7 +213,7 @@ static void flush_save(int d) {
   if (!save_req[d]) return;
   save_req[d] = 0; hal_dmb();
   if (!t->path[0] || (t->state != TRK_READY && t->state != TRK_LOADING)) return;
-  memset(&c, 0, sizeof c); c.magic = CUE_MAGIC; c.version = 1; c.flags = t->state == TRK_READY;
+  memset(&c, 0, sizeof c); c.magic = CUE_MAGIC; c.version = 1; c.flags = grid_ok[d]; again[d] = !grid_ok[d];
   memcpy(c.cue, t->cue, sizeof c.cue); c.bpm = t->bpm; c.beat0 = t->beat0; c.gain = t->gain; c.key = t->key; c.energy = t->energy;
   side_path(p, t->path);
   int fd = hal_open(p, 1);
@@ -217,7 +228,7 @@ static void clean(meta_t *m) { // values out of files are not trusted
 static void load_side(job_t *j) {
   char p[264]; cue_file c; side_path(p, j->path);
   int fd = hal_open(p, 0); if (fd < 0) return;
-  i32 n = hal_read(fd, 0, &c, sizeof c); hal_close(fd);
+  i32 n = rd(fd, 0, &c, sizeof c); hal_close(fd);
   if (n != sizeof c || c.magic != CUE_MAGIC || c.version != 1) return;
   memcpy(j->m.cue, c.cue, sizeof c.cue);
   if (c.flags & 1) { j->m.bpm = c.bpm; j->m.beat0 = c.beat0; j->m.gain = c.gain; j->m.key = c.key; j->m.energy = c.energy; j->m.analysed = true; }
@@ -230,6 +241,7 @@ static void publish(int d, job_t *j, int state, const char *err) {
   t->frames = umin(m->frames, t->cap_blocks * BLK); t->bpm = m->bpm; t->beat0 = m->beat0; t->key = m->key; t->energy = m->energy; t->gain = m->gain;
   memcpy(t->title, m->title, 64); memcpy(t->artist, m->artist, 64); memcpy(t->path, j->path, 256); memcpy(t->cue, m->cue, sizeof t->cue);
   sx_copy(t->error, err, sizeof t->error); hal_dmb();
+  j->bpm0 = m->bpm; j->beat0 = m->beat0; grid_ok[d] = !j->need_ana; again[d] = false;
   t->generation++; hal_dmb(); j->published = true;
 }
 static void stop(job_t *j) { if (j->fd >= 0) hal_close(j->fd); j->fd = -1; j->phase = J_IDLE; }
@@ -243,15 +255,17 @@ static void finish(int d, job_t *j, u32 frames) {
   track_t *t = &trk[d];
   if (!frames || !j->blk) { fail(d, j, "no audio in this file"); return; }
   if (j->need_ana) analysis(d, j, frames);
+  grid_ok[d] = true; if (again[d]) { again[d] = false; save_req[d] = 1; }
   t->frames = frames;
   for (int i = 0; i < 8; i++) if (t->cue[i] >= frames) t->cue[i] = NO_CUE;
   if (j->full) sx_copy(t->error, "end cut off: track too long", sizeof t->error); // a note; the state is still READY
+  else if (j->rerr) sx_copy(t->error, "read error: the end is missing", sizeof t->error);
   hal_dmb(); t->state = TRK_READY; stop(j);
 }
 static void begin(int d, job_t *j) { // j->path is new
   stop(j);
   if (!j->path[0]) { memset(&j->m, 0, sizeof j->m); j->m.key = 255; for (int i = 0; i < 8; i++) j->m.cue[i] = NO_CUE; publish(d, j, TRK_EMPTY, ""); return; }
-  j->published = j->need_ana = j->full = j->eof = false;
+  j->published = j->need_ana = j->full = j->eof = j->rerr = false;
   memset(&j->m, 0, sizeof j->m); j->m.gain = 1; j->m.key = 255; for (int i = 0; i < 8; i++) j->m.cue[i] = NO_CUE;
   j->ip = j->il = 0; j->blk = 0; j->bn = 0; j->out_lim = ANYLEN; j->next_guess = 10 * SR / BLK;
   j->skip = 0; j->limit = ANYLEN; j->in = 0; j->nmp3 = 0; j->counted = false; j->wave_done = 0;
@@ -260,7 +274,7 @@ static void begin(int d, job_t *j) { // j->path is new
 }
 static void go(int d, job_t *j, int phase) { // header understood: hand the deck over, then wait
   if (!j->m.title[0]) title_from_path(j->m.title, 64, j->path);
-  j->need_ana = phase != J_WAVE; load_side(j);
+  j->need_ana = phase != J_WAVE; flush_save(d); load_side(j); // the same track may be loaded again with cues not yet written
   if (j->m.analysed) j->need_ana = false;
   if (phase != J_WAVE) { ana_init(j->ana); if (j->rate != SR) rs_init(&j->rs, j->rate); }
   if (!trk[d].cap_blocks) { fail(d, j, "no memory for this deck"); return; }
@@ -271,7 +285,8 @@ static void go(int d, job_t *j, int phase) { // header understood: hand the deck
 static bool fill(job_t *j) { // tops up ib, true when something was added
   if (j->ip) { memmove(j->ib, j->ib + j->ip, (size_t)(j->il - j->ip)); j->il -= j->ip; j->ip = 0; }
   u32 n = umin((u32)(IBUF - j->il), j->fend - j->fpos);
-  i32 r = n ? hal_read(j->fd, j->fpos, j->ib + j->il, n) : 0;
+  i32 r = n ? rd(j->fd, j->fpos, j->ib + j->il, n) : 0;
+  if (r < 0 || (u32)r < n) j->rerr = true;                // the file's size promised more
   if (r <= 0) { if (IBUF > j->il) j->eof = true; return false; }
   j->il += r; j->fpos += (u32)r; return true;
 }
@@ -281,7 +296,7 @@ typedef struct { int fd; u32 off, end; int n, i; bool un; u8 last, buf[256]; } t
 static int tag_byte(tagr *r) { // -1 at the end; removes the unsynchronisation zeros when r->un
   for (;;) {
     if (r->i >= r->n) {
-      i32 n = r->off < r->end ? hal_read(r->fd, r->off, r->buf, umin(sizeof r->buf, r->end - r->off)) : 0;
+      i32 n = r->off < r->end ? rd(r->fd, r->off, r->buf, umin(sizeof r->buf, r->end - r->off)) : 0;
       if (n <= 0) return -1;
       r->off += (u32)n; r->n = n; r->i = 0;
     }
@@ -299,7 +314,7 @@ static int tag_get(tagr *r, u8 *d, int n) { int i = 0; for (int b; i < n && (b =
 static u32 syncsafe(const u8 *p) { return (u32)(p[0] & 127) << 21 | (p[1] & 127) << 14 | (p[2] & 127) << 7 | (p[3] & 127); }
 static u32 id3v2(int fd, u32 at, u32 size, meta_t *m) { // returns the tag's length in bytes, 0 = no tag
   u8 h[10], t[400];
-  if (at >= size || hal_read(fd, at, h, 10) != 10 || h[0] != 'I' || h[1] != 'D' || h[2] != '3' || h[3] == 0xFF || ((h[6] | h[7] | h[8] | h[9]) & 0x80)) return 0;
+  if (at >= size || rd(fd, at, h, 10) != 10 || h[0] != 'I' || h[1] != 'D' || h[2] != '3' || h[3] == 0xFF || ((h[6] | h[7] | h[8] | h[9]) & 0x80)) return 0;
   int v = h[3]; u32 len = syncsafe(h + 6), total = len + 10 + (v == 4 && h[5] & 0x10 ? 10 : 0);
   if (v < 2 || v > 4 || (v == 2 && h[5] & 0x40)) return total;
   tagr r = { .fd = fd, .off = at + 10, .end = umin(size, at + 10 + len), .un = v < 4 && h[5] & 0x80 };
@@ -336,21 +351,22 @@ static void open_djt(int d, job_t *j, const djt_header *h, u32 size) {
 }
 static void step_wave(int d, job_t *j) {
   track_t *t = &trk[d]; u32 k = umin(j->blocks - j->wave_done, 8192);
-  i32 n = hal_read(j->fd, j->wave_off + j->wave_done * 4, t->wave + j->wave_done, k * 4);
+  i32 n = rd(j->fd, j->wave_off + j->wave_done * 4, t->wave + j->wave_done, k * 4);
   if (n < 4) { fail(d, j, "read error"); return; }
   j->wave_done += (u32)n / 4; hal_dmb(); t->wave_ready = j->wave_done;
   if (j->wave_done >= j->blocks) j->phase = J_BLOCKS;
 }
 static void step_blocks(int d, job_t *j) {
   track_t *t = &trk[d]; u32 k = umin(j->blocks - j->blk, 124);
-  i32 n = hal_read(j->fd, j->audio_off + j->blk * ADPCM_BLOCK, t->audio + j->blk * ADPCM_BLOCK, k * ADPCM_BLOCK);
+  i32 n = rd(j->fd, j->audio_off + j->blk * ADPCM_BLOCK, t->audio + j->blk * ADPCM_BLOCK, k * ADPCM_BLOCK);
   if (n >= ADPCM_BLOCK) { j->blk += (u32)n / ADPCM_BLOCK; hal_dmb(); t->blocks_ready = j->blk; }
+  if (n < ADPCM_BLOCK) j->rerr = true;
   if (n < ADPCM_BLOCK || j->blk >= j->blocks) finish(d, j, umin(j->m.frames, j->blk * BLK));
 }
 
 // ------------------------------------------------------------------ .wav
 static void riff_info(int fd, u32 at, u32 n, meta_t *m) {
-  u8 b[1024]; i32 got = hal_read(fd, at, b, umin(n, sizeof b));
+  u8 b[1024]; i32 got = rd(fd, at, b, umin(n, sizeof b));
   if (got < 4 || memcmp(b, "INFO", 4)) return;
   for (u32 o = 4; o + 8 < (u32)got;) {
     u32 k = le32(b + o + 4), room = (u32)got - o - 8;
@@ -363,11 +379,11 @@ static void riff_info(int fd, u32 at, u32 n, meta_t *m) {
 static void open_mp3(job_t *j, u32 from, u32 end) { j->fpos = j->astart = from; j->fend = end; j->ip = j->il = 0; j->eof = false; j->phase = J_SCAN; }
 static void open_wav(int d, job_t *j, u32 size) {
   u32 at = 12, data = 0, dlen = 0; u8 h[8], f[40]; int fmt = -1, bits = 0, align = 0;
-  for (int i = 0; i < 256 && size - at > 8 && hal_read(j->fd, at, h, 8) == 8; i++) {
+  for (int i = 0; i < 256 && size - at > 8 && rd(j->fd, at, h, 8) == 8; i++) {
     u32 n = le32(h + 4), body = at + 8, room = size - body;
     if (!memcmp(h, "fmt ", 4) && n >= 16) {
       memset(f, 0, sizeof f);
-      if (hal_read(j->fd, body, f, umin(n, sizeof f)) < 16) break;
+      if (rd(j->fd, body, f, umin(n, sizeof f)) < 16) break;
       fmt = f[0] | f[1] << 8; j->ch = f[2] | f[3] << 8; j->rate = le32(f + 4); align = f[12] | f[13] << 8; bits = f[14] | f[15] << 8;
       if (fmt == 0xFFFE) fmt = n >= 26 ? f[24] | f[25] << 8 : -1;
     } else if (!memcmp(h, "data", 4) && !data) { data = body; dlen = n && n < room ? n : room; if (!n) break; } // 0 or too long: written by a stream, goes to the end
@@ -376,7 +392,7 @@ static void open_wav(int d, job_t *j, u32 size) {
     if (n >= room) break;
     at = body + n;
     if (n & 1) { // the pad byte is missing in some files: then a chunk name follows at once
-      bool name = hal_read(j->fd, at, h, 4) == 4; for (int k = 0; k < 4; k++) name = name && h[k] >= 32 && h[k] < 127;
+      bool name = rd(j->fd, at, h, 4) == 4; for (int k = 0; k < 4; k++) name = name && h[k] >= 32 && h[k] < 127;
       if (!name) at++;
     }
   }
@@ -485,7 +501,7 @@ static void step_end(int d, job_t *j) { // push out the filter's tail, pad the l
   u32 cap = trk[d].cap_blocks * BLK, want = umin(j->rate == SR ? j->in : muldiv(j->in, SR, j->rate), cap); j->out_lim = want;
   if (j->rate != SR) for (int i = 0; i < 8 && !j->full && j->blk * BLK + (u32)j->bn < want; i++) rs_run(d, j, NULL, MAXT);
   while (j->bn && !j->full) put_frame(d, j, zero[0], zero[1]);
-  if (j->full && j->in && muldiv(j->in, SR, j->rate) <= cap && j->eof) j->full = false; // fitted exactly
+  if (j->full && j->in && muldiv(j->in, SR, j->rate) <= cap && (j->in >= j->limit || (j->fpos >= j->fend && j->il - j->ip < 32))) j->full = false; // fitted exactly
   finish(d, j, umin(want, j->blk * BLK));
 }
 
@@ -493,20 +509,23 @@ static void step_end(int d, job_t *j) { // push out the filter's tail, pad the l
 static void step_open(int d, job_t *j) {
   union { djt_header d; u8 b[512]; } h; memset(&h, 0, sizeof h);
   if ((j->fd = hal_open(j->path, 0)) < 0) { fail(d, j, "cannot open this file"); return; }
-  u32 size = hal_size(j->fd); i32 n = hal_read(j->fd, 0, &h, sizeof h);
+  u32 size = hal_size(j->fd); i32 n = rd(j->fd, 0, &h, sizeof h);
   if (n < 12) { fail(d, j, n < 0 ? "read error" : "file is empty"); return; }
   if (h.d.magic == DJT_MAGIC) { if (n < (i32)sizeof h) fail(d, j, "damaged djt file"); else open_djt(d, j, &h.d, size); return; }
   if ((!memcmp(h.b, "RIFF", 4) || !memcmp(h.b, "RF64", 4)) && !memcmp(h.b + 8, "WAVE", 4)) { open_wav(d, j, size); return; }
   if (memcmp(h.b, "ID3", 3) && !sx_ends(j->path, ".mp3")) { fail(d, j, "not a djt, wav or mp3 file"); return; }
   u32 at = 0, end = size, k; u8 t[128];
   for (int i = 0; i < 4 && at < size && (k = id3v2(j->fd, at, size, &j->m)); i++) at = k > size - at ? size : at + k;
-  if (end - at > 128 && hal_read(j->fd, end - 128, t, 128) == 128 && !memcmp(t, "TAG", 3)) {
+  if (end - at > 128 && rd(j->fd, end - 128, t, 128) == 128 && !memcmp(t, "TAG", 3)) {
     end -= 128;
     if (!j->m.title[0]) set_text(j->m.title, 64, t + 3, 30, 3);
     if (!j->m.artist[0]) set_text(j->m.artist, 64, t + 33, 30, 3);
   }
-  if (end - at > 32 && hal_read(j->fd, end - 32, t, 32) == 32 && !memcmp(t, "APETAGEX", 8)) { k = le32(t + 12); if (k >= 32 && k < end - at) end -= k; }
+  if (end - at > 32 && rd(j->fd, end - 32, t, 32) == 32 && !memcmp(t, "APETAGEX", 8)) { k = le32(t + 12); if (k >= 32 && k < end - at) end -= k; }
   open_mp3(j, at, end);
+}
+static bool waiting(const job_t *j) { // nothing to do but wait; false when the time is over, so that the other deck's load cannot hold this one up
+  return j->phase == J_WAIT && !(j->next != J_WAVE && j->rate != SR && j->rs.built <= NPH) && hal_us() - j->quiet < QUIET_US;
 }
 static void step(int d, job_t *j) {
   switch (j->phase) {
@@ -514,7 +533,7 @@ static void step(int d, job_t *j) {
   case J_SCAN: step_scan(d, j); break;
   case J_WAIT: // the filter table is made meanwhile; it does not touch the deck buffer
     if (j->next != J_WAVE && j->rate != SR && j->rs.built <= NPH) rs_build(&j->rs);
-    else if (hal_us() - j->quiet >= QUIET_US || ++j->quiet_n > 1u << 24) j->phase = j->next; // the count is for a clock that stands still
+    else if (!waiting(j) || ++j->quiet_n > 1u << 24) j->phase = j->next; // the count is for a clock that stands still
     break;
   case J_WAVE: step_wave(d, j); break;
   case J_BLOCKS: step_blocks(d, j); break;
@@ -523,7 +542,6 @@ static void step(int d, job_t *j) {
   case J_END: step_end(d, j); break;
   }
 }
-static bool waiting(const job_t *j) { return j->phase == J_WAIT && !(j->next != J_WAVE && j->rate != SR && j->rs.built <= NPH); }
 static void pick_up(int d) {
   u32 k = ticket[d]; if (k == seen[d]) return;
   req_t *q = &req[d][k & 3]; job_t *j = job[d];
@@ -534,8 +552,11 @@ static void pick_up(int d) {
 }
 bool loader_poll(void) {
   u64 t0 = hal_us(), now = t0, last; bool pending = false;
+  for (int d = 0; d < NDECK; d++) if (!job[d]) {            // the arena was too small at the start
+    for (int k = 0; k < NDECK; k++) if (ticket[k] != seen[k]) { seen[k] = ticket[k]; sx_copy(trk[k].error, "not enough memory", sizeof trk[k].error); trk[k].state = TRK_ERROR; trk[k].generation++; }
+    return false;
+  }
   for (int d = 0; d < NDECK; d++) {
-    if (!job[d]) return false;
     flush_save(d); pick_up(d); pending |= ticket[d] != seen[d];
   }
   int d = turn++ & 1;
@@ -551,7 +572,7 @@ void loader_init(u32 bytes_per_deck) {
     track_t *t = &trk[d]; job_t *j = arena_alloc(sizeof *j, 8);
     memset(t, 0, sizeof *t); t->key = 255; t->gain = 1; for (int i = 0; i < 8; i++) t->cue[i] = NO_CUE;
     if (j) { memset(j, 0, sizeof *j); j->fd = -1; j->ana = arena_alloc(ana_state_size(), 8); j->mp3 = arena_alloc(mp3_state_size(), 8); if (!j->ana || !j->mp3) j = NULL; }
-    job[d] = j; seen[d] = ticket[d] = save_req[d] = 0;
+    job[d] = j; seen[d] = ticket[d] = save_req[d] = 0; grid_ok[d] = again[d] = false;
     u32 n = bytes_per_deck / (ADPCM_BLOCK + sizeof(wave_pt));
     t->audio = arena_alloc(n * ADPCM_BLOCK, 32); t->wave = arena_alloc(n * (u32)sizeof(wave_pt), 32);
     t->cap_blocks = t->audio && t->wave ? n : 0;

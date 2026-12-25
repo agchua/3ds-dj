@@ -21,8 +21,9 @@ unsigned short sim_adc(void) {
   v *= sim.peak * (sim.invert ? -1 : 1);
   h1 = (1 - 2 * M_PI * 20 / sim.rate) * (h1 + v - x1); x1 = v;       // the console's own output capacitor
   h2 = (1 - 2 * M_PI * 265 / sim.rate) * (h2 + h1 - x2); x2 = h1;    // 100 nF into 1k + (10k || 10k)
-  float g = 0; for (int i = 0; i < 6; i++) g += mx_randf(&rnd);
-  double u = (1.65 + h2 * 5 / 6 + .004 * sin(2 * M_PI * 60 * (double)sim.samples / sim.rate)) / 2.9 * 4096 + sim.noise * g * .7071;
+  double u_hum; float g = 0; for (int i = 0; i < 6; i++) g += mx_randf(&rnd);
+  if (sim.hum > 0) { double w = 2 * M_PI * 60 * (double)sim.samples / sim.rate; u_hum = sim.hum * (sin(w) + .3 * sin(3 * w) + .1 * sin(25 * w)); } else u_hum = 0;
+  double u = (1.65 + u_hum + h2 * 5 / 6 + .004 * sin(2 * M_PI * 60 * (double)sim.samples / sim.rate)) / 2.9 * 4096 + sim.noise * g * .7071;
   return (unsigned short)(u < 0 ? 0 : u > 4095 ? 4095 : u);
 }
 void sim_note(int part, int note, float vel) { midi_note(part, note, vel, 0); }

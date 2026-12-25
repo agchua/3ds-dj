@@ -51,10 +51,10 @@ static void glow(surf_t *s, int cx, int cy, int r, col c, f32 k) { // additive l
   if (k <= 0.02f) return;
   u16 rm[17]; for (int i = 0; i <= 16; i++) rm[i] = c5(cs(c, k * i / 16.0f)); int r2 = r * r, iv = 65280 / r2; for (int dx = -r; dx <= r; dx++) { int x = cx + dx; if ((unsigned)x >= (unsigned)s->w) continue; int hh = (int)mx_sqrt((f32)(r2 - dx * dx)), y0 = cy - hh, y1 = cy + hh; if (y0 < 0) y0 = 0; if (y1 > s->h - 1) y1 = s->h - 1; u16 *o = s->px + x * s->h + s->h - 1 - y0; for (int y = y0; y <= y1; y++, o--) { int dy = y - cy, q = (r2 - dx * dx - dy * dy) * iv >> 8; if (q > 0) *o = ad5(*o, rm[(q * q + 2048) >> 12]); } } }
 static void bgc(surf_t *s, const u16 *bg, int sh) { if (!sh) { memcpy(s->px, bg, NPX * 2); return; } for (int x = 0; x < W; x++) memcpy(s->px + x * H, bg + mx_iclamp(x - sh, 0, W - 1) * H, H * 2); }
-// 200x120 picture (same column order) to the full screen with linear interpolation; scan > 0 darkens every second row
+// 200x120 picture (same column order) to the full screen with linear interpolation; scan: every second row is the same picture row, darker
 static void up2(surf_t *s, const u16 *src, int sh, int scan) {
-  for (int x = 0; x < 200; x++) { int sx = mx_iclamp(x - (sh >> 1), 0, 199); const u16 *a = src + sx * 120, *b = src + (sx < 199 ? sx + 1 : sx) * 120; wd *o = (wd *)(s->px + x * 2 * H), *o2 = o + 120; u32 p = a[0], r = b[0];
-    for (int y = 0; y < 120; y++) { u32 q = a[y < 119 ? y + 1 : y], t = b[y < 119 ? y + 1 : y], pr = av(p, r), pq = av(p, q), m = av(pq, av(r, t)); if (scan) { pq = scan > 1 ? pq >> 1 & 0x7BEF : pq - (pq >> 2 & 0x39E7); m = scan > 1 ? m >> 1 & 0x7BEF : m - (m >> 2 & 0x39E7); } o[y] = p | pq << 16; o2[y] = pr | m << 16; p = q; r = t; } } }
+  for (int x = 0; x < 200; x++) { int sx = mx_iclamp(x - (sh >> 1), 0, 199); const u16 *a = src + sx * 120, *b = src + (sx < 199 ? sx + 1 : sx) * 120; wd *o = (wd *)(s->px + x * 2 * H), *o2 = o + 120; u32 p = a[0], r = b[0]; if (scan) { for (int y = 0; y < 120; y++) { u32 q = a[y], w = q | av(q, b[y]) << 16, k = w - (w >> 2 & 0x39E739E7u); o[y] = (w & 0xFFFF) | k << 16; o2[y] = w >> 16 | (k & 0xFFFF0000u); } continue; }
+    for (int y = 0; y < 120; y++) { u32 q = a[y < 119 ? y + 1 : y], t = b[y < 119 ? y + 1 : y], pr = av(p, r), pq = av(p, q), m = av(pq, av(r, t)); o[y] = p | pq << 16; o2[y] = pr | m << 16; p = q; r = t; } } }
 // the deck a machine follows: master first, then the one that plays; without any track the machines run by themselves
 typedef struct { int i; f32 spd, prog, sec; const track_t *t; const deck_view *d; bool any; u32 id; } dk;
 static dk deck(const vctx *c) { dk k; f32 best = -1; k.i = 0; for (int i = 0; i < NDECK; i++) { const deck_view *d = &c->v->d[i]; f32 q = (d->loaded ? 1 : 0) + (d->playing ? 4 : 0) + (d->is_master ? 2 : 0) + (d->playing ? c->v->param[CH_A + i][P_VOL] * 0.5f : 0); if (q > best) { best = q; k.i = i; } }
@@ -242,10 +242,10 @@ static void mag_step(vctx *c) { mag_t *s = ST(mag_t);
       int di = (int)mx_clamp(d * 16, -5000, 5000), lv = (int)mx_clamp(b * 30 + 0.5f, 2, 46); s->d[i][l] = (i16)di; for (int q = 0; q < 3; q++) s->lv[q][i][l] = (u16)(lv * mx_iclamp(k0[q] + (di * ck[q] >> 8), 5, 26) >> 4); } } }
 // per column 3 x 42 beams, each three pixels high and placed to a sixteenth of a pixel, added up in one word per pixel (10 bits per colour)
 static void mag_draw(vctx *c, surf_t *s) { mag_t *st = ST(mag_t); const u8 *sat = st->sat; u32 acc[H + 8]; int zs[3] = { vz_px(c, 0.55f), 0, vz_px(c, -0.55f) }, hue = (int)(8 * mx_sin(c->t * 0.009f)), by[ML]; for (int l = 0; l < ML; l++) by[l] = ((l * 2 + 1) * (330 * 8) / ML) - 45 * 16;
-  for (int x = 0; x < W; x++) { for (int i = 0; i < H + 8; i++) acc[i] = 0x00100805; int ex = x < 200 ? x : 399 - x, cy0 = ex < 12 ? 12 - ex : 0;
+  for (int i = 0; i < H + 8; i++) acc[i] = 0x00000403; for (int x = 0; x < W; x++) { int ex = x < 200 ? x : 399 - x, cy0 = ex < 12 ? 12 - ex : 0;
     for (int g = 0; g < 3; g++) { int px = mx_iclamp(x - zs[g], 0, W - 1) + 4, i = px >> 3, f = px & 7, sc = 256 + (g - 1) * (26 + hue + (int)(st->deg * 40)), sh = 20 - g * 10; const i16 *a = st->d[i], *b = st->d[i + 1]; const u16 *v = st->lv[g][i];
       for (int l = 0; l < ML; l++) { int d = a[l] * 8 + (b[l] - a[l]) * f, y = by[l] + (d * sc >> 11), iy = y >> 4; if ((unsigned)iy >= H) continue; u32 L = v[l], hi = L * (u32)(y & 15) >> 4, *o = acc + iy; o[0] += (L - hi) << sh; o[1] += L << sh; o[2] += hi << sh; } }
-    u16 *o = s->px + x * H + H - 1; for (int y = 0; y < cy0; y++) *o-- = 0; const u32 *A = acc + 1; for (int y = cy0; y < H - cy0; y++) { u32 v = A[y]; *o-- = (u16)((u32)sat[v >> 20 & 1023] << 11 | (u32)sat[v >> 10 & 1023] << 6 | sat[v & 1023]); } for (int y = 0; y < cy0; y++) *o-- = 0; } }
+    u16 *o = s->px + x * H + H - 1; for (int y = 0; y < cy0; y++) *o-- = 0; u32 *A = acc + 1; for (int y = cy0; y < H - cy0; y++) { u32 v = A[y]; A[y] = 0x00000403; *o-- = (u16)((u32)sat[v >> 20 & 1023] << 11 | (u32)sat[v >> 10 & 1023] << 6 | sat[v & 1023]); } for (int y = 0; y < cy0; y++) *o-- = 0; for (int y = 0; y <= cy0; y++) acc[y] = acc[H + 1 - y] = 0x00000403; acc[H + 1] = 0x00000403; } }
 
 // ------------------------------------------------------------------ 6. Test Card: colour tube with hum bar, convergence error, degauss
 typedef struct { f32 deg, dph, sn, hum; int bars, card, col, due; f32 last; u32 r; i16 off[120]; u16 hue[256]; } crt_t;
@@ -271,7 +271,7 @@ static void crt_step(vctx *c) { crt_t *s = ST(crt_t); if (c->on_bar) { s->bars++
   int bt = (int)(c->bar * 4) & 3; for (int i = 0; i < 4; i++) if (s->card != 1) g_rect(&q, (s->card == 2 ? 162 : 162) + i * 20, cy + hh + (s->card == 2 ? 1 : -1), 14, 2, i == bt ? RGB(255, 80, 40) : RGB(60, 60, 60)); }
 static void crt_draw(vctx *c, surf_t *s) { crt_t *st = ST(crt_t); const u8 *m = CMP; const u16 *l = CLV; u16 *o = AT(u16, A2 + 312000); u32 rn = st->r | 1; int cv = 120 * (1 + (int)(st->deg * 4)); bool dg = st->deg > 0.06f; int sn = (int)(st->sn * 40); int zz = vz_px(c, 0.7f);
   i32 hb[120];
-  for (int y = 0; y < 120; y++) { f32 d = fab(wrap1((119 - y) * (1 / 120.0f) - st->hum) - 0.5f); hb[y] = (int)(sst(0.26f, 0.02f, d) * (3 + 3 * c->bass) + c->kick * 3); } // stored bottom up
+  for (int y = 0; y < 120; y++) { f32 d = fab(wrap1((119 - y) * (1 / 120.0f) - st->hum) - 0.5f); hb[y] = (int)(sst(0.26f, 0.02f, d) * (3 + 3 * c->bass) + c->kick * 2); } // stored bottom up
  
   u16 gl[8];
   for (int i = 0; i < 8; i++) gl[i] = c5(C3(i * 0.030f, i * 0.031f, i * 0.036f));

@@ -125,7 +125,7 @@ static void t_jumps(void) {
   fresh(120, 0); c0(C_PLAY, 1, 0); c0(C_SEEK, 0, N - 20000); run(100); v = V(0); CHECK(!v.playing && v.pos == N, "end of track: stops at %.0f", v.pos);
   fresh(0, 0); T[0].bpm = 0; c0(C_PLAY, 1, 0); double w = 0; for (int i = 0; i < 9; i++) { while (V(0).pos < w) run(1); c0(C_TAP, 0, 0); w += SR * 60 / 125.; } double bt = (double)V(0).beat; CHECK(fabsf(T[0].bpm - 125) < .01f && fabs(remainder(bt, 1)) < .02, "tap tempo: %.2f bpm, last tap at phase %.3f", (double)T[0].bpm, remainder(bt, 1));
   bt = (double)V(0).beat; c0(C_GRID_BPM, 0, 126); CHECK(fabs(remainder((double)V(0).beat, 1) - remainder(bt, 1)) < .001, "new bpm keeps the grid under the playhead");
-  static i16 g[SR]; int got; noise(0); fresh(120, 0); c0(C_PLAY, 1, 0); run(300); deck_grab(0, 1, g, SR, &got); int e0 = (int)V(0).pos, bad = 0; for (int i = 0; i < got; i++) if (g[i] != (pcm[0][2 * (e0 - got + i)] + pcm[0][2 * (e0 - got + i) + 1]) >> 1) bad++; CHECK(got == 16364 && !bad, "grab one beat: %d frames, %d wrong", got, bad);
+  static i16 g[SR]; int got; noise(0); fresh(120, 0); c0(C_PLAY, 1, 0); run(300); int e0 = (int)V(0).pos, bad = 0, nb = 0; deck_grab(0, 1, g, SR, &got); while (got < 0 && nb < 99) { run(1); nb++; } CHECK(nb == 8, "grab one beat: ready after %d blocks", nb); for (int i = 0; i < got; i++) if (g[i] != (pcm[0][2 * (e0 - got + i)] + pcm[0][2 * (e0 - got + i) + 1]) >> 1) bad++; CHECK(got == 16364 && !bad, "grab one beat: %d frames, %d wrong", got, bad);
 }
 static void t_sync(void) {
   puts("sync"); tone(0, 220, .5); double wst = 0, wsp = 0; struct { f32 bpm; double m; int quant; } q[] = {{120, 128, 1}, {120, 128, 0}, {70, 141, 1}, {174, 87, 1}, {174, 88.5, 0}, {128, 126.37, 1}, {100, 135, 0}};
@@ -224,7 +224,7 @@ static void t_review(void) {
   double F = SR * 60. / 124; kicks(0, F, 5000); f32 sp[] = {.8f, 1.06f, 1.25f, 1}; for (int k = 0; k < 4; k++) for (int n = 1; n <= 2; n++) { fresh(124, 5000); deck_param_speed(0, sp[k]); c0(C_KEYLOCK, 1, 0); if (k == 3) c0(C_KEYSHIFT, 0, 4); run(40); c0(C_SEEK, 0, 5000 + 8 * F); c0(C_LOOP_BEATS, 0, n); rn = 0; c0(C_PLAY, 1, 0); run(700); double we = 0; int c = 0;
     for (int b = 2; ; b++) { double at = b * F / (double)sp[k]; if (at + 3000 > rn) break; double x = kick_err(at, (int)(5000 + (8 + b % n) * F)) * 1000 / SR; c++; if (fabs(x) > fabs(we)) we = x; } CHECK(fabs(we) < 2, "keylock loop of %d at speed %.2f: %d kicks, worst timing %+.2f ms", n, (double)sp[k], c, we); }
   // nothing to play
-  fresh(120, 0); T[0].frames = 0; T[0].blocks_ready = 0; c0(C_PLAY, 1, 0); c0(C_LOOP_BEATS, 0, 1); c0(C_HOTCUE, 0, 0); c0(C_ROLL, 0, .25); run(20); static i16 g[64]; int got; deck_grab(0, 1, g, 64, &got); CHECK(rms(rec, rn) == 0, "empty track: silence");
+  fresh(120, 0); T[0].frames = 0; T[0].blocks_ready = 0; c0(C_PLAY, 1, 0); c0(C_LOOP_BEATS, 0, 1); c0(C_HOTCUE, 0, 0); c0(C_ROLL, 0, .25); run(20); static i16 g[64]; int got; deck_grab(0, 1, g, 64, &got); run(1); CHECK(got >= 0 && rms(rec, rn) == 0, "empty track: silence");
 }
 static void t_clickfuzz(int count) { // random commands on a 100 Hz tone: nothing but jumps can make a kink. At 6 times the speed the tone itself has 0.007, and the shortest crossfade (32 frames, tiny loops only) at most 1/32
   puts("random commands, clicks"); tone(0, 100, .5); for (int i = 0; i < 1000; i++) for (int c = 0; c < 2; c++) { pcm[0][2 * i + c] = (i16)(pcm[0][2 * i + c] * i / 1000); i16 *z = &pcm[0][2 * (N - 1 - i) + c]; *z = (i16)(*z * i / 1000); }

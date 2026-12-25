@@ -13,7 +13,7 @@ int hal_apps(hal_app *out, int max) { // cartridge, SD card, then the built-in a
     for (u32 i = 0; i < c && n < max; i++) { u32 hi = (u32)(ids[i] >> 32); if (hi != 0x00040000 && hi != 0x00040002 && hi != 0x00040010) continue; hal_app *a = &out[n]; a->id = ids[i] | (u64)media[m] << 56;
       if (fs_title_name(ids[i], media[m], a->name, sizeof a->name) < 0 || !a->name[0]) { if (hi == 0x00040010) continue; hex8(cat(a->name, "title "), (u32)ids[i]); } n++; } }
   return n; }
-i32 thread_start(thread_t *t, void (*fn)(void *), void *stack, u32 n, i32 prio, i32 core) { t->fn = fn; t->arg = NULL; t->core = core; hal_dmb(); i32 r = svc_create_thread(&t->handle, thread_entry, t, (u8 *)stack + (n & ~7u), prio, core); if (r < 0) t->handle = 0; return r; }
+i32 thread_start_arg(thread_t *t, void (*fn)(void *), void *arg, void *stack, u32 n, i32 prio, i32 core) { t->fn = fn; t->arg = arg; t->core = core; hal_dmb(); i32 r = svc_create_thread(&t->handle, thread_entry, t, (u8 *)stack + (n & ~7u), prio, core); if (r < 0) t->handle = 0; return r; }
 char *cat(char *d, const char *s) { while (*s) *d++ = *s++; *d = 0; return d; }
 char *hex8(char *d, u32 v) { for (int i = 28; i >= 0; i -= 4) *d++ = "0123456789ABCDEF"[v >> i & 15]; *d = 0; return d; }
 void log_open(void) { hal_mkdir("sdmc:/3ds"); hal_mkdir("sdmc:/3ds/dj3"); logf = hal_open("sdmc:/3ds/dj3/log.txt", 1); log_at = 0; }

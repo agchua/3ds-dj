@@ -1,11 +1,12 @@
 """In-line 3DS -> MIDI dongle case for an ESP32-C3 SuperMini.  All sizes in mm.
   python dongle_case.py                build: STEP + STL of body and lid, assembly STEP
   python dongle_case.py --check1       fit: solids, files, interference, plugs      (run after a build)
-  python dongle_case.py --check2       walls, overhangs, screws, tab, assembly order
+  python dongle_case.py --check2       walls, overhangs, screws, tab
+  python dongle_case.py --check3       assembly order
   python dongle_case.py --draw         the pictures (small numpy painter, one process, no GPU)
 Print: PETG or PLA, 0.2 mm layers, 0.4 nozzle, no supports, both parts as exported (the lid lies on its outer face); light colour for the lid.
 Frame: x = 0 is the 3DS end, x = L the output end, USB-C looks to -y, z = 0 is the underside.
-Assembly order: wires on the jacks -> jacks in from above, nuts on -> board down into its slot -> lid hook in, lid down -> two screws from below."""
+Assembly order: wires on the jacks -> jacks in from above, long lug up (the lid ribs hold it), nuts on -> board down into its slot -> lid hook in, lid down -> two screws from below."""
 import copy, os, sys
 from math import cos, radians, sin, sqrt
 import numpy as np
@@ -44,7 +45,7 @@ SCREW_L, HEAD_D, THRU_D, PILOT_D, POST_R, POST_Z, BOSS_R = 10.0, 4.0, 2.3, 1.6, 
 TAB_W, TAB_T, TAB_CUT, TAB_ROOT, TAB_TIP, NUB_GAP = 5.4, 1.0, 0.6, 8.5, 3.0, 0.3
 EYE_H = 4.2                                 # lanyard eye, thickness
 SKIN, WIN_D = 0.6, 2.6                      # thin spot over the LED
-KEY_PLAY, KEY_W, KEY_X, KEY_Z = 0.4, 1.4, (0.5, 2.5), 8.2   # two lid ribs beside the long lug: the jack cannot turn and twist its wires off
+KEY_PLAY, KEY_W, KEY_X, KEY_Z = 0.4, 1.4, (0.5, 3.2), 8.0   # two lid ribs beside the long lug: the jack cannot turn and twist its wires off
 RST_D, RST_SHIFT = 1.5, (0.3, -0.2)         # hole a little off the plunger centre, away from the LED ring;                               # pinhole over RST for a paper clip
 FONT = "C:/Windows/Fonts/ARLRDBD.TTF"
 TEXT, TEXT_H, TEXT_B = 0.4, 4.2, 0.3        # engraving depth and letter height on top, depth on the tab and the underside
@@ -280,7 +281,7 @@ def check(body, lid, parts, wires, part):
     bad = 0
     def ok(c, *t):
         nonlocal bad; bad += not c; print("ok  " if c else "FAIL", *t, flush=True)
-    if part == 2: return check2(body, lid, parts, ok, lambda: done(bad))
+    if part > 1: return (check2 if part == 2 else check3)(body, lid, parts, ok, lambda: done(bad))
     print("-- solids")
     for s in (body, lid):
         m = trimesh.load(f"{HERE}/{s.label}.stl"); st = import_step(f"{HERE}/{s.label}.step"); b = st.bounding_box()
@@ -340,6 +341,10 @@ def check2(body, lid, parts, ok, end):
     ln = TAB_ROOT - BOOT[1]; dl = NUB_GAP + .25; I = TAB_W * TAB_T ** 3 / 12
     ok(1.5 * TAB_T * dl / ln ** 2 < .01, f"BOOT tab: length to nub {ln:.2f}, press {dl:.2f} mm -> strain {150 * TAB_T * dl / ln ** 2:.2f} %, force {3 * 2200 * I * dl / ln ** 3:.2f} N at E 2.2 GPa plus the button; nub to plunger {lid.distance_to([p for p in parts if p.label == 'button BOOT'][0]):.2f}")
     pin = cyl(RST[0] + RST_SHIFT[0], RST[1] + RST_SHIFT[1], ZT + BTN_H + .05, H + 20, .5); print(f"     1 mm pin through the RST hole: gap {lid.distance_to(pin):.2f} (cut {common(pin, lid):.3f} mm3)")
+    return end()
+
+
+def check3(body, lid, parts, ok, end):
     print("-- assembly order")
     g = lambda n: [p for p in parts if n in p.label]
     for n, xe, y, d in JACKS:                                 # jack goes down 6 mm behind its hole, then forward
@@ -386,10 +391,19 @@ def paint(items, cam, name, width=1500, notes=(), light=(-.45, -.35, .85), bg=(.
     im.save(f"{HERE}/{name}.png"); print("picture", name, im.size)
 
 
+def trimesh_disc(x, y, z, r):
+    import trimesh
+    return trimesh.creation.cylinder(r, .02, 48).apply_translation((x, y, z))
+
+
 def draw(body, lid, parts):
     M = lambda s: mesh(s, .006, .07); c1, c2 = "#7d6bb5", "#e4def2"
-    mb, ml = M(body), M(lid); pm = [(mesh(p, .01, .1), p) for p in parts]
-    out = [(mb, c1), (ml, c2)] + [(m, p.hexc) for m, p in pm if p.label.startswith(("nut", "USB", "jack", "screw"))]
+    mb, ml = M(body), M(lid)
+    def split(m, zs, c, c2):                                  # engraved floors in a darker tone
+        z = m.triangles[:, :, 2]; e = np.any([np.abs(z - k).max(1) < 1e-3 for k in zs], 0); return [(m.submesh([~e], append=True), c), (m.submesh([e], append=True), c2)]
+    B, D = split(mb, (TEXT_B,), c1, "#4b3d7d"), split(ml, (H - TEXT, H - TEXT_B), c2, "#6f5fa8")
+    glow = trimesh_disc(*LED, H + .01, WIN_D / 2 + .2); D.append((glow, "#8fc4ff")); pm = [(mesh(p, .01, .1), p) for p in parts]
+    out = B + D + [(m, p.hexc) for m, p in pm if p.label.startswith(("nut", "USB", "jack", "screw"))]
     below = np.array([[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, H], [0, 0, 0, 1.]])
     T = lambda m, k: (lambda c: (c.apply_transform(k), c)[1])(m.copy())
     turn = np.array([[-1, 0, 0, L + 26], [0, -1, 0, 37], [0, 0, 1, 0], [0, 0, 0, 1.]])                         # second copy, turned round, shows the 3DS end
@@ -406,13 +420,13 @@ if __name__ == "__main__":
     print(f"case {L:.2f} x {W:.2f} x {H:.2f}  seam z {SEAM:.2f}  jack z {JZ:.2f}  board z {ZB:.2f}..{ZT:.2f}  BOOT {BOOT}  LED {LED}")
     body, lid = make_body(), make_lid(); parts = make_parts(); wires = wire_space()
     body.color, lid.color = Color("#5b4b8a"), Color("#cfc8e8")
-    todo = [a for a in sys.argv if a in ("--check1", "--check2", "--draw")]
+    todo = [a for a in sys.argv if a in ("--check1", "--check2", "--check3", "--draw")]
     if not todo:
         flip = Pos(0, 0, H) * Rot(180, 0, 0)
         lid_p = flip * copy.copy(lid); lid_p.label = "dongle_lid"
         export_step(body, f"{HERE}/dongle_body.step"); export_step(lid_p, f"{HERE}/dongle_lid.step")
         for p, n in ((body, "body"), (lid_p, "lid")): export_stl(p, f"{HERE}/dongle_{n}.stl", tolerance=.02, angular_tolerance=.15)
         export_step(Compound(label="dongle_assembly", children=[copy.copy(p) for p in [body, lid] + parts + wires]), f"{HERE}/dongle_assembly.step")
-    for n in (1, 2):
+    for n in (1, 2, 3):
         if f"--check{n}" in todo: check(body, lid, parts, wires, n)
     if "--draw" in todo: draw(body, lid, parts)

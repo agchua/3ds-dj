@@ -30,7 +30,8 @@ i32 ipc_call(u32 session, u32 header, const u32 *w, u32 n, u32 *reply /*16 words
 extern u32 srv_session; i32 srv_init(void); i32 srv_get(u32 *out, const char *name);
 // ---- threads, memory, log (hal_ctr.c)
 typedef struct { void (*fn)(void *); void *arg; u32 handle; i32 core; } thread_t; // must stay valid while it runs
-i32 thread_start(thread_t *t, void (*fn)(void *), void *stack, u32 stack_bytes, i32 prio, i32 core);
+i32 thread_start_arg(thread_t *t, void (*fn)(void *), void *arg, void *stack, u32 stack_bytes, i32 prio, i32 core); // core -2 = the usual one (0)
+#define thread_start(t, fn, st, n, prio, core) thread_start_arg(t, fn, NULL, st, n, prio, core)
 void log_open(void); void log_step(const char *what, i32 result); void log_text(const char *s); void log_close(void); char *hex8(char *d, u32 v);
 char *cat(char *d, const char *s);
 typedef struct { const char *what; i32 r; } step_t; extern step_t steps[40]; extern int nsteps;   // what the start-up did, for the test page and error screen

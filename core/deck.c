@@ -376,6 +376,7 @@ static bool sync_track(int i) {
   return d->loaded = have;
 }
 
+static struct { int d, n, k; i16 *out; int *got; u32 gen; i64 p, st; } G[4]; static int gn; // grabs for the sampler, first come, first served
 // ------------------------------------------------------------------ interface
 void deck_init(void) {
   K0 = arena_alloc(513 * 8 * sizeof(i16), 32); K1 = arena_alloc((SETS - 1) * 257 * 16 * sizeof(i16), 32);
@@ -385,7 +386,7 @@ void deck_init(void) {
     deck_t *d = &D[i]; memset(d, 0, sizeof *d); d->speed = d->sp = d->pitch = d->gt = 1; d->quant = true; d->mute_to = INT64_MIN;
     d->c = arena_alloc(sizeof(trk_cache), 32); memset(d->c, 0xFF, sizeof(u32) * 65);
   }
-  M.bpm = 0; M.beat = 0; M.deck = -1; M.moving = false; now = 0;
+  gn = 0; M.bpm = 0; M.beat = 0; M.deck = -1; M.moving = false; now = 0;
 }
 void deck_param_speed(int i, f32 s) {
   if (i < 0 || i >= NDECK || !(s == s)) return;
@@ -517,9 +518,31 @@ void deck_cmd(int i, int op, int b, f32 f) {
   case C_TAP: tap(d); break;
   }
 }
+// Grabs are copied in pieces of GRAB frames per audio block: 8 beats are about 130000 frames, far more than one block may take on the console.
+#define GRAB 2048
+static void grab_run(void) {
+  int left = GRAB;
+  while (gn && left > 0) {
+    __typeof__(*G) *g = G; deck_t *d = &D[g->d];
+    if (!d->t || d->t->generation != g->gen) g->n = g->k;     // another track: what is there has to do
+    while (g->k < g->n && left > 0) {
+      int m = g->n - g->k < 128 ? g->n - g->k : 128; i32 lo = in(g->p); trk_fetch(d->t, d->c, lo, in(g->p + g->st * m) + 2 - lo, sbuf); left -= m;
+      for (int j = 0; j < m; j++, g->p += g->st) { const i16 *q = sbuf + 2 * (in(g->p) - lo); int a = mono(q), b = mono(q + 2); g->out[g->k + j] = (i16)(a + (((b - a) * (i32)((u32)g->p >> 17)) >> 15)); }
+      g->k += m;
+    }
+    if (g->k < g->n) return;
+    *g->got = g->n; gn--; for (int i = 0; i < gn; i++) G[i] = G[i + 1];
+  }
+}
+void deck_grab(int i, f32 beats, i16 *out, int max, int *got) { // at the tempo heard now; linear interpolation
+  *got = 0; if (i < 0 || i >= NDECK || gn >= 4 || !sync_track(i) || !(beats > 0) || max <= 0) return;
+  deck_t *d = &D[i]; f32 s = mx_clamp(d->sp, .25f, 4); double len = (double)mx_clamp(beats, 0, 64) * fpb(d) / (double)s;
+  int n = len > max ? max : (int)len; i64 st = qf(s); if (n <= 0) return;
+  *got = -1; G[gn].d = i; G[gn].n = n; G[gn].k = 0; G[gn].out = out; G[gn].got = got; G[gn].gen = d->gen; G[gn].st = st; G[gn].p = d->pos - st * n; gn++;
+}
 void deck_render(int i, f32 *l, f32 *r) {
   deck_t *d = &D[i]; f32 pk = 0, sum = 0;
-  if (i == 0) now += BLK;
+  if (i == 0) { now += BLK; grab_run(); }
   if (sync_track(i)) { block_sync(d); for (int k = 0; k < BLK; k += SUB) step(d, l + k, r + k); }
   else for (int k = 0; k < BLK; k++) {        // no track: only what is left of the last one
     l[k] = r[k] = 0;
@@ -538,14 +561,4 @@ void deck_get(int i, deck_view *v) {
   if (d->loaded && t) { v->bpm = t->bpm * d->speed; v->beat = (f32)beat_at(d, d->pos); }
   v->at_cue = d->loaded && !d->playing && d->m <= 0 && v->pos - d->cue < 1 && d->cue - v->pos < 1;
   for (int k = 0; k < 8; k++) v->hot[k] = d->loaded && t ? t->cue[k] : NO_CUE;
-}
-void deck_grab(int i, f32 beats, i16 *out, int max, int *got) { // at the tempo heard now; linear interpolation, because it all happens in one call
-  *got = 0; if (i < 0 || i >= NDECK || !sync_track(i) || !(beats > 0) || max <= 0) return;
-  deck_t *d = &D[i]; f32 s = mx_clamp(d->sp, .25f, 4); double len = (double)mx_clamp(beats, 0, 64) * fpb(d) / (double)s;
-  int n = len > max ? max : (int)len; i64 st = qf(s), p = d->pos - st * n;
-  for (int k = 0; k < n; k += 128) {
-    int m = n - k < 128 ? n - k : 128; i32 lo = in(p); trk_fetch(d->t, d->c, lo, in(p + st * m) + 2 - lo, sbuf);
-    for (int j = 0; j < m; j++, p += st) { const i16 *q = sbuf + 2 * (in(p) - lo); int a = mono(q), b = mono(q + 2); out[k + j] = (i16)(a + (((b - a) * (i32)((u32)p >> 17)) >> 15)); }
-  }
-  *got = n;
 }

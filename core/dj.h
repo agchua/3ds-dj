@@ -153,7 +153,7 @@ extern const char *const fx_name[FX_COUNT];
 void deck_init(void); void deck_cmd(int d, int op, int b, f32 f); void deck_param_speed(int d, f32 speed);
 void deck_sync_clock(f32 master_bpm, double master_beat, int master_deck); // called before deck_render each block; master_deck -1 = internal
 void deck_render(int d, f32 *l, f32 *r); void deck_get(int d, deck_view *v);
-void deck_grab(int d, f32 beats, i16 *mono, int max, int *got);      // last beats before the playhead (sampler)
+void deck_grab(int d, f32 beats, i16 *mono, int max, int *got);      // last beats before the playhead (sampler). Copied in pieces by the next deck_render(0) calls: *got = -1 until then, 0 = nothing to grab
 // mixer.c : strip = trim, 3 band isolator EQ, sweep filter, volume with smoothing; master = crossfade, limiter, cue bus, output modes
 void mix_init(void); void mix_param(int ch, int p, f32 v);
 void mix_strip(int ch, f32 *l, f32 *r);                              // in place, after trim/EQ/filter, BEFORE the fader (cue listens here)

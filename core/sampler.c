@@ -27,6 +27,8 @@ static rec_t rec[2];                                                            
 static struct { volatile u8 state; u8 slice, pad, n; i8 buf; f32 pitch; u32 len, cut[NPAD]; } job; // state 1 loader works, 2 result ready
 static struct { volatile u8 state; u8 pad, ch; i8 buf; int fd; u32 off, bytes, done; } save;
 static struct { int op, a, b; f32 f; int left; } again; static int tries = 8; static bool fading; // a take that waits a few blocks until the pad's old sound has faded and its memory is free
+#define NGRAB 3
+static struct { bool on; int pad, buf, got; } gr[NGRAB];                              // samples of a deck being copied
 static int want_slice = -1, want_n; static u32 dirty; static char dir_rec[200];
 
 // ---------------------------------------------------------------- pool
@@ -202,9 +204,18 @@ static void rec_put(int i, const i16 *x, int n) {
 void smp_mic(const i16 *mono, int n) { rec_put(0, mono, n); }
 void smp_master(const i16 *lr, int n) { rec_put(1, lr, n); }
 static void rec_drop(int pad) {
+  for (int i = 0; i < NGRAB; i++) if (gr[i].on && gr[i].pad == pad) gr[i].pad = -1;  // the copy goes on, but nobody wants it any more
   if (again.a == pad) again.left = 0;
   if (job.state && !job.slice && job.pad == pad) job.pad = 255;                      // a take still being worked on is thrown away
   for (int i = 0; i < 2; i++) if (rec[i].state && rec[i].pad == pad) { unref(rec[i].buf); rec[i].state = 0; }
+}
+static void grabbed(void) {                                                         // the deck copies over several blocks; got < 0 = still at it
+  for (int i = 0; i < NGRAB; i++) {
+    if (!gr[i].on || gr[i].got < 0) continue;
+    int got = mx_iclamp(gr[i].got, 0, (int)bufs[gr[i].buf].len), a = gr[i].pad; gr[i].on = false;
+    if (got >= MINLEN && a >= 0) { bufs[gr[i].buf].len = got; gr[i].pad = -1; rec_drop(a); pad_set(a, gr[i].buf, 0, got, 1); dirty |= 1u << a; }
+    unref(gr[i].buf);
+  }
 }
 void smp_cmd(int op, int a, int b, f32 f) {
   if (op == C_PANIC || op == C_ALLOFF) { for (int i = 0; i < NVOICE; i++) stop_voice(&vs[i], 0); if (op == C_PANIC) rec_stop(0), rec_stop(1), again.left = 0; return; }
@@ -235,17 +246,19 @@ void smp_cmd(int op, int a, int b, f32 f) {
     int buf = p->buf; bufs[buf].refs++; slice(buf, p->ch, cut, n, len, p->pitch); unref(buf);
   } break;
   case C_PAD_GRAB: {
-    int got = 0; f = lim(f, 0, 64); if ((u32)b >= NDECK || f == 0) break;
+    f = lim(f, 0, 64); if ((u32)b >= NDECK || f == 0) break;
+    int g = 0; while (g < NGRAB && gr[g].on) g++;
+    if (g == NGRAB) break;
     int buf = room(a, 30u * SR, SR / 4); if (buf < 0) { retry(op, a, b, f); break; }
-    int max = (int)bufs[buf].len; deck_grab(b, f, pool + bufs[buf].off, max, &got); got = mx_iclamp(got, 0, max);
-    if (got >= MINLEN) { bufs[buf].len = got; rec_drop(a); pad_set(a, buf, 0, got, 1); dirty |= 1u << a; }
-    unref(buf);
+    for (int i = 0; i < NGRAB; i++) if (gr[i].on && gr[i].pad == a) gr[i].pad = -1; // a newer grab for the same pad
+    gr[g].on = true; gr[g].pad = a; gr[g].buf = buf; deck_grab(b, f, pool + bufs[buf].off, (int)bufs[buf].len, &gr[g].got); grabbed();
   } break;
   case C_PAD_CLEAR: rec_drop(a); pad_set(a, -1, 0, 0, 1); break;
   case C_MIC_REC: case C_RESAMPLE: if (b) rec_start(op == C_RESAMPLE, a); else rec_stop(op == C_RESAMPLE); break;
   }
 }
 static void exchange(void) {                                                       // hand work to the loader thread and collect results
+  grabbed();
   if (again.left) { tries = again.left - 1; again.left = 0; smp_cmd(again.op, again.a, again.b, again.f); tries = 8; }
   if (job.state == 2) {
     hal_dmb(); int b = job.buf;
@@ -519,7 +532,7 @@ void smp_init(void) {
   }
   if (!pool) pool_n = 0;
   memset(bufs, 0, sizeof bufs); memset(vs, 0, sizeof vs); memset(rec, 0, sizeof rec); memset(&job, 0, sizeof job); memset(&save, 0, sizeof save); memset(&again, 0, sizeof again); tries = 8;
-  dirty = 0; want_slice = -1; age = 0; dir_rec[0] = 0;
+  dirty = 0; want_slice = -1; age = 0; memset(gr, 0, sizeof gr); dir_rec[0] = 0;
   for (int i = 0; i < NVOICE; i++) vs[i].buf = -1;
   for (int i = 0; i < NPAD; i++) pads[i] = (pad_t){ .buf = -1, .ch = 1, .level = 1 };
 }

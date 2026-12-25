@@ -8,9 +8,9 @@ def lock():
         try: f=os.open(L,os.O_CREAT|os.O_EXCL); os.close(f); return
         except (FileExistsError,PermissionError):
             try:
-                if time.time()-L.stat().st_mtime>200: L.unlink()
+                if time.time()-L.stat().st_mtime>600: L.unlink()
             except OSError: pass
-            time.sleep(.3)
+            time.sleep(.15+os.getpid()%7*.05)
 a=sys.argv[1:]; lock(); r=1
 try:
     env=dict(os.environ,ZIG_GLOBAL_CACHE_DIR=str(B/'zc'),ZIG_LOCAL_CACHE_DIR=str(B/'zc'))

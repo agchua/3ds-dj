@@ -40,4 +40,5 @@ void viz_draw(surf_t *L, surf_t *R, const eng_view *v, int mode, f32 depth, u32 
   for (int i = 0; i < NDECK; i++) C.trk[i] = loader_track(i);
   if (C.playing && v->bpm > 1) freebeat = 0; else freebeat += C.dt * 2; { double b = C.playing && v->bpm > 1 ? v->beat : (double)freebeat; if (b < 0) b = 0; i32 ib = (i32)b; C.beat = (f32)(ib & 0xFFFF) + (f32)(b - ib); C.phase = (f32)(b - ib); C.bar = ((ib & 3) + C.phase) * 0.25f; C.on_beat = ib != obeat; C.on_bar = (ib >> 2) != obar; obeat = ib; obar = ib >> 2; }
   listen(); if (mode != cur) { cur = mode; start_us = us; memset(C.mem, 0, VMEM); C.t = 0; C.rng = 0x1234567u + (u32)mode * 7919u; if (z->init) z->init(&C); } C.t = (f32)(u32)((us - start_us) / 1000) * 0.001f;
-  if (z->step) z->step(&C); C.eye = 0; C.depth = R ? depth : 0; z->draw(&C, L); if (R) { C.eye = 1; z->draw(&C, R); } }
+  if (z->step) z->step(&C);
+  C.eye = 0; C.depth = R ? depth : 0; z->draw(&C, L); if (R) { C.eye = 1; z->draw(&C, R); } }

@@ -433,8 +433,8 @@ static void step_scan(int d, job_t *j) { // look for the first frame, read the X
     return;
   }
   j->ip += o; p += o; n -= o;
+  if (n <= KEEP && !j->eof) { fill(j); return; }           // too near the end of the buffer to be verified: look again
   if (!mp3_head(p, &h)) { j->ip++; return; }
-  if (n <= KEEP && !j->eof) { fill(j); p = j->ib; n = j->il; }
   u32 count = 0, max = umin((u32)n, h.bytes);
   for (u32 q = 4 + h.side; q <= 6 + h.side && !count; q += 2) if (q + 12 <= max && (!memcmp(p + q, "Xing", 4) || !memcmp(p + q, "Info", 4))) {
     u32 fl = be32(p + q + 4), e = q + 8; if (fl & 1) { count = be32(p + e); e += 4; }
@@ -475,6 +475,7 @@ static void step_mp3(int d, job_t *j) {
   if (!r && j->eof) { j->phase = J_END; return; }
   j->ip++; n--;                                            // damaged: go to the next believable frame
   int o = mp3_sync(j->ib + j->ip, n);
+  if (o >= 0 && n - o <= KEEP && !j->eof) { j->ip += o; fill(j); n = j->il - j->ip; o = mp3_sync(j->ib + j->ip, n); } // found near the end, not verified
   if (o >= 0 && o < n) j->ip += o;
   else if (j->eof) j->phase = J_END;
   else if (n > KEEP) j->ip = j->il - KEEP;

@@ -1,5 +1,8 @@
 // Loader and ADPCM test. Files live in memory, the clock is virtual, the engine's audio thread is imitated inside hal_us/hal_read.
 #include "dj.h"
+#ifdef REAL
+#pragma GCC diagnostic ignored "-Wunused"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,30 +11,36 @@
 static int bad; 
 #define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
-// ---- stubs: mathx
+// ---- stubs: mathx. With -DREAL the real mathx.c, analyze.c and mp3.c are linked and only load, fuzz and cancel are run
+u32 mx_rand(u32 *s);
+#ifndef REAL
 f32 mx_sin(f32 t) { return (f32)sin(6.283185307179586 * (double)t); }
 f32 mx_sqrt(f32 x) { return sqrtf(x); }
 int sx_copy(char *d, const char *s, int cap) { int i = 0; for (; i < cap - 1 && s[i]; i++) d[i] = s[i]; d[i] = 0; return i; }
 static int low(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 int sx_cmp_nocase(const char *a, const char *b) { while (*a && low((u8)*a) == low((u8)*b)) a++, b++; return low((u8)*a) - low((u8)*b); }
 bool sx_ends(const char *s, const char *e) { int n = (int)strlen(s), k = (int)strlen(e); return n >= k && !sx_cmp_nocase(s + n - k, e); }
+#endif
 // arena with guard zones
 static struct { u8 *p; u32 n; } al[32]; static int nal;
+#ifndef REAL
 void *arena_alloc(u32 n, u32 a) { u8 *p = calloc(1, n + 256 + a); p += 128; p += (a - (uintptr_t)p % a) % a; memset(p - 64, 0xA5, 64); memset(p + n, 0xA5, 64); al[nal].p = p; al[nal++].n = n; return p; }
+#endif
 static bool guards(void) { for (int i = 0; i < nal; i++) for (int k = 0; k < 64; k++) if (al[i].p[k - 64] != 0xA5 || al[i].p[al[i].n + (u32)k] != 0xA5) return false; return true; }
+static i16 *cap; static u32 capn, capmax, fin_calls;
+#define FB 417
+#define ENC 576
+static double src(double n) { return 10000 * sin(n * 2 * M_PI * 1000 / 44100); }
+#ifndef REAL
 // ---- stubs: analysis (records what the resampler made, before ADPCM)
-static i16 *cap; static u32 capn, capmax, fin_calls, fin_frames;
 u32 ana_state_size(void) { return 64; }
 void ana_init(void *st) { memset(st, 1, 64); capn = 0; fin_calls = 0; }
 void ana_block(void *st, const i16 *lr, wave_pt *o) { (void)st; if (cap && capn + BLK <= capmax) { memcpy(cap + capn * 2, lr, BLK * 4); capn += BLK; } o->peak = 7; o->low = o->mid = o->high = 1; }
-void ana_finish(void *st, u32 fr, f32 *bpm, i32 *b0, u8 *key, u8 *en, f32 *g) { (void)st; fin_calls++; fin_frames = fr; *bpm = 128; *b0 = 77; *key = 5; *en = 9; *g = 1.5f; }
+void ana_finish(void *st, u32 fr, f32 *bpm, i32 *b0, u8 *key, u8 *en, f32 *g) { (void)st; (void)fr; fin_calls++; *bpm = 128; *b0 = 77; *key = 5; *en = 9; *g = 1.5f; }
 // ---- stubs: mp3. A frame is a real MPEG-1 Layer III 128 kbit/s 44.1 kHz header, 0xDA, then its number; the "decoder" plays a sine whose time 0 is after the encoder and decoder delay
-#define FB 417
-#define ENC 576
 static bool isf(const u8 *p) { return p[0] == 0xFF && p[1] == 0xFB && p[2] == 0x90 && p[3] == 0x00; }
 u32 mp3_state_size(void) { return 32; } void mp3_init(void *st) { memset(st, 0, 32); }
 int mp3_sync(const u8 *p, int n) { for (int i = 0; i + FB + 4 <= n; i++) if (isf(p + i) && isf(p + i + FB)) return i; return -1; }
-static double src(double n) { return 10000 * sin(n * 2 * M_PI * 1000 / 44100); }
 int mp3_decode(void *st, const u8 *p, int n, i16 *pcm, mp3_info *f) {
   (void)st; if (n < 4) return 0; if (!isf(p)) return -1; if (n < FB) return 0;
   if (p[4] != 0xDA) return -1;
@@ -39,6 +48,7 @@ int mp3_decode(void *st, const u8 *p, int n, i16 *pcm, mp3_info *f) {
   for (int i = 0; i < 1152; i++) pcm[i * 2] = pcm[i * 2 + 1] = (i16)lrint(src(k * 1152.0 + i - ENC - 529));
   return FB;
 }
+#endif
 // ---- stubs: hal
 static struct { char name[300]; u8 *d; u32 n; } fs[64]; static int nfs; static u64 now_us; static int open_fds;
 static int look(const char *p) { for (int i = 0; i < nfs; i++) if (!strcmp(fs[i].name, p)) return i; return -1; }
@@ -63,7 +73,9 @@ static void audio_thread(void) {
   if (w_ready) for (int i = 0; i < 20; i++) { u32 b = mx_rand(&rng) % w_ready, o = 4 + mx_rand(&rng) % 100; w_reads++; if (t->audio[b * ADPCM_BLOCK + o] != w_mark) w_torn++; }
   w_ready = t->blocks_ready; w_mark = mark_of(t->path); tick = now_us + 7800;
 }
+#ifndef REAL
 u32 mx_rand(u32 *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
+#endif
 
 // ---- file builders
 static u8 F[40 << 20]; static u32 Fn;
@@ -94,7 +106,13 @@ static void mp3(int frames, int tag /*0 none, 1 v2.3 UTF-16, 2 v2.4 UTF-8, 3 v1*
   if (tag == 1) { static const u8 u[] = { 0xFF, 0xFE, 'c', 0, 0xE9, 0, 0x3D, 0xD8, 0x00, 0xDE }; bs("ID3"); b1(3); b2(0); b1(0); b1(0); b1(1); b1(0x20); u32 s = Fn; frame_id("APIC", 0, 40); for (int i = 0; i < 41; i++) b1(0xFF); frame_id("TIT2", 0, sizeof u); b1(1); bn(u, sizeof u); frame_id("TPE1", 0, 3); b1(0); b1(0xD6); b1('l'); b1('f'); while (Fn < s + 160) b1(0); }
   if (tag == 2) { bs("ID3"); b1(4); b2(0); b1(0); b1(0); b1(0); b1(64); u32 s = Fn; frame_id("TIT2", 0, 5); b1(3); bs("caf\xC3\xA9"); frame_id("TPE1", 0, 2); b1(3); bs("X"); b1(0); while (Fn < s + 64) b1(0); }
   if (lame) { u32 s = Fn; b1(0xFF); b1(0xFB); b1(0x90); b1(0); for (int i = 0; i < 32; i++) b1(0); bs("Info"); b1(0); b1(0); b1(0); b1(1); b1(0); b1(0); b1((u32)frames >> 8); b1((u32)frames); bs("LAME3.100"); for (int i = 0; i < 12; i++) b1(0); b1(ENC >> 4); b1((ENC & 15) << 4 | 1200 >> 8); b1(1200 & 255); while (Fn < s + FB) b1(0); }
-  for (int k = 0; k < frames; k++) { if (junk && k == 10) for (int i = 0; i < 1000; i++) b1((u32)i * 7); b1(0xFF); b1(0xFB); b1(0x90); b1(0); b1(0xDA); b2((u32)k); for (int i = 7; i < FB; i++) b1(0x55); }
+  for (int k = 0; k < frames; k++) { if (junk && k == 10) for (int i = 0; i < 1000; i++) b1((u32)i * 7); b1(0xFF); b1(0xFB); b1(0x90); b1(0); 
+#ifdef REAL
+    b1(0); b1(0); b1(0); for (int i = 7; i < FB; i++) b1(i < 36 && k % 3 ? 0 : (u32)(i * k * 37)); // every third has random side information
+#else
+    b1(0xDA); b2((u32)k); for (int i = 7; i < FB; i++) b1(0x55);
+#endif
+  }
   if (tag == 3) { u32 s = Fn; bs("TAG"); bs("Old title"); while (Fn < s + 33) b1(0); bs("Old artist"); while (Fn < s + 128) b1(' '); }
 }
 static track_t *load(int d, const char *path) {
@@ -113,6 +131,7 @@ static void fit(const i16 *x, u32 from, u32 n, double f, double *a, double *nois
 static double db(double x) { return 20 * log10(x + 1e-12); }
 static double secs(void) { return (double)clock() / CLOCKS_PER_SEC; }
 
+#ifndef REAL
 static void t_adpcm(void) {
   enum { N = 400 }; static i16 a[N * BLK * 2], b[N * BLK * 2]; static u8 z[N * ADPCM_BLOCK]; u32 r = 5; double lp = 0, lp2 = 0;
   for (int mode = 0; mode < 4; mode++) {
@@ -186,6 +205,7 @@ static void t_cues(void) {
   djt(100, 3); t = load(0, "q.djt"); CHECK(t->cue[0] == 1234 && t->cue[1] == NO_CUE && t->cue[2] == NO_CUE && t->beat0 == 40, "cues not read back: %u %u %u %d", t->cue[0], t->cue[1], t->cue[2], t->beat0);
   loader_eject(0); while (loader_poll()) {} CHECK(t->state == TRK_EMPTY && !t->blocks_ready && !t->title[0], "eject");
 }
+#endif
 static void t_cancel(void) {
   char n[] = "A.djt"; u32 r = 77; int done = 0; for (int i = 0; i < 8; i++) { n[0] = (char)('A' + i); djt(900 + (u32)i * 40, (u8)n[0]); put(n, F, Fn); }
   loader_eject(0); while (loader_poll()) {}
@@ -217,8 +237,9 @@ static void t_fuzz(void) {
   }
   for (int i = 0; i < 300; i++) { Fn = mx_rand(&r) % 5000; for (u32 k = 0; k < Fn; k++) F[k] = (u8)mx_rand(&r); one(i & 1 ? "n.mp3" : "n.wav"); }                                 // noise
   CHECK(guards(), "write outside a buffer"); loader_request(0, "nothing.wav"); while (loader_poll()) {} CHECK(loader_track(0)->state == TRK_ERROR, "missing file");
-  printf("fuzz: %d damaged files, %d played, %d refused, guard zones %s\n", runs, st_ready, st_err, guards() ? "intact" : "BROKEN");
+  printf("fuzz: %d damaged files, %d played, %d refused, guard zones %s\n", runs, st_ready, st_err, !nal ? "not used here" : guards() ? "intact" : "BROKEN");
 }
+#ifndef REAL
 static void t_long(void) { // longer than the deck buffer
   track_t *t = loader_track(0); u32 capf = t->cap_blocks * BLK; fA = 300; wav(SR, 1, 8, false, false, false, capf + 5000, tone); load(0, "long.wav"); CHECK(t->state == TRK_READY && t->frames == capf && t->error[0], "too long: %d %u", t->state, t->frames);
   wav(SR * 2, 1, 8, false, false, false, capf * 2 + 9000, tone); load(0, "long2.wav"); CHECK(t->state == TRK_READY && t->frames == capf && t->error[0], "too long, resampled: %d %u", t->state, t->frames); CHECK(guards(), "write outside a buffer"); printf("too long track: cut at the buffer's end, note '%s'\n", t->error);
@@ -229,8 +250,20 @@ static void t_lib(void) {
   n = lib_scan("sdmc:/music/x/", e, 20); CHECK(n == 7 && !strcmp(e[0].name, "..") && !strcmp(e[0].path, "sdmc:/music") && !strcmp(e[3].path, "sdmc:/music/x/a.wav"), "folder: %s %s", e[0].path, e[3].path);
   lib_scan("sdmc:/music", e, 20); CHECK(!strcmp(e[0].path, "sdmc:/"), "up: %s", e[0].path); n = lib_scan("sdmc:/music", e, 3); CHECK(n == 3, "max"); n = lib_scan("sdmc:/", e, 0); CHECK(n == 0, "max 0"); puts("library scan ok");
 }
+#endif
 int main(void) {
-  loader_init(4 << 20); printf("fixed memory per deck without analysis and mp3 state: %u bytes\n", al[0].n); track_t *t = loader_track(0); CHECK(t->state == TRK_EMPTY && !loader_poll(), "start"); double t0 = secs();
-  t_adpcm(); t_fetch(); t_formats(); t_cues(); t_lib(); t_long(); t_cancel(); t_resample(); t_fuzz();
+#ifdef REAL
+  static u8 mem[16 << 20]; arena_init(mem, sizeof mem);
+#endif
+  loader_init(4 << 20); if (nal) printf("fixed memory per deck without analysis and mp3 state: %u bytes\n", al[0].n); else printf("analysis state %u, mp3 state %u bytes per deck\n", ana_state_size(), mp3_state_size()); track_t *t = loader_track(0); CHECK(t->state == TRK_EMPTY && !loader_poll(), "start"); double t0 = secs();
+#ifdef REAL
+  mp3(2000, 1, true, false); double t1 = secs(); t = load(1, "x.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)(2000 * 1152 - ENC - 1200) * SR / 44100), "real mp3: %d '%s' %u", t->state, t->error, t->frames);
+  printf("real decoder: 2000 frames (52 s), title '%s', bpm %.1f, %.0f ns per output frame on this PC\n", t->title, (double)t->bpm, (secs() - t1) * 1e9 / t->frames);
+  mp3(60, 0, false, true); t = load(1, "y.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)60 * 1152 * SR / 44100), "real mp3 with junk: %u", t->frames);
+  t_cancel();
+#else
+  t_adpcm(); t_fetch(); t_formats(); t_cues(); t_lib(); t_long(); t_cancel(); t_resample();
+#endif
+  t_fuzz();
   printf("%s, %d failures, %.1f s\n", bad ? "FAILED" : "PASSED", bad, secs() - t0); return bad != 0;
 }

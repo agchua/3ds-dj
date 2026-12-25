@@ -18,6 +18,7 @@ static lib_entry *ent; static int ent_max; static u8 lvl[SPAN];
 static u32 hash(const char *s) { u32 h = 2166136261u; while (*s) h = (h ^ (u8)*s++) * 16777619u; return h | 1; }
 static f32 tbpm(const track_t *t) { f32 b = t->bpm; return b > 20 ? b : 120; }         // no known tempo: count in half seconds
 static f32 beat_of(const track_t *t, double pos) { return (f32)((pos - (double)t->beat0) * (double)(tbpm(t) * (1.0f / (60.0f * SR)))); }
+static f32 fold(f32 r) { return r > 1.5f ? r * 0.5f : r < 0.7f ? r * 2 : r; }         // the decks also sync at half and double tempo
 static f32 lerp(f32 a, f32 b, f32 t) { return a + (b - a) * mx_clamp(t, 0, 1); }
 static void par(int ch, int p, f32 v) { eng_do(C_PARAM, ch, p, v); }
 static void neutral(int d) { par(d, P_LOW, 0.5f); par(d, P_HIGH, 0.5f); par(d, P_FILTER, 0.5f); }
@@ -38,12 +39,12 @@ static void request(int deck, int live, f32 bpm) {
 }
 static f32 first_beat(const track_t *t) { f32 bar = 4 * 60.0f * SR / tbpm(t), b = (f32)t->beat0; if (t->bpm <= 20) return 0; b -= mx_floor(b / bar) * bar; return b; } // first downbeat inside the file
 static void arm(const eng_view *v, f32 lb, f32 end) { // the next deck is loaded: silent, bass closed, waiting for the outro
-  const track_t *t = loader_track(A.next), *l = loader_track(A.live); f32 lv = v->d[A.live].bpm > 20 ? v->d[A.live].bpm : 0, r = lv > 0 && t->bpm > 20 && l->bpm > 20 ? lv / t->bpm : 0;
+  const track_t *t = loader_track(A.next), *l = loader_track(A.live); f32 lv = v->d[A.live].bpm > 20 ? v->d[A.live].bpm : 0, r = lv > 0 && t->bpm > 20 && l->bpm > 20 ? fold(lv / t->bpm) : 0;
   A.bare = !v->d[A.live].playing; A.gen = t->generation; A.synced = !A.bare && r > 0.88f && r < 1.14f; A.vol = v->param[A.live][P_VOL]; if (A.vol < 0.3f) A.vol = 0.8f;
   A.low = v->param[A.live][P_LOW]; A.xf0 = v->param[CH_MASTER][P_XFADE]; A.gdeck = -1;
   A.at = outro[A.live]; while (A.at < lb + 1) A.at += 4;                              // late: next bar
   A.len = A.synced ? MIX : 8; while (A.len > 4 && A.at + A.len > end) A.len *= 0.5f;
-  par(A.next, P_SPEED, 1); eng_do(C_QUANT, A.next, 0, 0); eng_do(C_KEYLOCK, A.next, A.synced, 0); eng_do(C_SYNC, A.next, A.synced, 0); eng_do(C_SEEK, A.next, 0, first_beat(t));
+  par(A.next, P_SPEED, 1); eng_do(C_KEYLOCK, A.next, A.synced, 0); eng_do(C_SYNC, A.next, A.synced, 0); eng_do(C_SEEK, A.next, 0, first_beat(t));
   neutral(A.next); if (!A.bare) { par(A.next, P_VOL, 0); par(A.next, P_LOW, 0); }
   A.st = ARMED;
 }
@@ -57,7 +58,7 @@ static void moves(f32 u, f32 beats) { // u 0..1 over the blend
 static void finish(const eng_view *v) {
   int n = A.next, l = A.live; const track_t *t = loader_track(n);
   par(CH_MASTER, P_XFADE, n ? 1 : 0); par(n, P_VOL, A.vol); neutral(n); eng_do(C_PLAY, l, 0, 0); neutral(l);
-  if (A.synced) { f32 r = v->d[n].bpm / tbpm(t); par(n, P_SPEED, r); eng_do(C_SYNC, n, 0, 0); A.gdeck = n; A.gfrom = A.gset = r; A.gprog = 0; } // then back to the track's own tempo within 64 beats
+  if (A.synced) { f32 r = v->d[n].bpm / tbpm(t); eng_do(C_SYNC, n, 0, 0); par(n, P_SPEED, r); A.gdeck = n; A.gfrom = A.gset = r; A.gprog = 0; } // then back to the track's own tempo within 64 beats
   A.st = WATCH; A.live = n;
 }
 void adj_block(const eng_view *v) {
@@ -134,7 +135,7 @@ static f32 key_cost(int a, int b) { // steps on the Camelot wheel: same 0, neigh
 static f32 cost(u32 h, f32 bpm, int key, int energy) {
   for (int i = 0; i < 8; i++) if (bad[i] == h) return 1e9f;
   f32 c = key_cost(Q.key, key), p = 25; int e = energy - Q.energy;
-  if (Q.bpm > 20 && bpm > 20) { p = 100 * (bpm / Q.bpm - 1); if (p < 0) p = -p; if (p > 6) p = 6 + (p - 6) * 4; } // more than 6 % of pitch is audible
+  if (Q.bpm > 20 && bpm > 20) { f32 r = bpm / Q.bpm, q = fold(r); p = 100 * (q - 1); if (p < 0) p = -p; if (p > 6) p = 6 + (p - 6) * 4; if (q != r) p += 8; } // more than 6 % of pitch is audible
   c += p + (f32)(e < 0 ? -e : e) * (1 / 64.0f);
   for (u32 k = 0; k < HIST && k < hist_n; k++) if (hist[(hist_n - 1 - k) % HIST] == h) return c + 10000 - 200 * (f32)k; // played already: only when nothing else is left, oldest first
   return c;

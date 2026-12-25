@@ -28,7 +28,7 @@ u32 hal_size(int fd) { (void)fd; return fsize; } void hal_close(int fd) { (void)
 static double beat; static void blk(double bpf) { last_off = 0; seq_run(beat, bpf, BLK); beat += bpf * BLK; now += BLK; last_off = 0; }
 static double B(double bpm) { return bpm / 60 / SR; }
 static void go(double bpm, double beats) { double e = beat + beats; while (beat < e - 1e-9) blk(B(bpm)); }
-static void fresh(double b) { seq_init(); for (int p = 0; p < 5; p++) seq_cmd(C_SEQ_CLEAR, p, 0, 0); memset(on_cnt, 0, sizeof on_cnt); memset(midi_on, 0, sizeof midi_on); nl = 0; now = 0; beat = b; last_off = 0; }
+static void fresh(double b) { seq_init(); for (int p = 0; p < 5; p++) { seq_cmd(C_SEQ_CLEAR, p, 0, 0); seq_cmd(C_SEQ_LEN, p, 16, 0); } memset(on_cnt, 0, sizeof on_cnt); memset(midi_on, 0, sizeof midi_on); nl = 0; now = 0; beat = b; last_off = 0; }
 static void step(int p, int s, int n, f32 v) { seq_cmd(C_SEQ_STEP, p, s | n << 8 | 1 << 16, v); }
 static void cell(int p, int s, int v, int hits, int ch, int acc, int link) { seq_cmd(C_SEQ_CELL, p, s | v << 8 | hits << 16 | ch << 20 | acc << 24 | (link ? SEQ_LINK : 0), 0); }
 static int sounding(void) { int n = 0; for (int p = 0; p < 5; p++) if (p != 3) for (int i = 0; i < 128; i++) n += on_cnt[p][i] != 0; for (int p = 0; p < 4; p++) for (int i = 0; i < 128; i++) n += midi_on[p][i]; return n; }
@@ -54,13 +54,13 @@ static void once(const char *name, int first) { // steps carry their number as v
 static void ladder(void) { fresh(0); for (int s = 0; s < 16; s++) step(3, s, s, 0.8f); seq_cmd(C_SEQ_RUN, 0, 1, 0); } // step s plays drum s
 static void t_clock(void) {
   ladder(); for (int i = 0; i < 20000; i++) { double bpm = 120 + 70 * sin(i * 0.003), save = beat; beat += R(100) * 1e-4 - 0.005; double e = beat; blk(B(bpm)); (void)e; beat = save + B(bpm) * BLK; if (i % 50 == 0) seq_cmd(C_SWING, 0, 0, R(60) * 0.01f); }
-  int want = (int)floor(beat * 4); CHECK(abs(nl - want) <= 1, "%d steps, %d expected", nl, want); once("tempo sweep 50-190, jitter 5 ms/1000, swing changes", 0);
+  int want = (int)floor(beat * 4); CHECK(abs(nl - want) <= 1, "%d steps, %d expected", nl, want); once("tempo sweep 50-190, jitter 0.005 beats, swing changes", 0);
   ladder(); double top = 0; for (int i = 0; i < 20000; i++) { int ph = i % 60; double bpf = ph < 40 ? B(128) : ph < 46 ? -B(128) * 0.6 : ph < 54 ? 0 : B(40); blk(bpf); if (beat > top) top = beat; } // small reverses, stops
   want = (int)floor(top * 4) + 1; CHECK(abs(nl - want) <= 1, "%d steps, %d expected", nl, want); once("small reverse, stop and slow start", 0);
   ladder(); { int laps = 0; for (int i = 0; i < 40000; i++) { blk(B(126)); if (beat >= 12) { beat -= 4; laps++; } } want = laps * 16; int fr = (int)floor(beat * 4) + 1; printf("loop of 4 beats: %d laps, ", laps); CHECK(abs(nl - (want + fr)) <= 1, "%d steps, %d expected", nl, want + fr); once("steps", 0); }
   ladder(); go(128, 9.6); beat += 64; go(128, 7); beat -= 48.0; go(128, 9.1); once("jumps of whole bars", 0);
   ladder(); go(120, 8.1); int a = nl; for (int i = 0; i < 100; i++) blk(-B(120)); int b = nl; go(120, 3); printf("long reverse: %d steps while backwards, %d after it\n", b - a, nl - b); CHECK(a == b && nl - b >= 11 && nl - b <= 13, "reverse");
-  ladder(); go(120, 2); beat = NAN; blk(NAN); beat = 2; blk(1e30); beat = 2.02; go(120, 4); CHECK(nl > 20 && nl < 27, "bad clock values: %d", nl); CHECK(sounding() <= 16, "x");
+  ladder(); go(120, 2); beat = (double)NAN; blk((double)NAN); beat = 2; blk(1e30); beat = 2.02; go(120, 4); CHECK(nl > 20 && nl < 27, "bad clock values: %d", nl); CHECK(sounding() <= 16, "x");
 }
 static bool seq_is(const char *what, int n, const int *part_note_on) { bool ok = nl == n; for (int i = 0; ok && i < n; i++) ok = lg[i].note == part_note_on[i * 2] && (lg[i].vel > 0) == part_note_on[i * 2 + 1]; if (!ok) { printf("%s got:", what); for (int i = 0; i < nl && i < 30; i++) printf(" %d%c@%d", lg[i].note, lg[i].vel > 0 ? '+' : '-', (int)lg[i].t); printf("\n"); } return ok; }
 static void t_notes(void) {
@@ -75,7 +75,7 @@ static void t_notes(void) {
   // routing: external only = internal silent, notes still end
   fresh(0); local_[2] = 0; step(2, 0, 40, 0.7f); seq_cmd(C_SEQ_RUN, 0, 1, 0); blk(B(120)); CHECK(midi_on[2][40] && !ons(2), "external only"); local_[2] = 1; go(120, 1); CHECK(!sounding(), "external note ends");
   // pattern change at the bar, 32 steps start at their first step
-  fresh(0); step(3, 0, 1, 0.8f); seq_cmd(C_SEQ_PAT, 3, 13, 0); seq_cmd(C_SEQ_LEN, 3, 32, 0); step(3, 0, 2, 0.8f); step(3, 16, 5, 0.8f); seq_cmd(C_SEQ_PAT, 3, 0, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 1.5); seq_cmd(C_SEQ_PAT, 3, 13, 0); eng_view v = { 0 }; seq_view(&v); CHECK(v.pattern[3] == 0 && seq_pending(3) == 13 && v.step[3] == 5, "waits for the bar (step %d)", v.step[3]); go(120, 14); const int z[] = { 1,1, 2,1, 5,1, 2,1 }; CHECK(seq_is("pattern change", 4, z), "pattern change"); CHECK(fabs((double)lg[1].t - 16 * F) < 1.01, "change time"); seq_view(&v); CHECK(v.pattern[3] == 13 && v.pat_len[3] == 32, "view");
+  fresh(0); step(3, 0, 1, 0.8f); seq_cmd(C_SEQ_PAT, 3, 13, 0); seq_cmd(C_SEQ_LEN, 3, 32, 0); step(3, 0, 2, 0.8f); step(3, 16, 5, 0.8f); seq_cmd(C_SEQ_PAT, 3, 0, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 1.45); seq_cmd(C_SEQ_PAT, 3, 13, 0); eng_view v = { 0 }; seq_view(&v); CHECK(v.pattern[3] == 0 && seq_pending(3) == 13 && v.step[3] == 5, "waits for the bar (step %d)", v.step[3]); go(120, 14); const int z[] = { 1,1, 2,1, 5,1, 2,1 }; CHECK(seq_is("pattern change", 4, z), "pattern change"); CHECK(fabs((double)lg[1].t - 16 * F) < 1.01, "change time"); seq_view(&v); CHECK(v.pattern[3] == 13 && v.pat_len[3] == 32, "view");
   fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); beat = 1; seq_cmd(C_SEQ_PAT, 3, 13, 0); for (int i = 0; i < 3000; i++) { blk(B(120)); if (beat >= 2) beat -= 1; } seq_view(&v); CHECK(v.pattern[3] == 13, "pattern change while the deck loops inside a bar");
 }
 static void t_live(void) {
@@ -83,7 +83,7 @@ static void t_live(void) {
   fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); go(120, 0.94); int n0 = nl; seq_live(3, 7, 0.9f); go(120, 3); CHECK(nl - n0 == 1, "early hit plays once, got %d", nl - n0); CHECK(seq_pattern(3, 4) == 1u << 7, "early hit on step 4");
   go(120, 0.08 + 4 - beat + 1); seq_live(3, 2, 0.9f); CHECK(seq_pattern(3, 4) == (1u << 7 | 1u << 2), "late hit, overdub: %x", seq_pattern(3, 4)); go(120, 4); CHECK(ons(3) == 5, "%d hits", ons(3));
   // synth note held for three steps comes back as long
-  fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); go(120, 0.5); seq_live(1, 60, 0.6f); go(120, 0.72); seq_live(1, 60, 0); CHECK(!sounding(), "live off"); nl = 0; go(120, 4); CHECK(ons(1) == 1 && nl == 2, "one note"); double len = nl == 2 ? (lg[1].t - lg[0].t) * B(120) : 0; printf("recorded length 0.72 beats, played back %.2f\n", len); CHECK(len > 0.55 && len < 0.75, "length"); CHECK((seq_pattern(1, 2) & 0x1FF) == (60 | 256), "note stored"); CHECK(abs((int)(seq_pattern(1, 2) >> 16) - 76) < 2, "velocity stored");
+  fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); go(120, 0.5); seq_live(1, 60, 0.6f); go(120, 0.72); seq_live(1, 60, 0); CHECK(!sounding(), "live off"); nl = 0; go(120, 4.5); CHECK(ons(1) == 1 && nl == 2, "one note"); double len = nl == 2 ? (lg[1].t - lg[0].t) * B(120) : 0; printf("recorded length 0.72 beats, played back %.2f\n", len); CHECK(len > 0.55 && len < 0.75, "length"); CHECK((seq_pattern(1, 2) & 0x1FF) == (60 | 256), "note stored"); CHECK(abs((int)(seq_pattern(1, 2) >> 16) - 76) < 2, "velocity stored");
   // scales and chords
   fresh(0); seq_cmd(C_SCALE, 0, 1, 0); seq_live(1, 61, 0.5f); CHECK(lg[0].note == 60, "snap to C major"); seq_live(1, 61, 0); CHECK(!sounding(), "snapped note ends"); seq_live(1, 61, 0.5f); seq_cmd(C_SCALE, 5, 2, 0); seq_live(1, 61, 0); CHECK(!sounding(), "scale changed while held");
   fresh(0); seq_cmd(C_SCALE, 9, 2, 0); seq_cmd(C_ARP, 0, 5, 0); seq_live(0, 57, 0.8f); const int x[] = { 57,1, 60,1, 64,1 }; CHECK(seq_is("chord", 3, x), "A minor chord"); seq_live(0, 60, 0.8f); nl = 0; seq_live(0, 57, 0); const int y[] = { 57,0 }; CHECK(seq_is("shared", 1, y), "shared notes go on"); seq_live(0, 60, 0); CHECK(!sounding(), "chords end");
@@ -98,7 +98,7 @@ static void t_make(void) {
   fresh(0); seq_cmd(C_SEQ_LEN, 3, 8, 0); seq_cmd(C_SEQ_CLEAR, 3, SEQ_EUCLID(3, 0, 8), 0); u32 m = 0; for (int s = 0; s < 8; s++) m |= (seq_pattern(3, s) >> 8 & 1) << s; CHECK(m == 0x49, "euclid 3 of 8: %x", m); // x--x--x-
   for (int len = 1; len <= 32; len++) for (int h = 0; h <= len; h++) { seq_cmd(C_SEQ_LEN, 3, len, 0); seq_cmd(C_SEQ_CLEAR, 3, SEQ_EUCLID(h, len & 7, 8), 0); CHECK(count(3) == h, "euclid %d of %d gives %d", h, len, count(3)); }
   seq_cmd(C_SEQ_LEN, 3, 16, 0); int lo[5], hi[5]; for (int p = 0; p < 5; p++) { lo[p] = 999; hi[p] = 0; for (int i = 1; i < 200; i++) { seq_cmd(C_SEQ_CLEAR, p, SEQ_RANDOM(i), 0.5f); int c = count(p); if (c < lo[p]) lo[p] = c; if (c > hi[p]) hi[p] = c; } CHECK(hi[p] > 0 && lo[p] > 0, "random part %d %d..%d", p, lo[p], hi[p]); }
-  printf("random patterns, notes per 16 steps:"); for (int p = 0; p < 5; p++) printf(" %d-%d", lo[p], hi[p]); printf("\n");
+  printf("random patterns, notes per pattern:"); for (int p = 0; p < 5; p++) printf(" %d-%d", lo[p], hi[p]); printf("\n");
   seq_init(); int notes = 0; eng_view v = { 0 }; for (int i = 0; i < 12; i++) for (int p = 0; p < 4; p++) { seq_cmd(C_SEQ_PAT, p, i, 0); seq_view(&v); int c = count(p); notes += c; CHECK(c > 0, "factory pattern %d part %d is empty", i, p); CHECK(v.pat_len[p] == 16 || v.pat_len[p] == 32, "factory length %d", v.pat_len[p]);
       for (int s = 0; p < 3 && s < 32; s++) { u32 q = seq_pattern(p, s); int lo2 = p == 2 ? 26 : 50; if (q) CHECK((int)(q & 127) >= lo2 && (q & 127) <= (p == 2 ? 50 : 84), "factory %d part %d note %d", i, p, q & 127); if (q || (seq_cell_get(p, s, 0) & 128)) CHECK(s < v.pat_len[p], "beyond the end"); } }
   printf("factory: 12 patterns x 4 parts, %d notes\n", notes);

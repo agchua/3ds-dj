@@ -6,7 +6,7 @@
 // A Xing/Info frame is not special: it decodes to one silent frame. Tables are static, so the first mp3_init must finish before a second thread starts.
 #include "dj.h"
 
-#define HUFF_POOL 7168        // u16 entries; tests/test_mp3.c checks the number really used
+#define HUFF_POOL 12288       // u16 entries; tests/test_mp3.c checks the number really used
 #define RES_KEEP 511          // most bytes main_data_begin can reach back
 #define RES_SIZE (RES_KEEP + 1441 + 64) // + largest frame + zeros for reads past the end
 

@@ -13,7 +13,7 @@ Source tags (each tag in the text is a link):
 |---|---|
 | [3FIRM] [3BOOT] [3MEM] [3CSND] [3LCD] [3GPU] [3PXI] [3HID] [3CFG] [3SPI] [3MIC] [3I2S] [3PDN] [3IRQ] [3GPIO] [3I2C] | 3dbrew pages |
 | [GBATEK] | GBATEK, one page; the section name is given in the text |
-| [N-start] [N-sys] [N-power] [N-mmu] [N-codec] [N-csnd] [N-spi] [N-hid] [N-i2c] [N-mcu] [N-gfx] [N-lcd] [N-irq] [N-pdn] [N-timer] [N-gpio] [N-pxi] [N-map] | libn3ds (GPL-3.0) |
+| [N-start] [N-sys] [N-power] [N-mmu] [N-codec] [N-csnd] [N-spi] [N-hid] [N-i2c] [N-mcu] [N-gfx] [N-lcd] [N-pdc] [N-irq] [N-pdn] [N-timer] [N-gpio] [N-pxi] [N-map] | libn3ds (GPL-3.0) |
 | [Luma-chain] [Luma-start9] [Luma-firm] [Luma-a11] [Luma-start11] [Luma-screen] | Luma3DS (GPL-3.0) |
 | [b9s-chain] [b9s-entry] [b9s-firm] [b9s-main9] [b9s-a11] | boot9strap (GPL-3.0) |
 | [fb-9] [fb-11] [fb-start] | fastboot3DS (GPL-3.0) |
@@ -206,8 +206,8 @@ Turn-on sequence:
 1. SCU at 0x17E00000: control = 0x1FFE (off), +0x0C = 0xFFFF (invalidate all tags), control = 0x1FFF (on).
 2. `c8,c7,0` = 0 (TLB), DSB.
 3. ACR `|= 0x2F` (return stack, both predictors, folding, **bit 5 SMP** = join coherency).
-4. SCTLR `|= 0x00C03805` : MMU (0), D (2), Z (11)... full list: M 0x1, C 0x4, Z 0x800, I 0x1000, V 0x2000 (high
-   vectors), U 0x400000, XP 0x800000.
+4. SCTLR `|= 0x00C03805` = M 0x1 (MMU), C 0x4 (D-cache), Z 0x800 (branch prediction), I 0x1000 (I-cache), V 0x2000
+   (high vectors), U 0x400000 (unaligned access), XP 0x800000 (extended descriptors).
 5. Invalidate both caches, DSB, flush prefetch.
 
 Write-through memory behaves as non-cached on this CPU. [N-mmu]
@@ -391,10 +391,14 @@ Proposed VRAM: top A 0x18000000, top B 0x18030000, bottom A 0x18060000, bottom B
 without garbage on screen.
 
 Swap per frame: finish drawing, `clean all` + DSB, write +0x78, then wait for the next vblank before drawing in the old
-front buffer. Vblank can be polled: +0x7C bit 13 = in vertical blank [GBATEK], or GIC pending bit of 0x2A/0x2B without enabling it.
+front buffer. To poll without interrupts: the counter at **+0x54** is the position along the 400/320-pixel axis (the slow, frame axis;
+libn3ds `v_count`, GBATEK `H_CURR_POS`). `counter >= 402` = frame blanking in 2D mode on both screens. [N-gfx] [GBATEK]
 
-Frame time = 451 lines * 414 dots * 24 CPU clocks = 4481136 clocks = 16.7137 ms (**59.831 Hz**), from the values
-V total 450, H total 413. [N-gfx] [GBATEK]
+Naming trap: the panels scan along the short side. GBATEK's "V" registers are the fast 240-pixel axis and its "H" the slow axis;
+libn3ds names them the other way round. "Vblank" in this file always means the slow axis, once per frame.
+
+Frame time = 451 * 414 * 24 CPU clocks = 4481136 clocks = 16.7137 ms (**59.831 Hz**), from the totals 450 (+0x00) and
+413 (+0x24). [N-gfx] [GBATEK] Audio blocks are 7.8219 ms, so a frame needs 2.137 blocks on average: never tie audio to frames.
 
 ### 6.4 LCD block 0x10202000 [3LCD] [N-lcd] [GBATEK] "3DS Video LCD Registers"
 
@@ -410,19 +414,46 @@ V total 450, H total 413. [N-gfx] [GBATEK]
 
 Luma's brightness levels are 0x26, 0x39, 0x4C, 0x5F. [Luma-screen] If a brightness control is wanted, use only these four.
 
-### 6.5 Stereoscopic 3D (optional, off by default) [N-gfx] [N-lcd]
+### 6.5 Timing registers and stereoscopic 3D (optional, off by default) [N-pdc] [N-gfx] [N-lcd]
 
-Documented by libn3ds, not tested by us. Under forced black:
+`hi:lo` = `hi << 16 | lo`. Only needed for 3D or for a full initialisation without the loader.
 
-1. Top controller: V total 827 (+0x00), +0x08 and +0x0C = 802 in the same places where 2D has 449, V interrupt word (+0x1C) =
-   `806<<16 | 802`, +0x60 = `802<<16 | 209`... the field mapping of the 3D preset must be taken from libn3ds `gfx.c` when this
-   is implemented `[?]`.
-2. Format 0x00080322, left buffer in +0x68/+0x6C, right buffer in +0x94/+0x98, both 240x400.
-3. 0x10202000 = 0x00010001, MCU register 0x2C = 1 (3D LED, Old 3DS).
-4. Off: MCU 0x2C = 0, 0x10202000 = 0, 2D timings and format back.
+| Offset | top 2D | top 3D | bottom |
+|---|---|---|---|
+| +0x00 | 450 | 450 | 450 |
+| +0x04 | 209 | 209 | 209 |
+| +0x08, +0x0C | 449 | 449 | 449 |
+| +0x10 | 0 | 0 | 205 |
+| +0x14 | 207 | 207 | 207 |
+| +0x18 | 209 | 209 | 209 |
+| +0x1C | 453:449 | 453:449 | 453:449 |
+| +0x20 | 1:0 | 1:0 | 1:0 |
+| +0x24 | 413 | **827** | 413 |
+| +0x28 | 2 | 2 | 82 |
+| +0x2C, +0x30 | 402 | **802** | 402 |
+| +0x34 | 402 | **802** | 79 |
+| +0x38 | 1 | 1 | 80 |
+| +0x3C | 2 | 2 | 82 |
+| +0x40 | 406:402 | **806:802** | 408:404 |
+| +0x44 | 0 | 0 | 0 |
+| +0x48 | 0 | 0 | 0x11 |
+| +0x5C | 400:240 | 400:240 | 320:240 |
+| +0x60 | 449:209 | 449:209 | 449:209 |
+| +0x64 | 402:2 | **802:2** | 402:82 |
+| +0x9C | 0 | 0 | 0 |
 
-The 2DS family has no barrier: skip for models 3 and 5 (section 10.3). **Safest approach: ship without it**; use
-the 3D slider as an effect control instead.
+GBATEK prints slightly different resting values for the 2D screens (for example +0x40 = 403:402, +0x9C = 402:0); both work, which is one more reason to keep
+the loader's 2D values: read and save the bold registers before switching to 3D and write the saved values back afterwards.
+
+3D on, documented by libn3ds, not tested by us. Do it under forced black, right after a frame interrupt:
+
+1. Write the bold values of the 3D column to 0x10400400.
+2. Format 0x00080322; left buffer in +0x68/+0x6C, right buffer in +0x94/+0x98, both 240x400, stride 480.
+3. 0x10202000 = 0x00010001; MCU register 0x2C = 1 (3D LED, Old 3DS only).
+4. Off: MCU 0x2C = 0, 0x10202000 = 0, saved timings, format 0x00080342, right-eye addresses = left-eye addresses.
+
+Frame blanking in 3D mode starts at counter 802, not 402. The 2DS family has no barrier: skip for models 3 and 5 (section 10.3).
+**Safest approach: ship without it** and use the 3D slider as an effect control; it also saves drawing the top screen twice.
 
 ### 6.6 If argc is 1 (screens off)
 
@@ -469,7 +500,7 @@ Shutdown: control = 0x4008, sync = 0.
 ## 8. Buttons
 
 `0x10146000`, 16 bit, **0 = pressed**: bit 0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L, 10 X, 11 Y.
-[3HID] [GBATEK] These are the project's `K_*` bits: `keys = ~reg & 0xFFF`.
+[3HID] [N-hid] [GM9-hid] [GBATEK] These are the project's `K_*` bits: `keys = ~reg & 0xFFF`.
 
 HOME, POWER and the Wi-Fi button come from the MCU (10.3); shell and pen state from GPIO (section 13).
 
@@ -493,7 +524,7 @@ HOME, POWER and the Wi-Fi button come from the MCU (10.3); shell and pen state f
 
 ### 9.1 SPI bus of the codec [3SPI] [N-spi]
 
-`0x101401C0` (32 bit) `|= 7`... write 7: new register interface for all three buses. Codec: base **0x10142800**, chip select 0, clock
+`0x101401C0` (32 bit) = 7: new register interface for all three buses. Codec: base **0x10142800**, chip select 0, clock
 setting 5 (16 MHz).
 
 | Offset | What |
@@ -552,8 +583,8 @@ Values in decimal registers, hex data. Audio needs this; without it CSND plays i
 7. **Old 3DS only (model byte 0):** GPIO3 bit 0 as output, high, wait 10 ms (pop suppression).
 8. I2S: 0x10145000 = 0, 0x10145002 = 0, then 0x10145000 = **0xC800**, 0x10145002 = **0xE000** (16 bit each).
 9. mask(101:17, 0x10, 0x1C); 100:122 = 0; 100:120 = 0.
-10. Mute: mask(0:63, 0, 0xC0); 0:64 = 0x0C; mask(100:119, 0x0C, 0x0C). Wait until (100:38 & 0x44) == 0x44 and (100:38 & 0x88) == 0x88, but
-    at most 100 ms.
+10. Mute: mask(0:63, 0, 0xC0); 0:64 = 0x0C; mask(100:119, 0x0C, 0x0C). Wait until (100:38 & 0x44) == 0x44 (I2S1) and (100:38 & 0x88) == 0x88 (I2S2), polling
+    every 1 ms, at most 100 ms.
 11. Filters (table below).
 12. mask(100:118, 0xC0, 0xC0) (DAC power), wait 10 ms, then until (100:37 & 0x88) == 0x88, at most 100 ms.
 13. 101:10 = 0x0A (routing).
@@ -563,7 +594,7 @@ Values in decimal registers, hex data. Audio needs this; without it CSND plays i
 17. Old 3DS only: GPIO3 bit 0 = 0, wait 18 ms.
 18. Section 9.3.
 
-GBATEK's register list gives the same values for every one of these registers. [GBATEK] "3DS TSC, Register Summary"
+GBATEK's register list shows the same values for these registers, except that it lists 100:123 and the volumes as taken from the calibration file. [GBATEK] "3DS TSC, Register Summary"
 
 Every wait needs a time limit; on time-out go on and note it on the debug line.
 
@@ -573,27 +604,27 @@ Filters. Each value is 16 bit signed, sent **big endian**; a biquad is b0, b1, b
 | Target page:reg | Length | Values |
 |---|---|---|
 | 9:2, 9:8, 10:2 | 6 | 32767, 0, 0 |
-| 8:12, 8:76, 10:12 | 50 | three times {-12959, -8785, 32767, 8785, 12959}, then ID, ID |
+| 8:12, 8:76, 10:12 | 50 | {-12959, -8785, 32767, 8785, 12959} three times, then ID, ID |
 | 11:2, 11:66 (headphones, 32 kHz) | 30 | ID, ID, {32736, -16368, 0, 16352, 0} |
 | 11:32, 11:96 (headphones, 47 kHz) | 30 | ID, ID, {32745, -16372, 0, 16361, 0} |
 | 12:2, 12:66 (speaker, 32 kHz) | 30 | {32767, -27535, 22413, 30870, -29096}, {-14000, 30000, -14000, 0, 0}, {32736, -16368, 0, 16352, 0} |
 | 12:32, 12:96 (speaker, 47 kHz) | 30 | {32767, -28995, 25277, 31456, -30200}, {-14402, 30000, -14402, 0, 0}, {32745, -16372, 0, 16361, 0} |
 
-These are libn3ds's defaults, used when no calibration file is on the SD card. **Simplification that cannot hurt:** write `ID` for all blocks (flat
-response) and use the speaker curve later. Do not leave them unwritten: coefficient RAM content after the soft reset is unknown.
+These are libn3ds's defaults, used when no calibration file is on the SD card. Write them all as listed: the last speaker section blocks very low
+frequencies, which the small speakers should not get. Do not leave blocks unwritten: coefficient RAM content after the soft reset is unknown.
 
 ### 9.5 While running
 
 - Headphone jack: when GPIO2 bit 0 changes and stays stable for 100 ms, repeat step 3's 100:69 write. The analogue outputs are both set up already.
 - Volume: the slider is applied without our help: the MCU forwards it to the codec ([GBATEK] "MCU Status"), if 0:116 bit 7 = 1, which is
   the default ([N-codec]). `hal` volume should therefore be done in the mixer.
-- Codec access takes about 30 us for the 52-byte read. Do it in the main loop, never from two contexts at once.
+- The 53 bytes of the touch read take about 27 us at 16 MHz (computed). Do it in the main loop, never from two contexts at once.
 
 ### 9.6 Before power off or reboot [N-codec]
 
 Stop CSND channels. Old 3DS: GPIO3 bit 0 = 1, 10 ms. mask(103:37, 0, 3); mask(103:38, 0, 0x80); mask(103:36, 0x80, 0x80);
 mask(100:118, 0, 0xC0), 30 ms, wait (100:37 & 0x88) == 0 (limit 100 ms); mask(100:34, 2, 2), 30 ms. 0x10145000 = 0, 0x10145002 = 0; 0x10141220 = 0; Old 3DS: GPIO3 bit 0 = 0,
-18 ms. Skipping it costs a pop, not damage; the MCU cuts the power anyway.
+18 ms. Always run this sequence; put a time limit on each wait so that power off can never hang.
 
 ---
 
@@ -763,7 +794,8 @@ Keep the writer 2 to 3 blocks ahead of the player: latency 16 to 23 ms.
 Start:
 
 1. Codec [N-codec]: mask(100:34, 0, 4); 4:8 = {32737, -32737, 32705} (6 bytes, big endian); 5:8 and 5:72 = 56 bytes each = {32767, 0, 0} and five times `ID`;
-   mask(1:48, 0x40, 0xC0); mask(1:49, 0x40, 0xC0); 101:51 = 3 (bias); mask(101:65, 0, 0x3F); mask(101:66, 2, 3); 1:47 = 43 (gain).
+   mask(1:48, 0x40, 0xC0); mask(1:49, 0x40, 0xC0); 101:51 = 3 (bias); mask(101:65, 0, 0x3F); mask(101:66, 2, 3); 1:47 = 43 (gain). For 101:65 and 101:66 write, read
+   back, and repeat until the value sticks, at most 64 times.
 2. Unmute [GBATEK] "3DS TSC": 0:81 = 0x80, 0:82 = 0x00. (Mute: 0:81 = 0, 0:82 = 0x80.) libn3ds does not do this step.
 3. I2S1 already runs at 32.7 kHz with its enable bit set (9.4 step 8).
 4. 0x10162000 = 0; = 0x1000; = **0xE002** (enable, interrupt at half full, plain mono, rate/1). Data rate = 32728.498 Hz, the project's SR.
@@ -859,14 +891,14 @@ On a failure: LED colour and forced LCD colour per step, so the owner can report
 | Anything on real hardware | no console, no emulator here | LED and screen colours per start step (section 15) |
 | Order of the six slots at 0x1FFFFFA0 | not found in the pages read | same endless loop in all; own high vectors |
 | Halves of display register +0x5C | sources disagree | keep the loader's value |
-| 3D timings and barrier | only libn3ds documents it; 6.5 is incomplete | no stereoscopic mode in the first version |
+| 3D timings and barrier | only libn3ds documents the sequence | no stereoscopic mode in the first version |
 | Channel +0x0C as play position | libn3ds yes, GBATEK only says readable | timer is the master, register is a check |
 | CSND +0x14 | 3dbrew names it a second address, libn3ds and GBATEK loop restart | mono channels, +0x14 = start address |
 | CSND rate register sign | GBATEK's formula is marked wrong by itself | `0x10000 - divider` as in libn3ds |
 | I2S master clock bit 14 | GBATEK 0, libn3ds 1 | the libn3ds set as a whole; second try 0xA000 |
 | 1:1 32.7 kHz I2S2 | nobody seen using it | 47.6 kHz, 0xE000 |
 | Microphone control bits | taken from the DSi chapter | run-time check, failure disables the microphone |
-| Microphone unmute 0:81, 0:82 | GBATEK only | do it; harmless codec registers |
+| Microphone unmute 0:81, 0:82 | GBATEK only | do it, and restore the muted values when the microphone stops |
 | ZL/ZR/C-stick | 3dbrew marks it a stub; GBATEK measured ZL only, ZR bit from 3dbrew | validate the status byte; every function also reachable without ZL/ZR |
 | Circle pad range, touch calibration, 3D slider range | per-console calibration is in NAND, which we do not touch | auto-centre, adaptive range, touch margin |
 | Timer rate at 804 MHz | not confirmed | stay at 268 MHz |
@@ -905,6 +937,7 @@ summary and from libn3ds.
 [N-i2c]: https://github.com/profi200/libn3ds/blob/master/source/arm11/drivers/i2c.c
 [N-mcu]: https://github.com/profi200/libn3ds/blob/master/source/arm11/drivers/mcu.c
 [N-gfx]: https://github.com/profi200/libn3ds/blob/master/source/arm11/drivers/gfx.c
+[N-pdc]: https://github.com/profi200/libn3ds/blob/master/include/arm11/drivers/pdc_presets.h
 [N-lcd]: https://github.com/profi200/libn3ds/blob/master/source/arm11/drivers/lcd.c
 [N-irq]: https://github.com/profi200/libn3ds/blob/master/source/arm11/drivers/interrupt.c
 [N-pdn]: https://github.com/profi200/libn3ds/blob/master/source/arm11/drivers/pdn.c

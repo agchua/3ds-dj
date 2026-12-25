@@ -76,7 +76,7 @@ static seq_cell mk(int part, int note, f32 vel, int hits, int chance, bool acc, 
 }
 static f32 cell_vel(int part, seq_cell c) {
   if (part == 4) return c.trig & 2 ? 1 : c.trig & 128 ? 0.45f : 0.75f;
-  f32 v = c.start ? (c.start - 1) * 0.005f : 0.75f; if (c.trig & 2) v += 0.25f;
+  f32 v = c.start ? (c.start - 1) * 0.005f : part < 3 ? 0.6f : 0.75f; if (c.trig & 2) v += 0.25f;
   return mx_clamp(v, 0.02f, 1);
 }
 static void write_cell(int part, int s, int v, seq_cell c) { // also cuts what is left of a longer note that was there
@@ -204,8 +204,8 @@ void seq_run(double b0, double bpf, int n) {
       else release(who, frame(t));
     } else if (kind == 2) arp_off(who, frame(t));
     else if (kind == 3) { release(who, frame(t)); strike(who, l->vel * 0.9f, frame(t)); l->off = t + l->gate; l->hit = t + l->iv; l->left--; }
-    else if (kind == 4) { ar[who].now = 0; ar[who].m++; if (t < 0) t = 0; arp_tick(who, t, ab + t * vbpf); ar[who].age = -t * vbpf; }
-    else { if (t < 0) t = 0; since = -t * bpf; step_all(next, t, bpf); }
+    else if (kind == 4) { ar[who].now = 0; ar[who].m++; if (t < -1) t = 0; arp_tick(who, t, ab + t * vbpf); ar[who].age = -t * vbpf; }
+    else { if (t < -1) t = 0; since = -t * bpf; step_all(next, t, bpf); }
   }
   for (int i = 0; i < NLANE; i++) { La[i].off -= n; La[i].hit -= n; }
   for (int p = 0; p < 3; p++) { ar[p].off -= n; ar[p].age += vbpf * n; }
@@ -213,7 +213,7 @@ void seq_run(double b0, double bpf, int n) {
 }
 
 // ---------------------------------------------------------------- pattern makers
-enum { KK, SN, CP, CH, OH, LT, MT, HT, RS, CB, CL, SH, CG, RD, CR, ZP }; // drum voices
+enum { KK, SN, RS, CP, CH, OH, LT, MT, HT, CR, RD, CB, CL, SH, CG, ZP }; // drum voices in the order of synth.c
 static f32 rnd01(u32 *r) { return (mx_rand(r) >> 8) * (1 / 16777216.0f); }
 static void euclid(int part, int v, int note, int hits, int rot) {
   int len = plen(part); hits = mx_iclamp(hits, 0, len);
@@ -242,7 +242,7 @@ static void random_pat(int part, u32 seed, f32 dens) {
     if (!scale && !root) base = bass ? 33 : part ? 69 : 57; // no key chosen: A, like the factory patterns
     seq_cell m[8];
     for (int s = 0; s < 8; s++) {
-      f32 p = bass ? (s & 1 ? 0.6f : 0.9f) : part ? (s & 1 ? 0.4f : 0.7f) : (s % 3 ? 0.15f : 0.9f); bool on = (s == 0 && part != 1) || rnd01(&r) < p * (0.4f + dens);
+      f32 p = bass ? (s & 1 ? 0.45f : 0.8f) : part ? (s & 1 ? 0.4f : 0.7f) : (s % 3 ? 0.15f : 0.9f); bool on = (s == 0 && part != 1) || rnd01(&r) < p * (0.4f + dens);
       m[s] = on ? mk(part, base + deg[s ? mx_rand(&r) % 12 : 0], s & 3 ? 0.6f : 0.75f, 1, 7, rnd01(&r) < 0.2f, bass && s && rnd01(&r) < 0.25f, part ? 0 : 2) : (seq_cell){ 0 };
     }
     for (int s = 0; s < plen(part); s++) { // question and answer: every second half ends differently

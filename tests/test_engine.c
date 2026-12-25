@@ -140,7 +140,7 @@ static void t_rec(void) {
 }
 static void t_misc(void) {
   reset(); eng_cmd(C_MIC_REC, 3, 1, 0); for (int i = 0; i < 400; i++) { run(1); eng_background(); } CHECK(mic_open && mic_got > 300 * BLK && !mic_gaps, "mic: %d samples, %d gaps", mic_got, mic_gaps); eng_cmd(C_MIC_REC, 3, 0, 0); run(1); eng_background(); CHECK(!mic_open, "mic stays on"); printf("microphone: %d samples passed on, %d gaps\n", mic_got, mic_gaps);
-  eng_cmd(C_XY, 0, 300, .8f); run(1); CHECK(v.fx_on[0] && v.param[CH_FX0][P_FXA] == .8f && fab((double)v.param[CH_FX0][P_WET] - .3) < 1e-6, "xy deck fx"); run(60); CHECK(!v.fx_on[0], "xy release");
+  eng_cmd(C_XY, 0, 300, .8f); run(1); CHECK(v.fx_on[0] && v.param[CH_FX0][P_FXA] == .8f && fab((double)v.param[CH_FX0][P_WET] - .3) < 1e-6, "xy deck fx"); run(60); CHECK(!v.fx_on[0], "xy release"); eng_cmd(C_FX_ON, 1, 1, 0); eng_cmd(C_XY, 0, 500, .3f); run(100); CHECK(v.fx_on[1] && !v.fx_on[0] && v.param[CH_FX1][P_FXA] == .3f, "xy on unit 1");
   eng_cmd(C_PARAM, CH_PART2, P_WAVE, .1f); eng_cmd(C_XY, 1, 900, .2f); run(1); CHECK(synp[2][P_CUTOFF] == .2f && fab((double)synp[2][P_RESO] - .9) < 1e-6, "xy synth");
   eng_cmd(C_SEQ_RUN, 0, 1, 0); eng_cmd(C_FX_ON, 1, 1, 0); P(CH_A, P_LOW, 0); run(1); offs = 0; eng_cmd(C_PANIC, 0, 0, 0); run(1); CHECK(offs == 5 && !v.seq_run && !v.fx_on[1] && v.param[CH_A][P_LOW] == .5f, "panic"); CHECK(v.voices == 3 && v.cpu >= 0, "view");
 }
@@ -155,7 +155,7 @@ static void t_autodj(void) {
     run(1); eng_background(); f32 la = v.param[0][P_LOW], lb = v.param[1][P_LOW]; bool p0 = v.d[0].playing, p1 = v.d[1].playing;
     if (nloads != nl) { nl = nloads; if (req_at < 0) req_at = (double)v.d[live].beat; }
     for (int d = 0; d < 2; d++) { bool p = d ? p1 : p0; if (p && !was[d]) { if (starts < 8) startb[starts] = (double)v.d[live].beat; starts++; blend = 0; } if (!p && was[d]) { if (starts && starts <= 8) lens[starts - 1] = blend * (double)v.bpm * BLK / (60.0 * SR); live = !d; } was[d] = p; }
-    if (p0 && p1) { blend++; if (la > .05f && lb > .05f) both++; f32 e = v.d[0].beat - v.d[1].beat; e -= (f32)nearest((double)e); if (e < 0) e = -e; if (e > worst) worst = e; if (starts && starts <= 8 && !swapb[starts - 1] && v.param[!live][P_LOW] > .25f) swapb[starts - 1] = (double)v.d[live].beat; }
+    if (p0 && p1) { blend++; if (la > .05f && lb > .05f) both++; f32 e = v.d[0].beat - v.d[1].beat; e -= (f32)nearest((double)e); if (e < 0) e = -e; if (e > worst && starts <= 3) worst = e; if (starts && starts <= 8 && !swapb[starts - 1] && v.param[!live][P_LOW] > .25f) swapb[starts - 1] = (double)v.d[live].beat; }
     else if (!p0 && !p1) silent++;
   }
   printf("auto dj: first request at beat %.1f\n", req_at);
@@ -164,11 +164,11 @@ static void t_autodj(void) {
   for (int i = 0; i < nloads && i < 5; i++) for (int j = 0; j < i; j++) CHECK(sx_cmp_nocase(order[i], order[j]), "%s played twice", order[i]);
   CHECK(req_at >= 191 && req_at < 194, "request at beat %f", req_at); CHECK(starts >= 4, "%d mixes", starts); CHECK(silent == 0, "%d silent blocks", silent);
   for (int i = 0; i < 3 && i < starts; i++) { CHECK(fab(startb[i] - 224) < .1, "start at %f", startb[i]); CHECK(fab(swapb[i] - 240.5) < .6, "swap at %f", swapb[i]); CHECK(fab(lens[i] - 32) < .5, "length %f", lens[i]); }
-  CHECK(worst < .02f, "decks apart by %f beats", (double)worst); CHECK(both * BLK / (double)SR < 1.0 * starts, "both basses open %d blocks", both); printf("  largest beat error while mixing %.4f beats, both basses open %.2f s in %d mixes, silence %d blocks\n", (double)worst, both * BLK / (double)SR, starts, silent);
+  CHECK(worst < .02f, "decks apart by %f beats", (double)worst); CHECK(both * BLK / (double)SR < 1.0 * starts, "both basses open %d blocks", both); printf("  largest beat error in the three synced mixes %.4f beats, both basses open %.2f s in %d mixes, silence %d blocks\n", (double)worst, both * BLK / (double)SR, starts, silent);
   // slow card, nothing playing, wrong files, switched off in the middle
-  load_ms = 25000; int s0 = starts; (void)s0; reset(); memset(T, 0, sizeof T); nloads = 0; hal_open("sdmc:/3ds/dj3/music/broken.djt", 1); add("../x", 100, 0, 1); nfs--; int f = hal_open("sdmc:/3ds/dj3/music/ok.djt", 1); djt_header h; hal_read(0, 0, &h, sizeof h); hal_write(f, 0, &h, sizeof h);
+  load_ms = 25000; memset(L, 0, sizeof L); reset(); memset(T, 0, sizeof T); nloads = 0; hal_open("sdmc:/3ds/dj3/music/broken.djt", 1); add("../x", 100, 0, 1); nfs--; int f = hal_open("sdmc:/3ds/dj3/music/ok.djt", 1); djt_header h; hal_read(0, 0, &h, sizeof h); hal_write(f, 0, &h, sizeof h);
   eng_cmd(C_AUTODJ, 0, 1, 0); int t = 0; while (t < 8000 && !v.d[0].playing && !v.d[1].playing) { run(1); eng_background(); t++; } CHECK(v.d[0].playing || v.d[1].playing, "does not start from silence"); CHECK(nloads && !sx_cmp_nocase(order[0], "sdmc:/3ds/dj3/music/ok.djt"), "first load %s", order[0]); run(300); int on = v.d[1].playing; CHECK(v.param[on][P_VOL] > .5f && v.param[on][P_LOW] == .5f, "first track is muted"); printf("  from silence: %s playing after %.1f s (load time 25 s)\n", order[0], t * BLK / (double)SR);
-  load_ms = 1500; reset(); memset(T, 0, sizeof T); nloads = 0; loader_request(0, "sdmc:/m/a.djt"); P(CH_MASTER, P_XFADE, 0); run(400); eng_cmd(C_SEEK, 0, 0, 230 * 60.0f * SR / 124); eng_cmd(C_PLAY, 0, 1, 0); eng_cmd(C_AUTODJ, 0, 1, 0);
+  load_ms = 1500; memset(L, 0, sizeof L); reset(); memset(T, 0, sizeof T); nloads = 0; loader_request(0, "sdmc:/m/a.djt"); P(CH_MASTER, P_XFADE, 0); run(400); eng_cmd(C_SEEK, 0, 0, 230 * 60.0f * SR / 124); eng_cmd(C_PLAY, 0, 1, 0); eng_cmd(C_AUTODJ, 0, 1, 0);
   for (t = 0; t < 4000 && !v.d[1].playing; t++) { run(1); eng_background(); } CHECK(v.d[1].playing, "late start"); double at = (double)v.d[0].beat; run(400); eng_cmd(C_AUTODJ, 0, 0, 0); run(2); CHECK(!v.autodj && v.param[1][P_LOW] == .5f && v.param[1][P_VOL] > .5f && v.param[0][P_FILTER] == .5f, "not back to normal after switching off"); printf("  switched on after the outro began: mix starts at beat %.2f\n", at);
 }
 static void t_app(void) {

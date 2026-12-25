@@ -13,7 +13,7 @@ static eng_view V, P; static volatile u32 pseq;              // V: working copy 
 static f32 cl[4][BLK], cr[4][BLK], sl[BLK], sr[BLK], wl[BLK], wr[BLK], dl0[BLK], dr0[BLK];
 static f32 fxg[2][5], chain, fxlev[2]; static i16 mlr[BLK * 2]; static u8 pulse[BLK];
 static i16 tapbuf[TAPN * 2]; static volatile u32 tap_w;
-static int part_last, xy_idle; static bool xy_auto;
+static int part_last, fx_last, xy_idle; static bool xy_auto; // the XY pads act on the part and the effect unit used last
 
 void eng_cmd(int op, int a, int b, f32 f) {
   u32 w = ring_w; if (w - ring_r >= RING) return;
@@ -55,23 +55,23 @@ static void set_param(int ch, int p, f32 v) {
   v = p == P_SPEED ? mx_clamp(v, 0.25f, 4) : mx_clamp(v, 0, 1); V.param[ch][p] = v;
   if (p == P_SPEED) { if (ch <= CH_B) deck_param_speed(ch, v); }
   else if (ch <= CH_MASTER) mix_param(ch, p, v);
-  else if (ch <= CH_FX1) fx_param(ch - CH_FX0, p, v);
+  else if (ch <= CH_FX1) { fx_last = ch - CH_FX0; fx_param(fx_last, p, v); }
   else { syn_param(ch - CH_PART0, p, v); part_last = ch - CH_PART0; }
 }
-static void set_fx(int u, bool on) { V.fx_on[u] = on; fx_on(u, on); }
+static void set_fx(int u, bool on) { fx_last = u; V.fx_on[u] = on; fx_on(u, on); }
 static void xy(int pad, f32 x, f32 y) {
   if (pad == 0) {                                            // deck effects: x = character, y = amount, sounds while touched
-    if (!V.fx_assign[0]) V.fx_assign[0] = 1 << (ck.cur > 0);
-    set_param(CH_FX0, P_FXA, x); set_param(CH_FX0, P_WET, y); xy_idle = 0;
-    if (!V.fx_on[0]) { set_fx(0, true); xy_auto = true; }
+    int u = fx_last; if (!V.fx_assign[u]) V.fx_assign[u] = 1 << (ck.cur > 0);
+    set_param(CH_FX0 + u, P_FXA, x); set_param(CH_FX0 + u, P_WET, y); xy_idle = 0;
+    if (!V.fx_on[u]) { set_fx(u, true); xy_auto = true; }    // the UI switches the unit itself; this is for callers that only send C_XY
   } else { int p = part_last > 2 ? 0 : part_last; set_param(CH_PART0 + p, P_CUTOFF, x); set_param(CH_PART0 + p, p == 1 ? P_MOD : P_RESO, y); }
 }
 static struct { i16 *buf; u32 cap; volatile u32 w, r; volatile u8 run, busy, err; bool want; int fd; u32 total, headed; int num; } R; // recorder
 static struct { i16 buf[MICN]; volatile u32 w, r; volatile u8 want; u8 on; u32 age; } M;
 static void mic_want(bool on) { if (on) M.r = M.w; M.age = 0; hal_dmb(); M.want = on; }
 static void panic(void) {
-  adj_enable(false); V.autodj = 0; seq_cmd(C_SEQ_RUN, 0, 0, 0);
-  for (int i = 0; i < NPART; i++) { seq_cmd(C_ALLOFF, i, 0, 0); syn_alloff(i); }
+  adj_enable(false); V.autodj = 0; seq_cmd(C_SEQ_RUN, 0, 0, 0); seq_cmd(C_PANIC, 0, 0, 0);
+  for (int i = 0; i < NPART; i++) syn_alloff(i);
   midi_panic(); for (int i = 0; i < NPAD; i++) smp_pad(i, 0, 0);
   smp_cmd(C_PANIC, 0, 0, 0); mic_want(false);
   for (int d = 0; d < NDECK; d++) { deck_cmd(d, C_TOUCH, 0, 0); deck_cmd(d, C_BEND, 0, 0); deck_cmd(d, C_ROLL, 0, 0); deck_cmd(d, C_CENSOR, 0, 0); set_param(d, P_LOW, 0.5f); set_param(d, P_MID, 0.5f); set_param(d, P_HIGH, 0.5f); set_param(d, P_FILTER, 0.5f); set_fx(d, false); }
@@ -81,12 +81,12 @@ void eng_do(int op, int a, int b, f32 f) {
   if (op >= C_PLAY && op <= C_TAP) { if (a >= 0 && a < NDECK) deck_cmd(a, op, b, f); return; }
   switch (op) {
   case C_PARAM: set_param(a, b, f); break;
-  case C_FX_TYPE: a &= 1; if (b >= 0 && b < FX_COUNT) { V.fx_type[a] = (u8)b; fx_type(a, b); } break;
-  case C_FX_ON: a &= 1; set_fx(a, b == 2 ? !V.fx_on[a] : b != 0); if (!a) xy_auto = false; break;
+  case C_FX_TYPE: a &= 1; if (b >= 0 && b < FX_COUNT) { fx_last = a; V.fx_type[a] = (u8)b; fx_type(a, b); } break;
+  case C_FX_ON: a &= 1; set_fx(a, b == 2 ? !V.fx_on[a] : b != 0); xy_auto = false; break;
   case C_FX_ASSIGN: V.fx_assign[a & 1] = b & 31; break;
   case C_FX_BEATS: a &= 1; V.fx_beats[a] = f; fx_beats(a, f); break;
   case C_NOTE: if (a >= 0 && a <= NPART) { seq_live(a, b, f); if (a < 3) part_last = a; } break;
-  case C_ALLOFF: for (int i = 0; i < NPART; i++) if (a < 0 || a == i) { seq_cmd(op, i, b, f); syn_alloff(i); } break;
+  case C_ALLOFF: for (int i = 0; i <= NPART; i++) if (a < 0 || a == i) { seq_cmd(op, i, b, f); if (i < NPART) syn_alloff(i); } break;
   case C_PATCH: if (a >= 0 && a < NPART) { V.patch[a] = (u8)b; syn_patch(a, b); part_last = a; } break;
   case C_SEQ_RUN: // from standstill the pattern starts at once: nothing is running that could hear the clock move to the next bar
     if (b && !V.seq_run && ck.cur < 0 && !V.d[0].playing && !V.d[1].playing) { double q = ck.beat / 4; i32 k = (i32)q; ck.beat = 4.0 * (k + ((double)k < q)); } // fall through
@@ -173,7 +173,7 @@ void eng_tap(i16 *lr) {
 static void block(i16 *lr) {
   hal_dmb();
   for (u32 w = ring_w; ring_r != w;) { hal_dmb(); cmd_t c = ring[ring_r % RING]; hal_dmb(); ring_r++; eng_do(c.op, c.a, c.b, c.f); }
-  if (xy_auto && ++xy_idle > SR / BLK / 3) { xy_auto = false; set_fx(0, false); } // finger lifted: no C_XY for a third of a second
+  if (xy_auto && ++xy_idle > SR / BLK / 3) { xy_auto = false; set_fx(fx_last, false); } // finger lifted: no C_XY for a third of a second
   for (int d = 0; d < NDECK; d++) deck_get(d, &V.d[d]);
   adj_block(&V); seq_view(&V); clock_step();
   double beat = ck.beat, inc = (double)(ck.adv * (1.0f / BLK));
@@ -238,7 +238,7 @@ bool eng_background(void) { bool a = rec_bg(), b = mic_bg(), c = adj_background(
 
 void eng_init(void) {
   memset(&V, 0, sizeof V); memset(&ck, 0, sizeof ck); memset(&R, 0, sizeof R); memset(&M, 0, sizeof M); memset(fxg, 0, sizeof fxg);
-  ring_w = ring_r = 0; tap_w = 0; chain = 0; part_last = 0; xy_auto = false;
+  ring_w = ring_r = 0; tap_w = 0; chain = 0; xy_auto = false;
   ck.bpm = 120; ck.mode = ck.cur = -1; R.fd = -1; R.num = 1; V.armed_pad = -1;
   for (R.cap = 65536; R.cap >= 16384 && !(R.buf = arena_alloc(R.cap * 4, 32)); R.cap /= 2) { } // 2 seconds
   deck_init(); mix_init(); fx_init(); syn_init(); seq_init(); midi_init(); adj_init(); smp_init();  // sampler last: it takes what is left
@@ -249,5 +249,5 @@ void eng_init(void) {
   }
   set_param(CH_MASTER, P_XFADE, 0.5f); set_param(CH_MASTER, P_XCURVE, 0); set_param(CH_MASTER, P_CUEMIX, 0); set_param(CH_MASTER, P_CUEVOL, 0.7f);
   for (int u = 0; u < 2; u++) { V.fx_type[u] = u ? FX_REVERB : FX_ECHO; fx_type(u, V.fx_type[u]); V.fx_assign[u] = 3; V.fx_beats[u] = u ? 1 : 0.5f; fx_beats(u, V.fx_beats[u]); set_fx(u, false); for (int p = P_WET; p <= P_FXB; p++) set_param(CH_FX0 + u, p, 0.5f); }
-  fxuse[0] = fxuse[1] = 3; publish();
+  fxuse[0] = fxuse[1] = 3; part_last = fx_last = 0; publish();
 }

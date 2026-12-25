@@ -257,7 +257,7 @@ static bool fx_roll(unit *u, inst *in, const ctx *c, bool on) {
   o->beats = s; o->len = fix(len); o->q = fix(x * len) - o->len; if (o->q >= 0) o->q -= o->len; o->inc = fix((double)c->db * u->ro.spb);
   int xn = XF, xo = XF; if (xn > len * 0.25) xn = (int)(len * 0.25); if (fade && xo > olen * 0.25) xo = (int)(olen * 0.25);
   i64 xf = (i64)xn << 32, xfo = (i64)xo << 32; f32 rx = 1 / (65536.0f * xn), rxo = 1 / (65536.0f * xo);
-  f32 a = 2 * in->a - 1, kl, kh; tone(in->b, 0.5f, 30000, &kl, &kh); u->ro.el += (double)fabs1(c->db) * BLK;
+  f32 a = 2 * in->a - 1, kl, kh; tone(in->b, 0.05f, 30000, &kl, &kh); u->ro.el += (double)fabs1(c->db) * BLK;
   f32 ft = a < 0 ? mx_exp2(1.6f * a * (f32)u->ro.el) : 1, dg = (ft - u->ro.fade) * (1.0f / BLK), fg = u->ro.fade, g = u->ro.gate;
   i64 shut = a > 0.02f ? fix(-len * (double)(0.85f * a)) : 1; if (!on) shut = 1;             // chopped: the last part of each repeat is silent
   f32 ll = u->ro.lpl, lr = u->ro.lpr, hl = u->ro.hpl, hr = u->ro.hpr;
@@ -302,9 +302,9 @@ static bool fx_ring(unit *u, inst *in, const ctx *c, bool on) {
 typedef bool (*fx_fn)(unit *, inst *, const ctx *, bool);
 static const fx_fn fn[FX_COUNT] = { fx_echo, fx_reverb, fx_flanger, fx_phaser, fx_crush, fx_gate, fx_roll, fx_noise, fx_ring };
 
-static void fresh(unit *u, int t) { // a type starts from silence; delay lines that ended quietly need no clearing
-  if (t == FX_FLANGER) { memset(u->fl.t, 0, FLN * 8); u->fl.fb = 0; u->fl.gi = 1; u->fl.lfl = u->fl.lfr = 0.5f; u->fl.dl = u->fl.dr = 51; }
-  if (t == FX_PHASER) { memset(&u->ph, 0, sizeof u->ph); u->ph.gi = 1; u->ph.lfl = u->ph.lfr = 0.5f; u->ph.c[0] = u->ph.c[1] = -0.8f; }
+static void fresh(unit *u, int t) { // a type starts from silence and its input fades in; delay lines that ended quietly need no clearing
+  if (t == FX_FLANGER) { memset(u->fl.t, 0, FLN * 8); u->fl.fb = u->fl.gi = 0; u->fl.lfl = u->fl.lfr = 0.5f; u->fl.dl = u->fl.dr = 51; }
+  if (t == FX_PHASER) { memset(&u->ph, 0, sizeof u->ph); u->ph.lfl = u->ph.lfr = 0.5f; u->ph.c[0] = u->ph.c[1] = -0.8f; }
   if (t == FX_CRUSH) u->cr.cnt = 1;
   if (t == FX_GATE) { u->ga.step = -(1 << 30); u->ga.g = 1; u->ga.open = true; u->ga.d0 = u->ga.d1 = u->ga.x = 0; }
   if (t == FX_NOISE) memset(&u->no, 0, sizeof u->no);

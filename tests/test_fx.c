@@ -41,9 +41,9 @@ static void t_reverb(void) {
   }
 }
 static void t_gate(void) { // step edges against the beat while the tempo runs from 90 to 150
-  fresh(); set(0, FX_GATE, 1, 0.01f, 0.5f, 1); fx_on(0, true); double lo = 9, hi = -9; int n = 0; f32 prev = 1;
+  fresh(); set(0, FX_GATE, 1, 0.01f, 0.5f, 1); fx_on(0, true); double lo = 1e9, hi = -1e9; int n = 0; f32 prev = 1;
   for (int k = 0; k < 128 * 20; k++) { f32 bpm = 90 + k * (60.0f / 2560); double b0 = beat; for (int i = 0; i < BLK; i++) L[i] = R[i] = 1; run(0, bpm); double fpb = 60.0 * SR / bpm;
-    for (int i = 0; i < BLK; i++) { if (prev < 0.5f && L[i] >= 0.5f && k > 9) { double s = (b0 + i / fpb) * 4, e = (s - floor(s + 0.5)) / 4 * fpb; if (e < 60 && e > -60) printf("     early opening: %.2f frames, block %d sample %d bpm %.1f beat %.4f prev %.3f now %.3f\n", e, k, i, bpm, b0 + i / fpb, prev, L[i]); if (e < lo) lo = e; if (e > hi) hi = e; n++; } prev = L[i]; } }
+    for (int i = 0; i < BLK; i++) { if (prev < 0.5f && L[i] >= 0.5f && k > 9) { double s = (b0 + i / fpb) * 4, e = (s - floor(s + 0.5)) / 4 * fpb; if (e < lo) lo = e; if (e > hi) hi = e; n++; } prev = L[i]; } }
   CHECK(n > 150 && hi - lo < 3, "gate: %d openings during a tempo ramp 90..150, half open %.1f .. %.1f frames after the step", n, lo, hi);
   bool diff = true; f32 sum[16]; for (int p = 0; p < 16; p++) { fresh(); set(0, FX_GATE, 1, (p + 0.5f) / 16, 0.4f, 1); f32 s = 0; for (int k = 0; k < 768; k++) { if (k == 512) fx_on(0, true); for (int i = 0; i < BLK; i++) L[i] = R[i] = sinf((float)fmod(beat, 4) * 0.3f) ; run(0, 120); if (k > 513) for (int i = 0; i < BLK; i++) s += L[i] * (1 + (k % 64) * 0.01f); } sum[p] = s; for (int q = 0; q < p; q++) if (sum[q] == s) diff = false; }
   CHECK(diff, "gate: 16 patterns, all different");

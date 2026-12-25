@@ -39,7 +39,7 @@ everything comes from reading the sources below. `[X]` after a fact names its so
 ## 0. Decisions and safety rules (read this first)
 
 1. **Use SD controller 3 at 0x10007000, not controller 1 at 0x10006000.** The internal eMMC is wired only
-   to port 1 of controller 1. Controller 3 has no eMMC connection at all [LN include/tmio_config.h, include/arm9/drivers/cfg9.h] [3C] [GC].
+   to port 1 of controller 1. Controller 3 has no eMMC connection at all [LN include/drivers/tmio_config.h, include/arm9/drivers/cfg9.h] [3C] [GC].
    With the SD slot switched to controller 3 our driver cannot reach the eMMC even if it has a bug.
    Registers, commands and clock are the same on both; only the base address and the IRQ/DMA numbers differ.
 2. **The bits to assert:**
@@ -114,7 +114,7 @@ Leave 0x08000000-0x0800003F to the exception vectors, written at run time.
 ## 2. How the loaders find and start us
 
 ### 2.1 Luma3DS chain loader
-Folder: `sdmc:/luma/payloads/`. Only `*.firm` files [LU arm9/source/fs.c, main.c, buttons.h, strings.h].
+Folder: `sdmc:/luma/payloads/`. Only `*.firm` files [LU arm9/source/fs.c, fs.h, main.c, buttons.h].
 
 | Held at power on | Result |
 |---|---|
@@ -175,7 +175,7 @@ ARM946E-S, 134,055,928 Hz (twice the 67,027,964 Hz bus/timer clock) [LN source/d
 ### 3.1 Order
 
 1. `msr cpsr_c, #0xDF` (SYS mode, IRQ and FIQ masked). Keep r0-r2 in r4-r6.
-2. If r2 is valid, copy the arguments out of ITCM (2.4).
+2. If r2 is valid, copy the arguments out of ITCM (2.4) **into .data, not .bss**: .bss is cleared in step 9.
 3. Clean and invalidate the D-cache, drain the write buffer.
 4. CP15 control = 0x00002078: MPU, caches, TCM off, high vectors on [LN source/arm9/start.s]. From here until step 7 use no stack and no DTCM.
 5. Invalidate I-cache and D-cache.
@@ -184,7 +184,7 @@ ARM946E-S, 134,055,928 Hz (twice the 67,027,964 Hz bus/timer clock) [LN source/d
 8. Set stacks: DTCM is 0xFFF00000-0xFFF04000; main stack downwards from 0xFFF03C00 [LN source/arm9/start.s]. **DMA cannot reach DTCM or ITCM**: no DMA buffers on the stack [GP].
 9. Write the vectors (3.5), clear .bss, start the timer (4), then PXI (5), then SD (6).
 
-### 3.2 CP15 operations [GP] [LN source/arm9/start.s, cache.s]
+### 3.2 CP15 operations [GP] [LN source/arm9/start.s, source/arm9/drivers/cache.s]
 
 | Operation | Instruction |
 |---|---|
@@ -246,7 +246,7 @@ IE 0x10001000, IF 0x10001004 (write 1 clears). Bits: 0-7 NDMA, 8-11 timers, 12 P
 `VAL` 0x10003000 + 4n and `CNT` 0x10003002 + 4n, 16 bit, n = 0..3 [3T] [LN include/arm9/drivers/timer.h].
 CNT: bits 0-1 prescaler 1/64/256/1024, bit 2 count when the previous timer overflows, bit 6 IRQ, bit 7 run. Writing VAL sets the reload value. Clock **67,027,964 Hz**.
 
-64-bit clock: all CNT = 0, all VAL = 0, CNT1..3 = 0x84, then CNT0 = 0x80 [LU arm9/source/timer code: same values]. Read high to low and repeat until the upper halves are unchanged.
+64-bit clock: all CNT = 0, all VAL = 0, CNT1..3 = 0x84, then CNT0 = 0x80 [LU arm9/source/utils.c] [G9 arm9/source/common/timer.c]. Read high to low and repeat until the upper halves are unchanged.
 `us = ticks * 1000000 / 67027964` (the product overflows 64 bits only after about 76 hours).
 Give the ARM9 this clock before PXI and SD start: **every wait loop in this document needs a time limit taken from it.**
 
@@ -268,7 +268,8 @@ Give the ARM9 this clock before PXI and SD start: **every wait loop in this docu
 - Init: CNT = 0xC008 (enable, clear error, flush send), then read RECV until bit 8 is set.
 - FIFO depth is 16 words on the DS and GBATEK calls the 3DS FIFO the same [GM]; **UNSURE** in detail, so always test "full" before each write and use one message at a time.
 
-**Start-up handshake (own design, tolerates leftovers and any start order).** SYNC bytes, not the FIFO: each side sets its FIFOs up, writes its "ready" byte, waits for the other's "ready" byte, drains RECV again, writes "go", waits for "go" (accepting "ready"-then-"go"). Only then is the FIFO used. Pick byte values different from 0x00, 0x11, 0x99, which libn3ds-based loaders use [LN source/drivers/pxi.c]. Give up after 2 s with an error on the screen.
+**Start-up handshake (own design, tolerates leftovers and any start order).** Use SYNC bytes, not the FIFO. Each side does the same:
+(1) CNT = 0xC008; (2) SYNC byte = READY; (3) wait until the received byte is READY **or GO**; (4) drain RECV; (5) SYNC byte = GO; (6) wait until the received byte is GO. Nobody writes to the FIFO before (6), so nothing valid is lost in (4). Pick byte values different from 0x00, 0x11, 0x99, which libn3ds-based loaders use [LN source/drivers/pxi.c]. Give up after 2 s; ARM11 then shows an error.
 
 **Protocol advice:** one FCRAM mailbox (uncached on both sides) with command, arguments, result; the FIFO word only says "look". ARM9 reads SD data directly into an FCRAM buffer supplied by ARM11.
 ARM9 must check that every buffer pointer from ARM11 lies completely in 0x20000000-0x27FFFFFF, is 4-byte aligned and has a sane length.
@@ -290,7 +291,7 @@ ARM9 must check that every buffer pointer from ARM11 lies completely in 0x200000
 | 8 | controller 3 mapping: 0 = ARM9 at 0x10007000, 1 = ARM11 at 0x10100000 | **0** |
 | 9 | SD slot is connected to: 0 = controller 3, 1 = controller 1 | **0** |
 
-**Write 0x0048 once, 16-bit access.** libn3ds writes exactly this value on both console types when it is configured for the slot on controller 3 / ARM9 [LN include/tmio_config.h, `TMIO_MAP_CONTROLLERS`].
+**Write 0x0048 once, 16-bit access.** libn3ds writes exactly this value on both console types when it is configured for the slot on controller 3 / ARM9 [LN include/drivers/tmio_config.h, `TMIO_MAP_CONTROLLERS`].
 Never write 0x10000020 again except in the power-cycle retry below.
 
 **UNSURE:** 3dbrew's EMMC page calls 0x10007000 apparently a mirror; its CONFIG9 page, GBATEK [GM] and libn3ds describe a separate controller. We follow the latter three. If it were a mirror, PORTSEL = 0 would still mean the SD slot, so the assertion covers this case too. (0x10007200 *is* a mirror of 0x10007000 [GM].)
@@ -433,8 +434,8 @@ Order from [LN source/drivers/mmc/sdmmc.c, include/drivers/mmc/sd_spec.h] and [L
 ### 8.4 NDMA (optional, leave it out at first)
 Global control 0x10002000; channel n at 0x10002004 + 0x1C*n: source, destination, total count, words per block, interval, fill value, CNT [3N] [LN include/arm9/drivers/ndma.h].
 CNT: 10-11 destination mode, 13-14 source mode (0 up, 2 fixed), 16-19 log2 of burst words, 24-27 start condition (**7 = controller 3**, 6 = controller 1), 28 immediate, 29 repeat, 30 IRQ, 31 enable [GN].
-SD read as in libn3ds: source = FIFO32 fixed, destination up, 128 words per block, burst 16, repeat, start condition 7 [LN source/arm9/drivers/mmc or diskio]. Destination ranges in cached memory need clean + invalidate first.
-Known hardware trap: NDMA with its *source* in VRAM/DSP/AXI/FCRAM can stall the ARM11 [LN source/arm9/drivers/ndma.c comments]. So never use NDMA to copy out of those; use the CPU.
+SD read as in libn3ds: source = FIFO32 fixed, destination up, 128 words per block, burst 16, repeat, start condition 7 [LN source/arm9/fatfs/diskio.c]. Destination ranges in cached memory need clean + invalidate first.
+Known hardware trap: NDMA with its *source* in VRAM/DSP/AXI/FCRAM can stall or hang the ARM11 cores [LN include/arm9/drivers/ndma.h, comment]. So never use NDMA to copy out of those; use the CPU.
 CPU copying is enough: decoded or compressed audio needs well below 1 MB/s.
 
 ---
@@ -539,12 +540,12 @@ Also off limits: Wi-Fi flash over SPI (ARM11 side; it holds boot data), and ITCM
 
 ## 11. Reboot, power off, battery (MCU)
 
-The MCU is I2C device address 0x4A on the bus with registers at **0x10144000** [3I] [LU arm9/source/i2c.c] [G9 arm9/source/system or common/i2c]. Both processors can reach this bus, so **exactly one may use it. Recommendation: ARM11 owns it** (it needs it for LCD, HOME button and volume slider anyway); ARM9 never touches it, not even in error handlers.
+The MCU is I2C device address 0x4A on the bus with registers at **0x10144000** [3I] [LU arm9/source/i2c.c] [G9 arm9/source/system/i2c.c]. Both processors can reach this bus, so **exactly one may use it. Recommendation: ARM11 owns it** (it needs it for LCD, HOME button and volume slider anyway); ARM9 never touches it, not even in error handlers.
 
 ### 11.1 Sequence for `hal_power`
 1. ARM11 stops audio and sends "prepare for power" to ARM9.
 2. ARM9 finishes the current SD request, waits until the card is ready (8.3), sets SD to "refuse", answers.
-3. ARM11 writes the MCU: register **0x22 = 0x01** (LCD off; GodMode9 does this before a reboot to avoid an MCU hang [G9 arm9/source/system/power code]), waits about 100 ms (own choice), then register **0x20**.
+3. ARM11 writes the MCU: register **0x22 = 0x01** (LCD off; GodMode9 does this before a reboot to avoid an MCU hang [G9 arm9/source/common/power.c]), waits about 100 ms (own choice), then register **0x20**.
 4. Both processors: interrupts off, wait forever.
 
 | Action | Register 0x20 |
@@ -552,9 +553,9 @@ The MCU is I2C device address 0x4A on the bus with registers at **0x10144000** [
 | power off | 0x01 (bit 0) |
 | reboot; also "back to the system" | 0x04 (bit 2) |
 
-[3I] [G9 power.c] [LN source/arm11/power.c, include/arm11/drivers/mcu_regmap.h]. Other bits: 1 = reset of a different kind, 3 = related to FCRAM, 4 = sleep. Do not use them.
+[3I] [G9 arm9/source/common/power.c] [LN source/arm11/power.c, include/arm11/drivers/mcu_regmap.h]. Other bits: 1 = reset of a different kind, 3 = related to FCRAM, 4 = sleep. Do not use them.
 A reboot starts boot9strap and Luma3DS again; with no button held this ends in the normal HOME menu. There is no other way back, because the system in FCRAM is gone.
-Emergency exit for the user: hold the power button. The MCU switches the console off by itself.
+Emergency exit for the user: hold the power button. The MCU has its own forced power-off delay (register 0x24) [LN mcu_regmap.h]; **UNSURE** that it works in every hang.
 
 ### 11.2 I2C byte transfer
 Registers: +0 data (8 bit), +1 control (8), +2 = 0x02 (16), +4 = 0x0500 (16). Control bits: 0 stop, 1 start, 2 error, 4 acknowledge, 5 read, 6 IRQ, 7 busy/start.

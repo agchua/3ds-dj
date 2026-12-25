@@ -79,22 +79,18 @@ class View:         # the window that shows both screens (400x240 above 320x240)
             if w: break
             time.sleep(.05)
         if not w: raise RuntimeError('the emulator has no window')
-        s.main=max(w,key=lambda x:rect(x[0])[2]*rect(x[0])[3])[0]; kids=[]
-        @C.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
-        def f(h,_):
-            if u32.IsWindowVisible(h): kids.append(h)
-            return True
-        u32.EnumChildWindows(W.HWND(s.main),f,0); s.kids=[(h,rect(h)) for h in kids]; s.game=max(kids,key=lambda h:rect(h)[2]*rect(h)[3]) if kids else s.main
-        for _ in range(3):   # 1:1 pixels
-            _,_,w,h=rect(s.game); _,_,W0,H0=rect(s.main)
-            if (w,h)==(400,480): break
-            u32.SetWindowPos(W.HWND(s.main),W.HWND(1),0,0,W0+400-w,H0+480-h,0x12); time.sleep(.3)
-        s.size=rect(s.game)[2:]; s.area()
-    def area(s):     # where the two screens are inside the window: scaled to fit, centred
-        w,h=s.size; k=min(w/400,h/480); s.k=k; s.x0=(w-400*k)/2; s.y0=(h-480*k)/2
-    def post(s,m,wp,lp): u32.PostMessageW(W.HWND(s.game),m,W.WPARAM(wp),W.LPARAM(lp))
+        s.main=max(w,key=lambda x:rect(x[0])[2]*rect(x[0])[3])[0]; MENU,STATUS=22,30    # heights of the menu and status bars at 100 % display scale
+        for _ in range(3):   # make the picture area 400x480, so that pixels are 1:1
+            c=W.RECT(); u32.GetClientRect(W.HWND(s.main),C.byref(c)); o=W.POINT(0,0); u32.ClientToScreen(W.HWND(s.main),C.byref(o)); x,y,w,h=rect(s.main)
+            s.size=(c.right,c.bottom-MENU-STATUS); s.x0,s.y0=o.x-x,o.y-y+MENU; s.menu=MENU
+            if s.size==(400,480): break
+            u32.SetWindowPos(W.HWND(s.main),W.HWND(1),0,0,w+400-s.size[0],h+480-s.size[1],0x12); time.sleep(.3)
+        else: print(f'warning: picture area is {s.size}, touch positions and pictures will be off')
+    def shot(s):     # both screens, 400x480
+        w,h,d=picture(s.main); return 400,480,b''.join(d[((s.y0+y)*w+s.x0)*3:((s.y0+y)*w+s.x0+400)*3].ljust(1200,b'\0') for y in range(480))
+    def post(s,m,wp,lp): u32.PostMessageW(W.HWND(s.main),m,W.WPARAM(wp),W.LPARAM(lp))
     def touch(s,kind,x,y):
-        px=int(s.x0+(40+x+.5)*s.k); py=int(s.y0+(240+y+.5)*s.k); s.post({'down':0x201,'move':0x200,'up':0x202}[kind],0 if kind=='up' else 1,py<<16|px)
+        px=40+x; py=s.menu+240+y; s.post({'down':0x201,'move':0x200,'up':0x202}[kind],0 if kind=='up' else 1,py<<16|px)
     def key(s,down,names):
         for n in names:
             v,e=KEY[n]; sc=u32.MapVirtualKeyW(v,0); s.post(0x100 if down else 0x101,v,1|sc<<16|e<<24|(0 if down else 0xC0000000)-(0 if down else 1<<32))
@@ -113,7 +109,7 @@ def change(a,b):    # share of pixels that differ, top screen and bottom screen 
     return part(0,h//2),part(h//2,h)
 
 BAD=re.compile(r'<(Error|Critical)>|unimplemented|not implemented|STUBBED|svcBreak|Break reason|[Ee]xception|[Ff]atal|unknown|Unmapped|unmapped')
-OURS=re.compile(r'Debug\.Emulated|OutputDebugString|ExitProcess|ExitThread|Break|ConnectToPort|GetServiceHandle|Loader|CSND|Core .*(Shutdown|Load)')
+OURS=re.compile(r'Process .*exiting|Debug\.Emulated|OutputDebugString|ExitProcess|ExitThread|Break|ConnectToPort|GetServiceHandle|Loader|CSND|Core .*(Shutdown|Load)')
 FATAL=re.compile(r'<Critical>|Break reason|unmapped (Read|Write)|unmapped memory|Failed to load|Undefined instruction|data abort',re.I)
 
 def report(txt,full):
@@ -171,7 +167,10 @@ def main():
             time.sleep(.03)
         if t0 is None: print('the program did not start'); t0=time.time(); ev=[]; a.seconds=min(a.seconds,3)
         elif pr.poll() is None:
-            time.sleep(.5); view=View(pr.pid); print('windows: '+' | '.join(t for _,t in windows(pr.pid))+f'; screens drawn at {view.size[0]}x{view.size[1]}')
+            time.sleep(.5)
+            try: view=View(pr.pid)
+            except (RuntimeError,ValueError) as e: print(f'{e}'); ev=[]; time.sleep(1)
+        if view: print('windows: '+' | '.join(t for _,t in windows(pr.pid))+f'; screens drawn at {view.size[0]}x{view.size[1]}')
         while pr.poll() is None and time.time()-t0<a.seconds:
             now=time.time()-t0
             if ev and ev[0][0]<=now:
@@ -180,7 +179,7 @@ def main():
                     if c=='touch': view.touch(*v)
                     elif c=='key': view.key(*v)
                     else:
-                        s=picture(view.game); n=OUT/f'{app.stem}_{t:05.1f}.png'; png(n,*s); d=change(shots[-1],s) if shots else None; shots.append(s)
+                        s=view.shot(); n=OUT/f'{app.stem}_{t:05.1f}.png'; png(n,*s); d=change(shots[-1],s) if shots else None; shots.append(s)
                         print(f'{now:5.1f} s  {n.relative_to(R)}  {s[0]}x{s[1]}'+(f', changed since the last picture: top {d[0]:.1f} %, bottom {d[1]:.1f} %' if d else ''))
                 except RuntimeError as e: print(f'{now:5.1f} s  {c}: {e}')
             else: focus(); time.sleep(.01)

@@ -17,6 +17,7 @@
 #define PREROLL (SR / 50)      // plain carrier before the first byte so that the bridge can lock
 #define STALE (SR / 10)        // a note-on this late is dropped
 #define BAR 96                 // clocks
+#define REPEAT (SR / 25)       // a note off is repeated this much later, so that one crackle in the plug cannot hit both
 
 typedef struct { u32 t; u8 b[3]; } msg_t;
 typedef struct { u32 t; u8 b; } rt_t;
@@ -30,11 +31,11 @@ static struct {
   msg_t q[QN]; u32 qr, qw;
   rt_t rt[RTN]; u32 rr, rw; u32 next_tick; bool has_next;
   int spp;                                 // song position to send, -1 none
-  u32 quiet_until;
+  u32 quiet_until, again_from; bool again_any;
   // clock
   int tstate; bool started; double end, last_beat0; i32 tick; // tick = number of the next clock
   // byte sender
-  u8 cur[3], cur_n, cur_i, status, rs_left; bool cur_low; u32 bits; int nbits, sub, level; i32 amp;
+  u8 cur[3], cur_n, cur_i, status, rs_left; bool cur_low; u32 bits; int nbits, sub, level, idle; i32 amp;
 } m;
 
 static const u8 drum_note[16] = { 36, 38, 42, 46, 39, 37, 45, 48, 50, 49, 51, 56, 75, 70, 54, 62 }; // General MIDI, for the drum part
@@ -59,9 +60,10 @@ static bool push(u32 t, int b0, int b1, int b2, bool must) { // sorted by time, 
   m.q[i % QN] = (msg_t){ t, { (u8)b0, (u8)b1, (u8)b2 } };
   return true;
 }
+static void repeat_later(u32 t) { if (!m.again_any) { m.again_any = true; m.again_from = t + REPEAT; } }
 static void off(int part, int note, u32 t) { // the caller has cleared the held bit
   if (shared(part, note)) return;
-  push(t, 0x90 | chan(part), note, 0, true); m.again[part][note >> 5] |= 1u << (note & 31); // also covers a full queue
+  push(t, 0x90 | chan(part), note, 0, true); m.again[part][note >> 5] |= 1u << (note & 31); repeat_later(t); // also covers a full queue
 }
 static void release(int part, u32 t) {
   for (int n = 0; n < 128; n++) if (bit(m.held[part], n)) { m.held[part][n >> 5] &= ~(1u << (n & 31)); off(part, n, t); }
@@ -98,10 +100,10 @@ void midi_note(int part, int note, f32 vel, int offset) {
 }
 
 void midi_panic(void) {
-  m.qr = m.qw; m.cur_n = m.cur_i = 0;      // a message cut in half is dropped by the bridge
+  m.qr = m.qw; m.cur_n = m.cur_i = m.status = 0; // a message cut in half is dropped by the bridge
   for (int p = 0; p < NPART; p++) if (chan(p) >= 0 && m.active) {
     release(p, m.now); push(m.now, 0xB0 | chan(p), 123, 0, true);
-    memset(m.again[p], 255, sizeof m.again[p]); // synths that ignore "all notes off": every note off, one by one, when the line is free
+    memset(m.again[p], 255, sizeof m.again[p]); repeat_later(m.now); // synths that ignore "all notes off": every note off, one by one, when the line is free
   }
 }
 
@@ -153,7 +155,7 @@ void midi_run(double beat0, double beats_per_frame, int n, bool running) {
 }
 
 // ------------------------------------------------------------------ sender
-static bool next_msg(u32 t, bool low_only_if_free) {
+static bool next_msg(u32 t) {
   if (m.spp >= 0) { m.cur[0] = 0xF2; m.cur[1] = m.spp & 127; m.cur[2] = (u8)(m.spp >> 7); m.spp = -1; m.cur_n = 3; m.cur_i = 0; m.cur_low = false; m.status = 0; return true; }
   const u8 *b = NULL; u8 tmp[3]; bool low = false;
   while (m.qr != m.qw && !before(t, m.q[m.qr % QN].t)) {
@@ -161,12 +163,13 @@ static bool next_msg(u32 t, bool low_only_if_free) {
     if ((q->b[0] & 0xF0) == 0x90 && q->b[2] && t - q->t > STALE) continue;
     b = q->b; break;
   }
-  if (!b && low_only_if_free) for (int p = 0; p < NPART && !b; p++) for (int w = 0; w < 4 && !b; w++) {
+  if (!b && m.again_any && !before(t, m.again_from)) { m.again_any = false; for (int p = 0; p < NPART && !b; p++) for (int w = 0; w < 4 && !b; w++) {
     u32 a = m.again[p][w]; if (!a) continue;
     int k = __builtin_ctz(a), note = w * 32 + k; m.again[p][w] = a & (a - 1);
-    if (chan(p) < 0 || bit(m.held[p], note) || shared(p, note)) break;
-    tmp[0] = (u8)(0x90 | chan(p)); tmp[1] = (u8)note; tmp[2] = 0; b = tmp; low = true;
-  }
+    m.again_any = true;
+    if (chan(p) < 0 || bit(m.held[p], note) || shared(p, note)) return false; // look again half a cell later
+    tmp[0] = (u8)(0x90 | chan(p)); tmp[1] = (u8)note; tmp[2] = 0; b = tmp; low = m.again_any = true;
+  } }
   if (!b) return false;
   memcpy(m.cur, b, 3); m.cur_n = 3; m.cur_i = 0; m.cur_low = low;
   if (m.cur[0] == m.status && m.rs_left) { m.cur_i = 1; m.rs_left--; } // running status, only inside a burst
@@ -179,8 +182,8 @@ static int next_byte(u32 t) {              // -1 = idle for half a cell
   bool fb_waits = any && r->b == 0xFB && (m.spp >= 0 || (m.cur_n && m.cur[0] == 0xF2)); // the position must arrive first
   if (any && !fb_waits && !before(t + HALF / 2, r->t)) { m.rr++; return r->b; }
   if (!fb_waits && (any || m.has_next)) { u32 due = any ? r->t : m.next_tick; if (before(due, t + FRAME_N) && !before(due, t)) return -1; }
-  if (m.cur_i < m.cur_n && m.cur_low && m.qr != m.qw && !before(t, m.q[m.qr % QN].t)) m.cur_n = m.cur_i = 0; // a real note cuts a repeated note off short
-  if (m.cur_i >= m.cur_n) { m.cur_n = m.cur_i = 0; if (!next_msg(t, true)) return -1; }
+  if (m.cur_i < m.cur_n && m.cur_low && m.qr != m.qw && !before(t, m.q[m.qr % QN].t)) m.cur_n = m.cur_i = m.status = 0; // a real note cuts a repeated note off short
+  if (m.cur_i >= m.cur_n) { m.cur_n = m.cur_i = 0; if (!next_msg(t)) return -1; }
   int b = m.cur[m.cur_i++]; if (m.cur_i == m.cur_n) m.cur_n = m.cur_i = 0;
   return b;
 }
@@ -195,7 +198,7 @@ void midi_render(i16 *lr, int n) {
     if (!m.sub) {
       if (!m.nbits) {
         int b = next_byte(m.now + (u32)i);
-        if (b < 0) { m.bits = 1; m.nbits = 1; m.rs_left = 0; } else { m.bits = frame_of((u8)b); m.nbits = FRAME_H; }
+        if (b < 0) { m.bits = 1; m.nbits = 1; m.idle += HALF; if (m.idle > 3 * FRAME_N) m.rs_left = 0; } else { m.idle = 0; m.bits = frame_of((u8)b); m.nbits = FRAME_H; }
       }
       if (m.bits & 1) m.level = -m.level;
       m.bits >>= 1; m.nbits--; m.sub = HALF;

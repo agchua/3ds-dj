@@ -184,7 +184,7 @@ Service: try `APT:S`, `APT:A`, `APT:U`. **Only one session may exist at a time**
 | Initialize | 0x00020080 | appid 0x300, attr 0 | event0 `cb[3]` (signals), event1 `cb[4]` (parameters) |
 | Enable | 0x00030040 | attr 0 | |
 | Finalize | 0x00040040 | appid | |
-| GetAppletManInfo | 0x00050040 | 0xFF | menu appid `cb[4]` |
+| GetAppletManInfo | 0x00050040 | -1 (0xFFFFFFFF) | menu appid `cb[4]` |
 | IsRegistered | 0x00090040 | appid | u8 `cb[2]` |
 | InquireNotification | 0x000B0040 | appid | signal `cb[2]` |
 | SendParameter | 0x000C0104 | src, dst, command, size, 0, handle, static(size,0), ptr | |
@@ -209,26 +209,27 @@ AppletUtility ids: 4 = sleep now if shell is closed; 5 = lock transition `{u32 t
 
 **Start, in this order:** [apt.c]
 1. GetLockHandle. 2. Initialize(0x300, 0). 3. Start the signal thread (waits event0; prio 0x31, core -2). 4. Enable(0).
-5. Wait for wake-up: NotifyToWait(0x300); then loop: wait for event1, GlanceParameter; accept commands 1, 10, 11, 12, 13, 14, 15, 17; remove with ReceiveParameter; close any handle received.
+5. Wait for wake-up: NotifyToWait(0x300); on every use except this first one, AppletUtility 4; then loop: wait for event1, GlanceParameter; accept commands 1, 10, 11, 12, 13, 14, 15, 17; remove with ReceiveParameter (0x1000-byte buffer); close any handle received. Drop other commands (8 and 9 are DSP sleep/wake).
 6. Command 1 (normal): AppletUtility 7 with `{0x10}`, then AppletUtility 4. Nothing else. Then set up GSP.
    The screen stays with the HOME menu/loader logo until step 5 is done.
 
-**Signals** on event0 (then InquireNotification(0x300)): 1 and 2 HOME button; 3 sleep query -> ReplySleepQuery(0x300, 1), or 0 while playing if we want music with the lid closed; 4 sleep cancelled; 5 going to sleep; 6 awake; 7 system shutdown -> leave the loop; 8 power button (treat like HOME); 9 power button cleared; 10 try sleep; 11 told to close -> leave the loop. [apt.c]
+**Signals** on event0 (then InquireNotification(0x300)): 1 and 2 HOME button; 3 sleep query -> ReplySleepQuery(0x300, 1), or 0 while playing if we want music with the lid closed (always 1 while suspended, always 0 once told to close); 4 sleep cancelled; 5 going to sleep; 6 awake; 7 system shutdown -> leave the loop; 8 power button (treat like HOME); 9 power button cleared; 10 try sleep -> SleepSystem `0x00420080` {0, 0x40}; 11 told to close -> leave the loop. [apt.c]
+- ClearEvent the event after each wait, although it is one-shot. HOME while not allowed: AppletUtility 7 `{1}`, then 4.
 - Signal 5: the main loop must stop using the GPU/screens and call ReplySleepNotificationComplete(0x300), then block until signal 6, then `GSP SetLcdForceBlack(0)` and present again.
 - If 5 arrives while suspended, reply at once from the signal thread.
 
 **HOME button, from the main thread:** [apt.c]
 1. ReplySleepQuery handling set to reject. 2. PrepareToJumpToHomeMenu. 3. Stop audio channels (libctru calls suspend hooks here). 4. GSP SaveVramSysArea.
-5. Screen transfer: GSP ImportDisplayCaptureInfo; wait until IsRegistered(menu id); SendParameter(src 0x300, dst menu, command 16, size 0x20, handle 0, capture block); wait event1, ReceiveParameter, expect command 3; close the handle it brings; SendCaptureBufferInfo(capture block).
+5. Screen transfer: GSP ImportDisplayCaptureInfo; wait until IsRegistered(menu id), polling every 10 ms; SendParameter(src 0x300, dst menu, command 16, size 0x20, handle 0, capture block), repeat every 10 ms until it succeeds; wait event1, ReceiveParameter, expect command 3; close the handle it brings; SendCaptureBufferInfo(capture block).
 6. GSP ReleaseRight. 7. JumpToHomeMenu(0,0,0). 8. Wait for wake-up as in start step 5.
 9. On return, for any wake command except 1 and 12: GSP AcquireRight(0), GSP RestoreVramSysArea. For every command except 15: AppletUtility 7 `{0x10}` then 4. For 15 (jump home again): AppletUtility 5 `{1, 1}` and repeat the HOME sequence. After a completed jump: AppletUtility 7 `{1}`, then 4.
-10. Re-apply New 3DS speed, present both framebuffers again, restart audio. If the command was 10 or signal 11 is pending, exit.
+10. Re-apply New 3DS speed, present both framebuffers again, restart audio. If signal 7 or 11 arrived meanwhile, exit.
 
 Capture block, 8 words: `{size, is3D, topLeftOff, topRightOff, topFormat, bottomLeftOff, bottomRightOff, bottomFormat}`. From the two 0x10-byte entries of ImportDisplayCaptureInfo (`{fbA, fbB, format, stride}` for top then bottom): is3D = `(topfmt & 0x20) != 0`; format = `fmt & 7`; bottom offsets 0; topLeft = bottomBpp*0x14000; topRight = topLeft + (is3D ? topBpp*0x19000 : 0); size = topBpp*0x7000 + topBpp*0x19000 + topRight. bpp = 2 for RGB565. [apt.c]
 **UNVERIFIED**: whether HOME menu accepts a wrong size; use the formula exactly.
 
 **Exit:** [apt.c] [ctru_exit.c]
-- Told to close (signal 7/11, or command 10/14 family), or a `.cia`: PrepareToCloseApplication(1); free everything; last step CloseApplication(0,0,0), which kills the process; then ExitProcess as a safety net.
+- Told to close (signal 7 or 11), or a `.cia`: PrepareToCloseApplication(1); free everything; last step CloseApplication(0,0,0), which kills the process; then ExitProcess as a safety net.
 - Homebrew with run flag bit 2 (always under Luma): PrepareToDoApplicationJump(flags 2, 0, 0, 0), DoApplicationJump(0x300 zero bytes, 0x20 zero bytes), then ExitProcess. This restarts the same title and Luma loads `boot.3dsx` (hbmenu) again.
 - If the HOME menu is not registered: Finalize(0x300); srv EnableNotification; Subscribe(0x100); PublishToSubscriber(0x3000, 0); wait for notification 0x100; ExitProcess. **DISAGREE** inside [apt.c]: the comment says 3 seconds, the value `3*1000*1000` ns is 3 ms. Use 3 s (3000000000 ns).
 - Before exiting: unmap shared blocks, CSND Release + Shutdown, MIC stop + unmap, `GSP UnregisterInterruptRelayQueue`, ReleaseRight, close handles, free both heaps.
@@ -370,9 +371,10 @@ Flags: channel bits 0-4; bit 6 linear interpolation; bits 10-11 mode (1 = loop, 
 
 Play position, **DISAGREE** (needs a check on the console):
 - After command `0x300`, info for a channel is at `off1 + n*0x0C`, n = number of acquired channels below it (libctru; the wiki does not mention this packing). Byte 0 = playing. [csnd.c]
-- Word +8: [CSND_Shared_Memory] = current physical address; [csnd.h] calls it an unused zero field.
-- The register at physical `0x10103400 + ch*0x20 + 0x0C` (virtual `0x1ED03400 + ...`) holds the block address; a 3dsx has the I/O range mapped, a `.cia` only if its exheader maps it. [CSND_Registers] [hbldr.c]
-- **Recommended:** derive the position from `GetSystemTick`: sample = ticks since start * 67027964 / 2048 / 268111856. Both clocks come from one crystal: 268111856/67027964 = 4.0000 exactly, so **one sample = 8192 ticks**, no drift. Sync once by reading +8 if it is non-zero and inside the buffer. Keep a safety gap of 2 or more 256-sample blocks. [os.h] [csnd.h] (relation: my arithmetic)
+- Word +8: [CSND_Shared_Memory] = physical address being played at the moment the CSND module wrote it; [csnd.h] calls it an unused zero field.
+- The register at physical `0x10103400 + ch*0x20 + 0x0C` (virtual `0x1EC03400 + ...`) holds the block address; a 3dsx has the I/O range mapped, a `.cia` only if its exheader maps it. [CSND_Registers] [hbldr.c]
+- **DISAGREE** on the second address: [CSND_Registers] calls register +0x14 the second channel of a stereo sound; [CSND_Shared_Memory] and [csnd.c] treat it as the second (loop) block. Use it only as the loop block, equal to phys0, and play stereo with two channels.
+- **Recommended:** derive the position from `GetSystemTick`: sample = ticks since start * 67027964 / 2048 / 268111856. 268111856 / 67027964 = 4 exactly, so if both come from one oscillator (**UNVERIFIED**, suggested by the numbers) **one sample = 8192 ticks** with no drift. Sync once by reading +8 if it is non-zero and inside the buffer. Keep a safety gap of 2 or more 256-sample blocks. [os.h] [csnd.h] (relation: my arithmetic)
 - After sleep or HOME, stop and restart the channels and reset the tick origin.
 
 DSP alternative: `dsp::DSP` needs a firmware component passed to LoadComponent `0x001100C2`. libctru reads it from `sdmc:/3ds/dspfirm.cdc`, else from a service handle `hb:ndsp`; without it init fails. We cannot ship that file (Nintendo code). So CSND first, DSP not used. [ndsp.c] [dsp.c]
@@ -404,10 +406,10 @@ Config memory: kernel version `0x1FF80000` (byte 2 minor, byte 3 major), core ve
 List: `am:net`, else `am:u`, else `am:sys`. GetTitleCount `0x00010040` {media} -> `cb[2]`; GetTitleList `0x00020082` {count, media, `(count*8)<<4 | 0xC`, ptr} -> read count `cb[2]`, u64 ids. Media: 0 NAND, 1 SD, 2 cartridge. Reading only. Show ids with high word `0x00040000` (and `0x00040002` demos, `0x00040010` system apps). [am.c] [AM:GetProgramList] [hbmenu titles.c]
 For a cartridge the list has one entry; if the call fails, treat as none.
 
-Name and icon: OpenFileDirectly, archive `0x2345678A`, archive path binary 0x10 `{tid low, tid high, media, 0}`, file path binary 0x14 `{0, 0, 2, 0x6E6F6369 ("icon"), 0}`, flags read. The file is an SMDH. [hbmenu titles.c] Right needed: a 3dsx has all FS rights; a `.cia` needs a category bit in its exheader (hbmenu gives no `.cia` answer; Luma also disables the ARM9 access check). [hbldr.c] [Luma patches.c]
+Name and icon: OpenFileDirectly, archive `0x2345678A`, archive path binary 0x10 `{tid low, tid high, media, 0}`, file path binary 0x14 `{0, 0, 2, 0x6E6F6369 ("icon"), 0}`, flags read. The file is an SMDH. [hbmenu titles.c] Right needed: a 3dsx has all FS rights; a `.cia` with only the SD bit may be refused (**UNVERIFIED**; Luma has a patch that disables the ARM9 access check). If it fails, show the title id instead. [hbldr.c] [Luma patches.c]
 
 Launch: PrepareToDoApplicationJump(flags **0**, tid low, tid high, media), DoApplicationJump(0x300 zero bytes, 0x20 zero bytes), ExitProcess. HOME menu does the launch, so it must be registered. Works from any application, uses only APT. [APT:PrepareToDoApplicationJump] [NS_and_APT_Services] [apt.c]
-**DISAGREE** on the static buffer id word of DoApplicationJump's second buffer: [APT:DoApplicationJump] `size<<14 | 0x802`, [apt.c] id 2: the same number.
+Second static word of DoApplicationJump = `size<<14 | 0x802`; [APT:DoApplicationJump] and [apt.c] agree.
 Do not use `ns:s` LaunchTitle for this: it does not end the running application. RebootToTitle `0x00100180` {1, tid low, high, media, 0, memtype} reboots the console into a title; avoid. [ns.c]
 
 Launch another `.3dsx`: connect to **port** `hb:ldr`; SetTarget `0x00020002` {static(len,0), path without `sdmc:`, NUL included in len}; SetArgv `0x00030002` {static(size,1), `{u32 argc; strings}`}; then the exit sequence with flags 2. [hbldr.c] [hbmenu rosalina.c]
@@ -424,11 +426,11 @@ Meta: dependency list 0x180, zero 0x180, u32 core version 2, zero 0xFC, SMDH.
 
 **Ticket**, big-endian, 0x350 bytes: [tik.c] [tik.h] [Ticket]
 - 0x000 u32 `0x00010004`; signature 0x100 filled with 0xFF; zero 0x3C.
-- 0x140 issuer `Root-CA00000003-XS0000000c` (0x40, zero padded); +0x40 0x3C zero; +0x7C version 1; +0x7D, +0x7E 0; +0x7F title key 0x10 (any value, content is not encrypted); +0x90 u64 ticket id `0x0004......`; +0x98 console id 0; +0x9C u64 title id; +0xA6 u16 version; +0xB0 licence 0; +0xB1 key index 0; +0x124 limits 0x40 zero.
+- 0x140 issuer `Root-CA00000003-XS0000000c` (0x40, zero padded); offsets below count from 0x140: +0x40 0x3C zero; +0x7C version 1; +0x7D, +0x7E 0; +0x7F title key 0x10 (any value, content is not encrypted); +0x90 u64 ticket id `0x0004......`; +0x98 console id 0; +0x9C u64 title id; +0xA6 u16 version; +0xB0 licence 0; +0xB1 key index 0; +0x124 limits 0x40 zero.
 - 0x2A4 content index: u32 `00010014, 000000AC, 00000014, 00010014, 0, 00000028, 1, 00000084, 00000084, 00030000`; then u32 0 and 0x80 bytes of bits, first byte 0x01.
 
 **TMD**, big-endian, 0xB34 bytes: [tmd.c] [tmd.h] [Title_metadata]
-- same signature block; 0x140 issuer `Root-CA00000003-CP0000000b`; +0x40 version 1; +0x4C u64 title id; +0x54 u32 type 0x40; +0x5A save size 0 (this one little-endian); +0x9C u16 version; +0x9E u16 content count 1; +0xA0 boot content 0; +0xA4 SHA-256 of the 64 info records.
+- same signature block; 0x140 issuer `Root-CA00000003-CP0000000b`; offsets below count from 0x140: +0x40 version 1; +0x4C u64 title id; +0x54 u32 type 0x40; +0x5A save size 0 (this one little-endian); +0x9C u16 version; +0x9E u16 content count 1; +0xA0 boot content 0; +0xA4 SHA-256 of the 64 info records.
 - 0x204: 64 info records of 0x24; first `{u16 0, u16 1, SHA-256 of the chunk records}`, the rest zero.
 - 0xB04: chunk `{u32 id 0, u16 index 0, u16 flags 0 (not encrypted), u64 size, SHA-256 of the content}`.
 
@@ -460,7 +462,7 @@ Meta: dependency list 0x180, zero 0x180, u32 core version 2, zero 0xFC, SMDH.
 | 0x370 | 28 kernel descriptors, unused = 0xFFFFFFFF; then 0x10 zero |
 | 0x3F0 | u32 `0x00000300` (SD application 0x100 + direct SD 0x200); byte 0x3FF = 2 |
 
-**DISAGREE** on the pages/bytes order in code set info: none, both say address, pages, bytes. **DISAGREE** on 0x210: mGBA uses 0 ("system decides"), which [reslimit.c] turns into 80 % "single" mode; `0x9E` is what [reslimit.c] says retail titles use.
+**DISAGREE** on 0x210: mGBA uses 0 ("system decides"), which [reslimit.c] turns into 80 % "single" mode; `0x9E` is what [reslimit.c] says retail titles use.
 Do **not** set the NAND bits (access info bits 5, 9, 10, 11; ARM9 bits 0-3).
 
 Kernel descriptors for us: [exheader.c] [NCCH/Extended_Header]
@@ -475,11 +477,11 @@ FF002100                     application memory, core 2 allowed
 A missing svc bit kills the console session with a kernel panic, so keep the mask in step with the code. [Multi-threading]
 
 Services to list: `APT:U gsp::Gpu hid:USER ir:rst fs:USER csnd:SND mic:u ptm:u ptm:sysm am:net mcu::HWC`.
-Modules (each `0x00040130_0000xx02`): am 15, cfg 17, codec 18, csnd 27, dsp 1A, gpio 1B, gsp 1C, hid 1D, i2c 1E, mcu 1F, mic 20, pdn 21, ptm 22, spi 23, ir 33. A module that does not exist on the console hangs the title at the logo. [mGBA cia.rsf] (csnd 27 is **UNVERIFIED**, not in the part of that file I read.)
+Modules (each `0x00040130_0000xx02`): am 15, cfg 17, codec 18, csnd 27, dsp 1A, gpio 1B, gsp 1C, hid 1D, i2c 1E, mcu 1F, mic 20, pdn 21, ptm 22, spi 23, ir 33. A module that does not exist on the console hangs the title at the logo. [mGBA cia.rsf] csnd 27 is from [Title_list]; that file does not list it.
 
 Access descriptor: signature 0x100 of 0xFF; NCCH public key 0x100 (any); then a copy of exheader 0x200..0x3FF with two changes: ideal processor stored as a bit mask (0x20E becomes `0x05`), priority halved (`0x18`). [accessdesc.c]
 
-Signatures: none of ours can be valid. Luma disables the system's signature checks and the ARM9 access check, so the 0xFF-filled signatures pass there; makerom fills 0xFF the same way when it has no key. [Luma patches.c] [tik.c] [ncch.c]
+Signatures: none of ours can be valid. Luma contains patches that disable the signature checks and the ARM9 access check, so 0xFF-filled signatures should pass there (**UNVERIFIED** by a run); makerom fills 0xFF the same way when it has no key. [Luma patches.c] [tik.c] [ncch.c]
 
 ## 15. What still needs one look on the console
 
@@ -487,7 +489,7 @@ Signatures: none of ours can be valid. Luma disables the system's signature chec
 2. Core 1 thread creation from a 3dsx after the CPU limit call.
 3. `mcu::HWC` opening from a 3dsx; have the ptm:u fallback.
 4. HOME and back, lid closed and open, exit to hbmenu.
-5. `.cia` only: certificates, missing logo, missing banner, csnd module id.
+5. `.cia` only: certificates, missing logo, missing banner.
 
 ## Sources
 
@@ -585,4 +587,5 @@ Signatures: none of ours can be valid. Luma disables the system's signature chec
 [CIA]: https://www.3dbrew.org/wiki/CIA
 [Ticket]: https://www.3dbrew.org/wiki/Ticket
 [Title_metadata]: https://www.3dbrew.org/wiki/Title_metadata
+[Title_list]: https://www.3dbrew.org/wiki/Title_list
 [CBMD]: https://www.3dbrew.org/wiki/CBMD

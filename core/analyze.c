@@ -91,7 +91,8 @@ static void onset(ana *a, const f32 *e) { // e: energy sums of the three bands o
     if (d > 0.15f) q[b] = minf(255, d * 24 * mx_exp2((b ? 0.25f : 0.5f) * (l - a->lmax[b]))); // steps count less when the band is quiet for this track
     if (a->nhop < NENV) a->env[b][a->nhop] = (u8)q[b];
   }
-  a->nhop++; f32 s = q[0] + q[1] + 0.6f * q[2]; a->flux += q[0] + q[2]; a->ac_v1 += s;
+  a->nhop++; f32 s = q[0] + q[1] + 0.6f * q[2]; a->flux += (q[0] > 40 ? q[0] : 0) + (q[2] > 40 ? q[2] : 0); // real hits only, not beating partials
+  a->ac_v1 += s;
 }
 
 void ana_block(void *st, const i16 *lr, wave_pt *out) {
@@ -182,7 +183,7 @@ static f32 beat_phase(const ana *a, int n, f32 P) { // folds the envelope into o
     f32 t[B], m = 1e-6f; for (int i = 0; i < B; i++) { t[i] = 0; for (int d = -3; d <= 3; d++) t[i] += f[k][(i + d + B) % B] * (4 - (d < 0 ? -d : d)); if (t[i] > m) m = t[i]; } // about +-20 ms, for loose timing
     for (int i = 0; i < B; i++) f[k][i] = t[i] / m;
   }
-  for (int i = 0; i < B; i++) { f32 s = 1.2f * f[0][i] + f[1][i] + 0.3f * f[2][i] + 1.5f * f[0][i] * f[1][i]; if (s > best) best = s, bi = i; }
+  for (int i = 0; i < B; i++) { f32 s = 1.8f * f[0][i] + f[1][i] + 0.3f * f[2][i] + 1.5f * f[0][i] * f[1][i]; if (s > best) best = s, bi = i; }
   return (bi + 0.5f) * P / B;
 }
 

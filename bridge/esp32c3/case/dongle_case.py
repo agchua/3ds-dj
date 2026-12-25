@@ -25,7 +25,8 @@ PLUG_W, PLUG_H = 12.5, 7.0                  # USB-C cable overmould
 # ---------------- case
 WALL, END, FLOOR, ROOF = 2.0, 1.8, 1.8, 1.8
 CLR = 0.25                                  # board to case, each side
-CHAMFER, SOFT = 2.0, 3.5                    # 45 degree edge (prints without support) and the radius that softens it
+CHAMFER, SOFT = 2.0, 3.5                    # 45 degree lower edge (prints without support) and the radius that softens it
+CHAMFER_T, SOFT_T = 1.3, 2.4                # the same for the upper edge; smaller, so the rim of the lid stays blunt
 R_IN, R_OUT = 8.0, 5.0                      # plan corner radii at the 3DS end / at the output end
 COLLAR_R, COLLAR = 4.4, 0.4                 # flat rings the jack nuts sit on
 JACK_PITCH, HOLE_D, LUG_GAP = 12.0, 6.3, 1.2
@@ -69,9 +70,9 @@ def outline(d=0.):
 def shell():
     """outer form: rounded pill, 45 degree edges softened into the sides"""
     s = extrude(outline(), H)
-    s = chamfer(s.faces().sort_by(Axis.Z)[0].edges() + s.faces().sort_by(Axis.Z)[-1].edges(), CHAMFER)
-    e = [k for k in s.edges() if abs(k.center().Z - CHAMFER) < 1e-3 or abs(k.center().Z - (H - CHAMFER)) < 1e-3]
-    return fillet([k for k in e if abs(k.bounding_box().size.Z) < 1e-3], SOFT)
+    s = chamfer(s.faces().sort_by(Axis.Z)[0].edges(), CHAMFER); s = chamfer(s.faces().sort_by(Axis.Z)[-1].edges(), CHAMFER_T)
+    for z, r in ((CHAMFER, SOFT), (H - CHAMFER_T, SOFT_T)): s = fillet([k for k in s.edges() if abs(k.center().Z - z) < 1e-3 and k.bounding_box().size.Z < 1e-3], r)
+    return s
 
 
 def collars():
@@ -99,14 +100,15 @@ def make_body():
     for x, y in ((SCREW_X, SCREW_Y), (SCREW_X, -SCREW_Y)): b += cyl(x, y, 1, POST_Z, POST_R)
     xl, xr, ya = XB - CLR, XB + PCB_W + CLR, YB + PCB_L
     for x0, x1, u0, u1 in ((xl - 1.6, xl, xl - 1.6, XB + 1.5), (xr, xr + 1.6, XB + PCB_W - 1.5, xr + 1.6)):      # corner seats at the antenna end
-        b += box(u0, u1, ya - 2.0, IW / 2 + .5, 1, ZB) + box(x0, x1, ya - 2.0, IW / 2 + .5, 1, ZT + .8)
+        b += box(u0, u1, ya - 2.0, IW / 2 + .5, 1, ZB) + box(x0, x1, ya - 1.1, IW / 2 + .5, 1, ZT + .8)
     b += box(XU - 2.5, XU + 2.5, -IW / 2 - .5, YB + 4.5, 1, ZB)                                                 # seat under the USB socket
     # lanyard eye in the free corner
     k = R_IN * (1 - 1 / sqrt(2)); ex, ey = k - 1.55, W / 2 - k + 1.55
     ring = chamfer(cyl(ex, ey, 0, 3.4, 3.6).faces().filter_by(Plane.XY).edges(), .6)
     b += ring - extrude(outline(WALL), H)
     b -= chamfer_hole(ex, ey, 1.55, 3.4)
-    # holes
+    # holes, and round pockets for the jack bodies
+    for n, xe, y, d in JACKS: b -= xcyl(*sorted((xe - d * END, xe - d * (END + BODY_IN + .5))), y, JZ, JACK_D / 2 + .2)
     b -= xcyl(-3, END + .5, 0, JZ, HOLE_D / 2)
     for s_ in (1, -1): b -= xcyl(L - END - .5, L + 3, s_ * JACK_PITCH / 2, JZ, HOLE_D / 2)
     for s_ in (1, -1):
@@ -124,7 +126,7 @@ def chamfer_hole(x, y, r, h): return cyl(x, y, -1, h + 1, r) + cyl(x, y, 0, .5, 
 
 def usb_recess():
     r = box(XU - PLUG_W / 2 - .45, XU + PLUG_W / 2 + .45, -W, RECESS_Y, ZU - PLUG_H / 2 - .3, SEAM + 3)
-    r = fillet(r.edges().filter_by(Axis.Y).sort_by(Axis.Z)[:2], 2.2)
+    r = fillet(r.edges().filter_by(Axis.Y).sort_by(Axis.Z)[:2], 1.0)
     return r & box(-20, L + 20, -40, 40, -1, SEAM)
 
 
@@ -165,7 +167,7 @@ def finish(p, name):
 
 
 # ---------------- simple models of what goes inside
-def lab(s, n, c): s = s if not hasattr(s, "solids") or len(s.solids()) != 1 else s.solids()[0]; s.label = n; s.color = Color(c); return s
+def lab(s, n, c): s = s if not hasattr(s, "solids") or len(s.solids()) != 1 else s.solids()[0]; s.label = n; s.color = Color(c); s.hexc = c; return s
 
 
 def jack(x_end, y, d):
@@ -198,19 +200,146 @@ def make_parts():
     for k, (x, y, z) in enumerate(RES): out.append(lab(xcyl(x - 3.15, x + 3.15, y, z, 1.2) + xcyl(x - 4.4, x + 4.4, y, z, .3), f"resistor {k + 1}", "#d9b98a"))
     x, y, z = CAP; out.append(lab(xcyl(x - CAP_L / 2, x + CAP_L / 2, y, z, CAP_D / 2), "capacitor", "#2f4fa0"))
     for s_ in (1, -1):
-        out.append(lab(cyl(SCREW_X, s_ * SCREW_Y, .15, 1.15, 1.9, 1.0) + cyl(SCREW_X, s_ * SCREW_Y, 1.1, .15 + SCREW_L, .8 if False else 1.0), "screw M2 x 10", "#aeb3ba"))
+        out.append(lab(cyl(SCREW_X, s_ * SCREW_Y, .15, 1.15, 1.9, 1.0) + cyl(SCREW_X, s_ * SCREW_Y, 1.1, .15 + SCREW_L, 1.0), "screw M2 x 10", "#aeb3ba"))
     return out
 
 
 CAP_D, CAP_L = 5.0, 7.0
-RES = [(13.4, 6.1, 3.7), (13.4, 9.0, 3.7), (13.4, 9.9, 6.5), (13.4, -6.1, 3.7), (13.4, -9.0, 3.7)]
-CAP = (13.4, -8.2, 7.9 - .4)
+RES = [(13.0, 6.1, 3.7), (13.0, 9.0, 3.7), (13.0, 9.6, 6.5), (13.0, -6.1, 3.7), (13.0, -9.0, 3.7)]
+CAP = (13.4, -8.0, 7.4)
 
 
 def wire_space():
     """space kept free for wires: under the board and past the jack bodies"""
     return [lab(box(XB + 2.6, XB + PCB_W - 2.6, YB + 6.2, YB + PCB_L - 2.4, FLOOR + .1, ZB - .1), "wire space under the board", "#8fd3a8"),
             lab(box(XB + PCB_W + .3, XB + PCB_W + 5, -8, 8, JZ + 3.2, SEAM - .2), "wire space over the output lugs", "#8fd3a8")]
+
+
+# ---------------- checks (every number is measured on the finished solids)
+def common(a, b):
+    c = a & b
+    if c is None: return 0.
+    return c.volume if hasattr(c, "volume") else sum(k.volume for k in c)
+
+
+def mesh(s, tol=.02, ang=.1):
+    import trimesh
+    v, f = s.tessellate(tol, ang)
+    m = trimesh.Trimesh([(p.X, p.Y, p.Z) for p in v], f, process=True); m.merge_vertices(digits_vertex=5); return m
+
+
+def rays(m, o, d):
+    """first hit distance along d (unit) for every origin; plain numpy, small batches"""
+    T = m.triangles; a, e1, e2 = T[:, 0], T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]; out = np.full(len(o), np.inf); hit = np.zeros(len(o), int)
+    for i in range(0, len(o), 64):
+        O, D = o[i:i + 64, None], d[i:i + 64, None]; h = np.cross(D, e2[None]); q = (h * e1).sum(-1)
+        with np.errstate(all="ignore"):
+            q = np.where(np.abs(q) < 1e-9, np.nan, q); f = 1 / q; s = O - a; u = f * (s * h).sum(-1); k = np.cross(s, e1[None]); v = f * (D * k).sum(-1); t = f * (k * e2).sum(-1)
+        t[np.isnan(t) | (u < 0) | (v < 0) | (u + v > 1) | (t < 1e-3)] = np.inf; out[i:i + 64] = t.min(1); hit[i:i + 64] = t.argmin(1)
+    return out, hit
+
+
+def check(body, lid, parts, wires):
+    import trimesh
+    bad = 0
+    def ok(c, *t):
+        nonlocal bad; bad += not c; print("ok  " if c else "FAIL", *t)
+    print("-- solids")
+    for s in (body, lid):
+        m = trimesh.load(f"{HERE}/{s.label}.stl"); st = import_step(f"{HERE}/{s.label}.step"); b = st.bounding_box()
+        d = np.abs(m.bounds - np.array([tuple(b.min), tuple(b.max)])).max()
+        ok(s.is_valid and len(s.solids()) == 1 and m.is_watertight and m.body_count == 1 and d < .03 and abs(m.volume / st.volume - 1) < .003,
+           f"{s.label}: valid {s.is_valid}, solids {len(s.solids())}, watertight {m.is_watertight}, {s.volume / 1000:.2f} cm3, size {b.size.X:.2f} x {b.size.Y:.2f} x {b.size.Z:.2f}, STL-STEP bounds differ {d:.4f}, volume ratio {m.volume / st.volume:.5f}")
+    print("-- interference (mm3) and smallest gaps")
+    v = common(body, lid); ok(v < 1e-3, f"body x lid {v:.4f}, gap {body.distance_to(lid):.3f} (they touch at the seam)")
+    for p in parts + wires:
+        a, b = common(p, body), common(p, lid); screw = p.label.startswith("screw")
+        if p.label == "joint" and a + b < 1e-3: continue
+        ok(a < 1e-3 and (b < 1e-3 or screw), f"{p.label}: body {a:.3f} gap {body.distance_to(p):.2f}; lid {b:.3f} gap {lid.distance_to(p):.2f}" + (" (thread bite)" if screw else ""))
+    j = [p for p in parts if p.label == "joint"]; print(f"     joints: smallest gap to body {min(body.distance_to(p) for p in j):.2f}, to lid {min(lid.distance_to(p) for p in j):.2f}")
+    n = 0
+    for i, p in enumerate(parts):
+        for q in parts[i + 1:]:
+            v = common(p, q)
+            if v > 1e-3 and "joint" not in (p.label, q.label): n += 1; print("     parts overlap:", p.label, "/", q.label, round(v, 3))
+    ok(n == 0, "parts among themselves:", n, "overlaps")
+    print("-- plugs from outside")
+    pl = box(XU - PLUG_W / 2, XU + PLUG_W / 2, -40, RECESS_Y - .05, ZU - PLUG_H / 2, ZU + PLUG_H / 2)
+    ok(common(pl, body) + common(pl, lid) < 1e-3, f"USB overmould {PLUG_W} x {PLUG_H}: gap {min(body.distance_to(pl), lid.distance_to(pl)):.2f}, socket mouth {abs(RECESS_Y - (-W / 2)):.2f} below the outside, level with the recess floor")
+    r = JACK_PITCH / 2 - .25; pg = [xcyl(L + COLLAR + NUT_T + .1, L + 30, s * JACK_PITCH / 2, JZ, r) for s in (1, -1)]
+    print(f"     two 3.5 mm plugs side by side: up to {2 * r:.1f} mm diameter each; nut corners {NUT_AF / cos(radians(30)):.2f} mm, gap between nuts {JACK_PITCH - NUT_AF / cos(radians(30)):.2f}")
+    ln = min(body.distance_to(xcyl(-30, -COLLAR - .1, 0, JZ, 6)), 99); print(f"     12 mm plug at 3DS IN to lanyard eye: {ln:.2f}")
+    print("-- walls (ray thickness from outside where both faces are about parallel, 6000 points a part)")
+    for s in (body, lid):
+        m = mesh(s); np.random.seed(1); q, fi = trimesh.sample.sample_surface(m, 6000, seed=1); nn = m.face_normals[fi]; (t, hit) = rays(m, q - nn * 1e-3, -nn)
+        out = (np.abs(q[:, 1]) > IW / 2) | (q[:, 0] < END - .1) | (q[:, 0] > L - END + .1) | (q[:, 2] < .01) | (q[:, 2] > H - .5); out &= (m.face_normals[hit] * nn).sum(1) < -.8; t2, q2 = t[out], q[out]
+        o = np.argsort(t2); print(f"     {s.label}: 1 % {np.percentile(t2, 1):.2f}, 5 % {np.percentile(t2, 5):.2f}, median {np.median(t2):.2f}; thinnest:", "; ".join(f"{t2[k]:.2f} at ({q2[k][0]:.1f},{q2[k][1]:.1f},{q2[k][2]:.1f})" for k in o[:400:50]))
+    print(f"     nominal: side {WALL}, ends {END} + collar {COLLAR} = {END + COLLAR} (nut has {THREAD_L - END - COLLAR:.1f} of thread), floor {FLOOR}, roof {ROOF}, under text {ROOF - TEXT:.1f}, USB web {RECESS_Y * -1 - IW / 2:.2f}, LED skin {SKIN}, tab {TAB_T}")
+    print("-- screws, hook, tab")
+    tip = .15 + SCREW_L
+    ok(tip - POST_Z > 3.5 and H - (SCREW_L + .9) >= 1.2, f"2 x M2 x {SCREW_L:.0f} countersunk: {tip - POST_Z - .1:.2f} mm in the lid boss, pilot {PILOT_D}, boss wall {BOSS_R - PILOT_D / 2:.2f}, {SCREW_L + .9 - tip:.2f} free below the tip, {H - SCREW_L - .9:.2f} roof left")
+    for z in (.2, .4, .6): 
+        if common(copy.copy(lid).moved(Location((0, 0, z))), body) > 1e-3: break
+    lift = z; vb = common(Pos(0, 0, .8) * lid & box(L - 8, L + 2, -5, 5, 0, H), body); ok(vb > .3, f"hook: catches after {lift:.1f} mm of lift, overlap at 0.8 mm lift {vb:.2f} mm3, reach {.8 + .2:.1f} mm x 5.2 mm wide, pocket leaves {COLLAR + END - 1.0:.2f} mm wall")
+    ln = TAB_ROOT - BOOT[1]; dl = NUB_GAP + .25; I = TAB_W * TAB_T ** 3 / 12
+    ok(1.5 * TAB_T * dl / ln ** 2 < .01, f"BOOT tab: length to nub {ln:.2f}, press {dl:.2f} mm -> strain {150 * TAB_T * dl / ln ** 2:.2f} %, force {3 * 2200 * I * dl / ln ** 3:.2f} N at E 2.2 GPa plus the button; nub to plunger {lid.distance_to([p for p in parts if p.label == 'button BOOT'][0]):.2f}")
+    print("-- assembly order")
+    g = lambda n: [p for p in parts if n in p.label]
+    for n, xe, y, d in JACKS:                                 # jack goes down 6 mm behind its hole, then forward
+        jk = g("jack PJ-392 " + n)[0]; b = xe * 0 - d * 5.2
+        worst = max(common(Pos(b, 0, z) * jk, body) for z in (14, 9, 5, 2.5, 1, 0)); w2 = max(common(Pos(b * k, 0, 0) * jk, body) for k in (.75, .5, .25, .1))
+        ok(worst + w2 < 1e-3, f"jack {n}: down behind the hole, then 5.2 mm outwards, body cut {worst + w2:.4f} mm3")
+    bd = g("board") + g("USB") + g("button") + g("joint"); w = max(common(Pos(0, 0, z) * p, body) for p in bd for z in (8, 4, 2, 1, .5, .2)); jk = [p for p in parts if p.label.startswith("jack")]
+    w3 = max(common(Pos(0, 0, z) * p, q) for p in bd[:2] for q in jk for z in (8, 4, 2, 1)); ok(w + w3 < 1e-3, f"board with socket and joints straight down: body {w:.4f}, jacks {w3:.4f} mm3")
+    px, pz = L, SEAM; worst = 0; st = [p for p in parts if not p.label.startswith(("screw", "nut", "joint"))]
+    for a in (.3, .6, 1, 2, 3, 5, 8, 12):
+        k = Pos(px, 0, pz) * Rot(0, a, 0) * Pos(-px, 0, -pz) * lid; c = common(k, body), max(common(k, p) for p in st); worst = max(worst, *c)
+        if max(c) > 1e-3: print(f"     lid at {a} deg: body {c[0]:.3f}, parts {c[1]:.3f} mm3")
+    ok(worst < .15, f"lid swings down around its output edge, hook first: largest cut {worst:.3f} mm3")
+    print("RESULT", "all checks passed" if not bad else f"{bad} FAILED"); return bad
+
+
+# ---------------- pictures: z-buffer in numpy, ink lines where depth or direction jump
+def paint(items, cam, name, width=1500, notes=(), light=(-.45, -.35, .85), bg=(.955, .945, .92), SS=2):
+    from PIL import Image, ImageDraw, ImageFont
+    f = np.array(cam, float); f /= np.linalg.norm(f); r = np.cross([0, 0, 1], f); r /= np.linalg.norm(r); u = np.cross(f, r); Q = np.array([r, u, f]).T; li = np.array(light) / np.linalg.norm(light)
+    allv = np.vstack([m.vertices @ Q for m, _ in items]); lo, hi = allv.min(0) - 5, allv.max(0) + 5; s = width * SS / (hi[0] - lo[0]); w, h = width * SS, int((hi[1] - lo[1]) * s)
+    Z = np.full((h, w), -1e9); N = np.zeros((h, w, 3)); C = np.ones((h, w, 3)) * bg; ID = np.zeros((h, w), int)
+    for k, (m, col) in enumerate(items):
+        P = m.triangles @ Q; nr = m.face_normals; col = np.array([int(col[i:i + 2], 16) for i in (1, 3, 5)]) / 255
+        X, Y = (P[..., 0] - lo[0]) * s, (hi[1] - P[..., 1]) * s
+        for i in np.where(nr @ f > 1e-3)[0]:
+            x, y, z = X[i], Y[i], P[i, :, 2]; x0, x1, y0, y1 = max(int(x.min()), 0), min(int(x.max()) + 2, w), max(int(y.min()), 0), min(int(y.max()) + 2, h)
+            den = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2])
+            if abs(den) < 1e-9: continue
+            gx, gy = np.arange(x0, x1)[None], np.arange(y0, y1)[:, None]
+            a = ((y[1] - y[2]) * (gx - x[2]) + (x[2] - x[1]) * (gy - y[2])) / den; b = ((y[2] - y[0]) * (gx - x[2]) + (x[0] - x[2]) * (gy - y[2])) / den; c = 1 - a - b
+            zz = a * z[0] + b * z[1] + c * z[2]; M = (a >= -1e-6) & (b >= -1e-6) & (c >= -1e-6) & (zz > Z[y0:y1, x0:x1])
+            if M.any():
+                Z[y0:y1, x0:x1][M] = zz[M]; N[y0:y1, x0:x1][M] = nr[i]; ID[y0:y1, x0:x1][M] = k + 1; C[y0:y1, x0:x1][M] = np.clip(col * (.5 + .55 * max(nr[i] @ li, 0) + .06 * nr[i][2]), 0, 1)
+    ink = np.zeros((h, w), bool)
+    for ax in (0, 1):
+        a, b = [slice(None)] * 2, [slice(None)] * 2; a[ax], b[ax] = slice(1, None), slice(None, -1); a, b = tuple(a), tuple(b)
+        ink[a] |= (np.abs(Z[a] - Z[b]) > .5) | ((N[a] * N[b]).sum(-1) < .86) & (ID[a] > 0) | (ID[a] != ID[b])
+    ink[1:] |= ink[:-1]; ink[:, 1:] |= ink[:, :-1]; C[ink] = C[ink] * .22
+    im = Image.fromarray((C * 255).astype(np.uint8)).resize((w // SS, h // SS), Image.LANCZOS); d = ImageDraw.Draw(im); ft = ImageFont.truetype("arial.ttf", 21)
+    for t, p, (dx, dy) in notes:
+        q = np.array(p) @ Q; x, y = (q[0] - lo[0]) * s / SS, (hi[1] - q[1]) * s / SS; d.line((x, y, x + dx, y + dy), fill=(60, 55, 70), width=2); d.ellipse((x - 3, y - 3, x + 3, y + 3), fill=(60, 55, 70))
+        b = d.textbbox((0, 0), t, font=ft); d.text((x + dx + (6 if dx > 0 else -6 - b[2] if dx < 0 else -b[2] / 2), y + dy - (12 if dx else 26 if dy < 0 else -4)), t, fill=(45, 40, 55), font=ft)
+    im.save(f"{HERE}/{name}.png"); print("picture", name, im.size)
+
+
+def draw(body, lid, parts):
+    M = lambda s: mesh(s, .02, .12); c1, c2 = "#7d6bb5", "#e4def2"
+    mb, ml = M(body), M(lid); out = [(M(p), p.hexc) for p in parts if p.label.startswith(("nut", "USB", "jack"))]
+    paint([(mb, c1), (ml, c2)] + out, (.42, -.78, .72), "dongle_closed")
+    up = ml.copy(); up.apply_translation((0, 0, 30)); sc = []
+    ins = []
+    for p in parts:
+        m = M(p); dz = 13 if p.label.startswith(("SuperMini", "USB", "button", "LED", "ESP", "antenna", "joint")) else -14 if p.label.startswith("screw") else 0
+        dx = (-9 if "3DS" in p.label else 9) if p.label.startswith("nut") else 0
+        m.apply_translation((dx, 0, dz)); ins.append((m, p.hexc))
+    paint([(mb, c1), (up, c2)] + ins, (.36, -.70, .78), "dongle_exploded")
 
 
 if __name__ == "__main__":
@@ -224,6 +353,6 @@ if __name__ == "__main__":
         for p, n in ((body, "body"), (lid_p, "lid")): export_stl(p, f"{HERE}/dongle_{n}.stl", tolerance=.02, angular_tolerance=.15)
         export_step(Compound(label="dongle_assembly", children=[copy.copy(p) for p in [body, lid] + parts + wires]), f"{HERE}/dongle_assembly.step")
     if "--nocheck" not in sys.argv:
-        import dongle_check; dongle_check.run(body, lid, parts, wires)
+        check(body, lid, parts, wires)
     if "--draw" in sys.argv:
-        import dongle_check; dongle_check.draw(body, lid, parts)
+        draw(body, lid, parts)

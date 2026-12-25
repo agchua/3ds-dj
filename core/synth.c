@@ -42,7 +42,7 @@ static i32 L[BLK], R[BLK], CB[BLK], ML[BLK], MR[BLK], B[CH], M[4][CH], MM[CH], C
 
 // ------------------------------------------------------------------ parts, knobs, events
 typedef struct { i16 note, off; f32 vel; } ev_t;
-typedef struct { ev_t ev[EV]; int nev, patch, cn; f32 k[P_COUNT], t[P_COUNT]; bool move; f32 lfo; i32 rl, rr; f32 vol, level; i16 held[8]; int nheld; f32 co[14]; i32 f[4]; } part_t;
+typedef struct { ev_t ev[EV]; int nev, patch, cn; f32 k[P_COUNT], t[P_COUNT]; bool move; f32 lfo; i32 rl, rr; f32 vol, level; i16 held[8]; int nheld; f32 co[14]; i32 f[4], h[2]; } part_t;
 static part_t P[NPART];
 typedef struct { f32 v; u8 st; } env_t;   // st 0 off 1 attack 2 decay/sustain 3 release
 AI f32 cof(f32 t, int n, f32 k) { return 1 - mx_exp2(-k * n / (maxf(t, 0.0005f) * SR)); } // share of the way done in n frames
@@ -54,7 +54,6 @@ AI f32 env(env_t *e, f32 a, f32 d, f32 s, f32 r) {
   else { e->v -= e->v * r; if (e->v < 1e-4f) { e->v = 0; if (e->st == 3) e->st = 0; } }
   return e->v;
 }
-static f32 lfo_sine(f32 t) { return mx_sin(t); }
 AI f32 onepole(f32 oct) { f32 x = (mx_clamp(oct, 4, 13.85f) - 4) * 24; int i = (int)x; return GT[i] + (GT[i + 1] - GT[i]) * (x - i); }
 
 // ------------------------------------------------------------------ oscillators
@@ -122,7 +121,7 @@ static void svf_bp(i32 *b, int n, i32 *s, f32 hz, f32 k) { svf(b, n, s, hz, k, 1
 static void svf_hp(i32 *b, int n, i32 *s, f32 hz, f32 k) { svf(b, n, s, hz, k, 2); }
 static void vca(const i32 *b, int n, int at, f32 a0, f32 a1, f32 pl, f32 pr, i32 *ll, i32 *lr) { // gain ramp, pan, add to the part; remembers its last output
   i32 a = top(a0), d = (top(a1) - a) / n, l = (i32)(mx_clamp(pl, 0, 0.99f) * 32767), r = (i32)(mx_clamp(pr, 0, 0.99f) * 32767), y = 0, *x = L + at, *z = R + at;
-  UNROLL for (int i = 0; i < n; i++) { a += d; y = mulwt(b[i], a); x[i] = mlawb(x[i], y, l); z[i] = mlawb(z[i], y, r); }
+  UNROLL for (int i = 0; i < n; i++) { a += d; y = SHL(mulwt(b[i], a), 1); x[i] = mlawb(x[i], y, l); z[i] = mlawb(z[i], y, r); }
   *ll = mulwb(y, l); *lr = mulwb(y, r);
 }
 
@@ -160,10 +159,10 @@ static void va_chunk(part_t *p, int at, int n) {
     c[7] = q->hz * span(k[P_LFORATE], 8) * (1.0f / SR); f32 gl = k[P_GLIDE] < 0.5f ? q->glide * 2 * k[P_GLIDE] : q->glide + (k[P_GLIDE] - 0.5f) * 1.2f; c[8] = gl < 0.002f ? 1 : CR(gl, n);
   }
   p->lfo += c[7] * n; p->lfo -= mx_floor(p->lfo);
-  f32 lf = lfo_sine(p->lfo) * blend(q->lfo, k[P_LFO]), wave = mx_clamp(blend(q->wave, k[P_WAVE]) + (q->dest == D_PW ? (0.5f + 0.5f * lf) * 0.3f * blend(q->lfo, k[P_LFO]) : 0), 0, 1);
+  f32 lf = mx_sin(p->lfo) * blend(q->lfo, k[P_LFO]), wave = mx_clamp(blend(q->wave, k[P_WAVE]) + (q->dest == D_PW ? (0.5f + 0.5f * lf) * 0.3f * blend(q->lfo, k[P_LFO]) : 0), 0, 1);
   f32 det = blend(q->det, k[P_DETUNE]); det *= det * 0.022f; static const i8 IV[9] = { -24, -12, -7, -5, 0, 7, 12, 19, 24 };
-  f32 r2 = mx_exp2((q->iv + IV[(int)(k[P_RATIO] * 8 + 0.5f)]) * (1 / 12.0f)) * (1 + 0.6f * det), drv = blend(q->drive, k[P_DRIVE]), pre = (0.45f + 2.6f * drv * drv) * 0.7f;
-  f32 cut = 5 + 9 * blend(q->cut, k[P_CUTOFF]), res = blend(q->res, k[P_RESO]), ea = 7 * blend(q->env, k[P_ENV]), post = q->gain * 0.34f / mx_sqrt(0.25f + pre), sub = blend(q->sub, k[P_MOD]);
+  f32 r2 = mx_exp2((q->iv + IV[(int)(k[P_RATIO] * 8 + 0.5f)]) * (1 / 12.0f)) * (1 + 0.6f * det), drv = blend(q->drive, k[P_DRIVE]), pre = 0.55f + 2.2f * drv * drv;
+  f32 cut = 5 + 9 * blend(q->cut, k[P_CUTOFF]), res = blend(q->res, k[P_RESO]), ea = 7 * blend(q->env, k[P_ENV]), post = q->gain * 0.75f / mx_sqrt(0.6f + pre), sub = blend(q->sub, k[P_MOD]);
   f32 trem = q->dest == D_AMP ? 1 - 0.5f * (blend(q->lfo, k[P_LFO]) + lf) * 0.8f : 1; pre *= 1 + 0.9f * res;
   if (q->dest == D_CUT) cut += lf * 2;
   for (int i = 0; i < NV; i++) {
@@ -206,7 +205,7 @@ static const fm_t FM[] = {
 #define NFM (int)(sizeof FM / sizeof *FM)
 typedef struct { u8 on, gate, note, patch; env_t e[4]; u32 ph[4], age; i32 a[4], f0, f1, ll, lr; f32 pitch, to, vel, pan; } fmv_t;
 static fmv_t fv[NV];
-AI i32 sine(u32 p) { i32 w = SIN[p >> 23]; return mlawb(w, SHL(p, 9), w); } // Q31, linear between 512 points
+AI i32 sine(u32 p) { i32 w = SIN[p >> 23]; return mlawb(w, (i32)((p << 9) ^ 0x80000000u), w); } // Q31, linear between 512 points
 static void op_run(i32 *o, const i32 *m, int n, u32 *ph, u32 inc, i32 a, i32 d, bool add) { // output Q30; modulation input times 8
   u32 p = *ph;
   if (add) { if (m) UNROLL for (int i = 0; i < n; i++) { p += inc; a += d; o[i] += mulwt(sine(p + ((u32)m[i] << 3)), a) >> 1; } else UNROLL for (int i = 0; i < n; i++) { p += inc; a += d; o[i] += mulwt(sine(p), a) >> 1; } }
@@ -221,7 +220,7 @@ static void fm_chunk(part_t *p, int at, int n) {
     c[7] = q->hz * span(k[P_LFORATE], 8) * (1.0f / SR); c[8] = k[P_GLIDE] <= 0.501f ? 1 : CR((k[P_GLIDE] - 0.5f) * 1.2f, n);
   }
   p->lfo += c[7] * n; p->lfo -= mx_floor(p->lfo);
-  f32 dep = blend(q->lfo, k[P_LFO]), lf = lfo_sine(p->lfo) * dep, trem = q->dest == D_AMP ? 1 - 0.4f * (dep + lf) : 1, bright = span(k[P_MOD], 6) * (q->dest == D_CUT ? 1 + 0.7f * lf : 1);
+  f32 dep = blend(q->lfo, k[P_LFO]), lf = mx_sin(p->lfo) * dep, trem = q->dest == D_AMP ? 1 - 0.4f * (dep + lf) : 1, bright = span(k[P_MOD], 6) * (q->dest == D_CUT ? 1 + 0.7f * lf : 1);
   f32 rm = MUL[(int)(k[P_RATIO] * 8 + 0.5f)], fb = blend(q->fb, k[P_WAVE]), det = (k[P_DETUNE] - 0.5f) * 0.02f, car = ALG[q->alg].car;
   for (int v = 0; v < NV; v++) {
     fmv_t *x = &fv[v]; if (!x->on) continue;
@@ -243,7 +242,7 @@ static void fm_chunk(part_t *p, int at, int n) {
       } else op_run(h ? B : M[i], in, n, &x->ph[i], inc, x->a[i], d, h);
       x->a[i] = a1;
     }
-    f32 g = 0.105f * q->gain * 32767; i32 gl = (i32)(g * (1 - x->pan)), gr = (i32)(g * (1 + x->pan)), *l = L + at, *r = R + at; // B is Q29
+    f32 g = 0.042f * q->gain * 32767; i32 gl = (i32)(g * (1 - x->pan)), gr = (i32)(g * (1 + x->pan)), *l = L + at, *r = R + at; // B is Q29
     UNROLL for (int s = 0; s < n; s++) { l[s] = mlawb(l[s], B[s], gl); r[s] = mlawb(r[s], B[s], gr); }
     x->ll = mulwb(B[n - 1], gl); x->lr = mulwb(B[n - 1], gr);
     if (heard < 3e-4f && x->e[0].st != 1) { x->on = 0; residue(p, &x->ll, &x->lr); }
@@ -274,11 +273,11 @@ static void diode(i32 *b, int n, i32 *s, f32 hz, f32 k) { // four coupled diode 
   f32 w = mx_clamp(hz, 25, 11000) * (0.5f / SR), g = mx_sin(w) / mx_cos(w), h = g * 0.5f, b4 = 1 / (1 + 2 * h), a4 = h * b4, d3 = 1 / (1 + 2 * h - h * a4), a3 = h * d3, d2 = 1 / (1 + 2 * h - h * a3), a2 = h * d2, d1 = 1 / (1 + g - g * a2), a1 = g * d1;
   f32 pr = a1 * a2 * a3 * a4, nn = 1 / (1 + k * pr);
 #define Q(x) ((i32)((x) * 32767))
-  i32 B4 = Q(b4), A4 = Q(a4), D3 = Q(d3), A3 = Q(a3), D2 = Q(d2), A2 = Q(a2), D1 = Q(d1), A1 = Q(minf(a1, 1)), NN = Q(nn), KN = (i32)(k * nn * 1700), s1 = s[0], s2 = s[1], s3 = s[2], s4 = s[3];
+  i32 B4 = Q(b4), A4 = Q(a4), D3 = Q(d3), A3 = Q(a3), D2 = Q(d2), A2 = Q(a2), D1 = Q(d1), A1 = Q(minf(a1, 1)), NN = Q(nn), KN = (i32)(k * nn * 4096), s1 = s[0], s2 = s[1], s3 = s[2], s4 = s[3];
 #define X(c, x) SHL(mulwb(x, c), 1)
   for (int i = 0; i < n; i++) {
     i32 t4 = X(B4, s4), t3 = X(D3, s3) + X(A3, t4), t2 = X(D2, s2) + X(A2, t3), t1 = X(D1, s1) + X(A1, t2), T = X(A4, X(A3, X(A2, t1) + t2) + t3) + t4;
-    i32 u = sclip(X(NN, b[i]) - (i32)(((i64)T * KN * 1262) >> 21)), y1 = X(A1, u) + t1, y2 = X(A2, y1) + t2, y3 = X(A3, y2) + t3, y4 = X(A4, y3) + t4;
+    i32 u = sclip(X(NN, b[i]) - (i32)(((i64)T * KN) >> 12)), y1 = X(A1, u) + t1, y2 = X(A2, y1) + t2, y3 = X(A3, y2) + t3, y4 = X(A4, y3) + t4;
     s1 = 2 * y1 - s1; s2 = 2 * y2 - s2; s3 = 2 * y3 - s3; s4 = 2 * y4 - s4; b[i] = y4;
   }
   s[0] = s1; s[1] = s2; s[2] = s3; s[3] = s4;
@@ -291,17 +290,17 @@ static void ac_chunk(part_t *p, int at, int n) {
     c[4] = CR(q->rel * span(k[P_RELEASE], 10), n); c[5] = CR(q->slide * span(k[P_GLIDE], 6), n); c[6] = CR(0.35f, n); c[7] = q->hz * span(k[P_LFORATE], 8) * (1.0f / SR);
   }
   p->lfo += c[7] * n; p->lfo -= mx_floor(p->lfo);
-  f32 acc = ac.acc * blend(q->acc, k[P_MOD]), lf = lfo_sine(p->lfo) * blend(q->lfo, k[P_LFO]), res = blend(q->res, k[P_RESO]), drv = blend(q->drive, k[P_DRIVE]), wave = blend(q->wave, k[P_WAVE]);
+  f32 acc = ac.acc * blend(q->acc, k[P_MOD]), lf = mx_sin(p->lfo) * blend(q->lfo, k[P_LFO]), res = blend(q->res, k[P_RESO]), drv = blend(q->drive, k[P_DRIVE]), wave = blend(q->wave, k[P_WAVE]);
   ac.fe -= ac.fe * (c[1] + (c[2] - c[1]) * minf(1, acc * 1.5f)); ac.cap += (ac.gate && acc > 0 ? ac.fe * acc - ac.cap : -ac.cap) * c[6] * 3; // accents pile up in the capacitor
   if (ac.gate) { f32 s = blend(q->sus, k[P_SUSTAIN]); if (ac.ga < 0.99f && ac.amp >= 0) ac.ga += (1.25f - ac.ga) * c[0]; else { ac.amp = -1; ac.ga += (s - ac.ga) * c[3]; } if (ac.ga > 1) ac.ga = 1; } else ac.ga -= ac.ga * c[4];
   if (!ac.gate && ac.ga < 1e-4f) { ac.on = 0; residue(p, &ac.ll, &ac.lr); return; }
   ac.pitch += (ac.to - ac.pitch) * c[5]; f32 inc = mx_note_hz(ac.pitch) * (4294967296.0f / SR), det = blend(0.35f, k[P_DETUNE]); if (ac.fresh) ac.ph[1] = osc_lock(ac.ph[0], wave);
   f32 oct = 6.3f + 7 * blend(q->cut, k[P_CUTOFF]) + 5.2f * blend(q->env, k[P_ENV]) * ac.fe + 1.8f * ac.cap + 2.2f * lf + (ac.pitch - 36) * (0.25f / 12), kk = 16.9f * mx_sqrt(res) * (1 - 0.03f * maxf(0, oct - 11));
-  memset(B, 0, n * 4); osc(B, n, ac.ph, inc, wave, det * det * 0.02f, 0.75f * (1 + 0.13f * kk) * (1 + drv)); diode(B, n, ac.s, mx_exp2(oct), kk);
-  i32 hp = ac.hp, hc = (i32)(6.2832f * 38 / SR * 65536); for (int i = 0; i < n; i++) { i32 x = B[i] - hp; hp = mlawb(hp, x, hc); B[i] = x; } ac.hp = hp; // the coupling capacitors
+  memset(B, 0, n * 4); osc(B, n, ac.ph, inc, wave, det * det * 0.02f, 0.5f + 0.4f * drv); diode(B, n, ac.s, mx_exp2(oct), kk);
+  i32 om = (i32)((0.8f + 0.40f * kk) * 4096), hp = ac.hp, hc = (i32)(6.2832f * 38 / SR * 65536); for (int i = 0; i < n; i++) { i32 x = B[i] - hp; hp = mlawb(hp, x, hc); B[i] = SHL(mulwb(x, om), 4); } ac.hp = hp; // the coupling capacitors
   f32 sub = blend(q->sub, k[P_RATIO]); if (sub > 0.01f) para(B, n, &ac.sp, (u32)(inc * 0.5f), (i32)(sub * 1700));
   if (drv > 0.02f) { i32 g = (i32)((1 + 7 * drv * drv) * 4095); i32 o = (i32)(32767 / (1 + 1.6f * drv)); for (int i = 0; i < n; i++) B[i] = SHL(mulwb(sclip(SHL(mulwb(sat29(B[i]), g), 4)), o), 1); }
-  static f32 last; f32 lev = ac.ga * ac.vel * (1 + 0.6f * acc) * 0.55f, g = 0.95f * q->gain; if (ac.fresh) last = 0; vca(B, n, at, last, lev, g, g, &ac.ll, &ac.lr); last = lev; ac.fresh = 0;
+  static f32 last; f32 lev = ac.ga * ac.vel * (1 + 0.6f * acc) * 0.55f, g = 0.5f * q->gain; if (ac.fresh) last = 0; vca(B, n, at, last, lev, g, g, &ac.ll, &ac.lr); last = lev; ac.fresh = 0;
 }
 
 // ------------------------------------------------------------------ part 3: drums
@@ -347,7 +346,7 @@ static const kit_t KIT[] = { // styles | tune semitones, decay, hat decay, bus c
   { "Garage",      1,1,0,0,  3,.65f,.8f,  1,.20f,0,   1,.9f,1 },
 };
 #define NKIT (int)(sizeof KIT / sizeof *KIT)
-typedef struct { u8 on, choke; const dr_t *d; f32 f, t, ta, na, sw, td, nd, vel, n0, a0; i32 inc; u32 p1, p2, p3[2], np; i32 s[2], ll, lr; } drv_t;
+typedef struct { u8 on, choke; const dr_t *d; f32 f, t, ta, na, sw, td, nd, vel, n0, a0; i32 inc; u32 p1, p2, np; i32 s[2], s2[2], ll, lr; } drv_t;
 static drv_t dv[16]; static f32 crush_ph; static i32 crl, crr;
 static void dtone(i32 *b, const i32 *m, int n, u32 *ph, i32 inc, i32 di, i32 a, i32 d) { // sine with a moving pitch, optional phase modulation
   u32 p = *ph;
@@ -360,7 +359,7 @@ static void dr_note(part_t *p, int v, f32 vel) {
   residue(p, &x->ll, &x->lr); bool hat = v == V_CH || v == V_OH || v == V_CRASH || v == V_RIDE; f32 dec = q->dec * span(k[P_DECAY], 5) * (hat ? q->hatd * span(k[P_RELEASE], 4) : 1);
   *x = (drv_t){ .on = 1, .d = d, .vel = vel * vel * 0.85f + vel * 0.15f, .np = mx_rand(&seed) & (TBL - 1) };
   x->f = d->f * mx_exp2((q->tune * (v == V_KICK ? 0.4f : 1) + (k[P_RATIO] - 0.5f) * 24 + mx_randf(&seed) * 0.03f) * (1 / 12.0f)); x->sw = d->sw * q->sweep * 2 * k[P_ENV]; x->td = d->td * dec; x->nd = d->nd * dec;
-  x->inc = (i32)(minf(x->f * mx_exp2(x->sw), 15000) * (4294967296.0f / SR)); if (v == V_CH && dv[V_OH].on) dv[V_OH].choke = 1; if (d->fl & SQUARE) x->p3[0] = 0x80000000u, x->p3[1] = 0;
+  x->inc = (i32)(minf(x->f * mx_exp2(x->sw), 15000) * (4294967296.0f / SR)); if (v == V_CH && dv[V_OH].on) dv[V_OH].choke = 1; if (d->fl & SQUARE) x->p2 = 0x80000000u;
 }
 static void dr_chunk(part_t *p, int at, int n) {
   const kit_t *q = &KIT[p->patch]; const f32 *k = p->k; f32 wide = blend(0.5f, k[P_DETUNE]), nz = q->noise * span(k[P_MOD], 4), click = span(k[P_ATTACK], -4), swt = span(k[P_GLIDE], 4), ts = 2 * minf(k[P_SUSTAIN], 0.75f);
@@ -374,7 +373,7 @@ static void dr_chunk(part_t *p, int at, int n) {
     f32 t1 = d->tl * ta * ts, n1 = d->nl * na * nz * (d->nd < 0.03f ? click : 1);
     if (t1 > 2e-4f || x->ta > 2e-4f) {
       i32 a = top(x->ta * 0.8f), da = (top(t1 * 0.8f) - a) / n, inc = (i32)(minf(hz, 15000) * (4294967296.0f / SR)), di = (inc - x->inc) / n;
-      if (d->fl & SQUARE) { for (int o = 0; o < 2; o++) { f32 r = o ? d->r2 : 1; u32 ic = (u32)(hz * r * (4294967296.0f / SR)), in[2] = { ic, ic }; i32 g = (i32)((o ? d->l2 / d->tl : 1) * t1 * 3000), gg[2] = { g, -g }; u32 pp[2] = { o ? x->p1 : x->p3[0], (o ? x->p1 : x->p3[0]) + 0x80000000u }; saws(B, n, pp, in, gg); if (o) x->p1 = pp[0]; else x->p3[0] = pp[0]; } svf_bp(B, n, (i32 *)(void *)&x->p2, 1100, 1.1f); }
+      if (d->fl & SQUARE) { for (int o = 0; o < 2; o++) { f32 r = o ? d->r2 : 1; u32 ic = (u32)(hz * r * (4294967296.0f / SR)), in[2] = { ic, ic }; i32 g = (i32)((o ? d->l2 / d->tl : 1) * t1 * 3000), gg[2] = { g, -g }; u32 pp[2] = { o ? x->p1 : x->p2, (o ? x->p1 : x->p2) + 0x80000000u }; saws(B, n, pp, in, gg); if (o) x->p1 = pp[0]; else x->p2 = pp[0]; } svf_bp(B, n, x->s2, 1100, 1.1f); }
       else if (d->fl & FMOD) { i32 m1 = top(d->l2 * mx_sqrt(ta) * minf(1, maxf(0, (0.47f * SR / maxf(hz, 20) - 1) / d->r2 - 1) * 0.08f / d->l2)); op_run(MM, NULL, n, &x->p2, (u32)(minf(hz * d->r2, 15000) * (4294967296.0f / SR)), m1, 0, false); dtone(B, MM, n, &x->p1, x->inc, di, a, da); }
       else { dtone(B, NULL, n, &x->p1, x->inc, di, a, da); if (d->l2 > 0) { f32 r = d->r2, l = 0.8f * d->l2 / d->tl; i32 b = top(x->ta * l), db = (top(t1 * l) - b) / n; dtone(B, NULL, n, &x->p2, (i32)(x->inc * r), (i32)(di * r), b, db); } }
       x->inc = inc;
@@ -385,14 +384,14 @@ static void dr_chunk(part_t *p, int at, int n) {
       x->np = w + n; f32 f = d->nf * mx_exp2((k[P_RATIO] - 0.5f) * 1.0f); if ((d->fl & 3) == LP) svf_lp(z, n, x->s, f, d->nq); else if ((d->fl & 3) == BP) svf_bp(z, n, x->s, f, d->nq); else svf_hp(z, n, x->s, f, d->nq);
       i32 a = top(x->na * 0.5f), da = (top(n1 * 0.5f) - a) / n; for (int i = 0; i < n; i++) { a += da; B[i] += SHL(mulwt(z[i], a), 2); }
     }
-    f32 g = x->vel * q->gain * 0.62f; if (d->drv > 0.05f) { i32 dg = (i32)((1 + 3 * d->drv) * 4095); g /= 1 + 0.9f * d->drv; for (int i = 0; i < n; i++) B[i] = sclip(SHL(mulwb(B[i], dg), 4)); }
+    f32 g = x->vel * q->gain * 0.42f; if (d->drv > 0.05f) { i32 dg = (i32)((1 + 3 * d->drv) * 4095); g /= 1 + 0.9f * d->drv; for (int i = 0; i < n; i++) B[i] = sclip(SHL(mulwb(B[i], dg), 4)); }
     f32 pan = d->pan * 0.012f * wide; vca(B, n, at, 0.9999f, 0.9999f, g * (1 - pan), g * (1 + pan), &x->ll, &x->lr);
     x->ta = t1; x->na = n1; if (t1 + n1 < 3e-4f && x->t > 0.04f) { x->on = 0; residue(p, &x->ll, &x->lr); }
   }
 }
 static void dr_bus(part_t *p) {
-  const kit_t *q = &KIT[p->patch]; const f32 *k = p->k; f32 cr = blend(q->crush, k[P_WAVE] <= 0.5f ? k[P_WAVE] : k[P_WAVE]), dr = blend(q->drive, k[P_DRIVE]), cu = 5 + 9 * blend(q->cut, k[P_CUTOFF]);
-  p->lfo += BLK * 1.5f / SR * span(k[P_LFORATE], 8); p->lfo -= mx_floor(p->lfo); f32 lf = maxf(0, k[P_LFO] - 0.5f) * 6; if (lf > 0) cu = minf(cu, 13) - lf * (0.5f + 0.5f * lfo_sine(p->lfo));
+  const kit_t *q = &KIT[p->patch]; const f32 *k = p->k; f32 cr = blend(q->crush, k[P_WAVE]), dr = blend(q->drive, k[P_DRIVE]), cu = 5 + 9 * blend(q->cut, k[P_CUTOFF]);
+  p->lfo += BLK * 1.5f / SR * span(k[P_LFORATE], 8); p->lfo -= mx_floor(p->lfo); f32 lf = maxf(0, k[P_LFO] - 0.5f) * 6; if (lf > 0) cu = minf(cu, 13) - lf * (0.5f + 0.5f * mx_sin(p->lfo));
   if (dr > 0.03f) { i32 g = (i32)((1 + 5 * dr * dr) * 4095), o = (i32)(32767 / (1 + 1.8f * dr * dr)); for (int i = 0; i < BLK; i++) { L[i] = SHL(mulwb(sclip(SHL(mulwb(L[i], g), 4)), o), 1); R[i] = SHL(mulwb(sclip(SHL(mulwb(R[i], g), 4)), o), 1); } }
   if (cr > 0.02f) { f32 st = mx_exp2(-3.2f * cr), ph = crush_ph; i32 m = ~((1 << (int)(13 + 8 * cr)) - 1); for (int i = 0; i < BLK; i++) { ph += st; if (ph >= 1) { ph -= 1; crl = (L[i] + (~m >> 1)) & m; crr = (R[i] + (~m >> 1)) & m; } L[i] = crl; R[i] = crr; } crush_ph = ph; } // the grit is wanted here
   if (cu < 13.6f || k[P_RESO] > 0.55f) { f32 hz = mx_exp2(minf(cu, 13.6f)), kk = 1.6f - 2.8f * maxf(0, k[P_RESO] - 0.5f); svf_lp(L, BLK, p->f, hz, kk); svf_lp(R, BLK, p->f + 2, hz, kk); }
@@ -415,12 +414,14 @@ static void mono_note(part_t *p, int part, int note, f32 vel) { // last note win
   } else if (n) { if (part == 2) ac.to = p->held[n - 1]; else { v->to = p->held[n - 1]; v->note = (u8)p->held[n - 1]; } }
   else if (part == 2) ac.gate = 0; else if (v->gate) { v->gate = 0; v->a.st = v->f.st = 3; }
 }
-#define PICK(arr, level) ({ int b_ = 0; f32 s_ = 1e9f; for (int i = 0; i < NV; i++) { f32 c_ = !arr[i].on ? -1e6f + (f32)((arr[i].age - age) & 0xFFFF) * 1e-6f : arr[i].note == note ? -1e5f : (arr[i].gate ? 1000 : 0) + (level) * 10 - (f32)((age - arr[i].age) & 0xFFFF); if (c_ < s_) s_ = c_, b_ = i; } b_; })
+#define PICK(arr, level) ({ int b_ = 0; f32 s_ = 1e9f; for (int i = 0; i < NV; i++) { f32 c_ = !arr[i].on ? -1e6f - (f32)((age - arr[i].age) & 0xFFFF) : arr[i].note == note ? -1e5f : (arr[i].gate ? 1000 : 0) + (level) * 10 - (f32)((age - arr[i].age) & 0xFFFF); if (c_ < s_) s_ = c_, b_ = i; } b_; })
 static void note_ev(int part, int note, f32 vel) {
   part_t *p = &P[part]; static const f32 PAN[NV] = { -.18f, .18f, -.34f, .34f, -.5f, .5f }; static f32 lastva = -1, lastfm = -1;
   if (note < 0) { // all notes off
     p->nheld = 0; ac.gate = part == 2 ? 0 : ac.gate; if (part == 0) for (int i = 0; i < NV; i++) if (va[i].on) va[i].gate = 0, va[i].a.st = va[i].f.st = 3;
-    if (part == 1) for (int i = 0; i < NV; i++) if (fv[i].on) { fv[i].gate = 0; for (int j = 0; j < 4; j++) fv[i].e[j].st = 3; } if (part == 3) for (int i = 0; i < 16; i++) dv[i].choke = 1; return;
+    if (part == 1) for (int i = 0; i < NV; i++) if (fv[i].on) { fv[i].gate = 0; for (int j = 0; j < 4; j++) fv[i].e[j].st = 3; }
+    if (part == 3) for (int i = 0; i < 16; i++) dv[i].choke = 1;
+    return;
   }
   if (part == 3) { if (vel > 0) dr_note(p, note & 15, minf(vel, 1)); return; }
   note = mx_iclamp(note, 0, 127); if (vel > 1) vel = 1; if (is_mono(part)) { mono_note(p, part, note, vel); return; }
@@ -451,11 +452,14 @@ void syn_init(void) {
   for (int i = 0; i <= 512 * W; i++) { f32 x = i / 256.0f - W, u = x / W, w = 0.42f + 0.5f * mx_cos(u * 0.5f) + 0.08f * mx_cos(u), a = 0.86f * x, h = (a > -1e-4f && a < 1e-4f ? 1 : mx_sin(a * 0.5f) / (3.14159265f * a)) * w; if (i) sum += (h + was) * 0.5f; was = h; c[i] = sum; }
   for (int f = 0; f < 256; f++) for (int m = 0; m < 2 * W; m++) { int i = m * 256 + f; f32 s = (c[i] + c[i + 1]) * 0.5f / sum; STEP[f][m] = (i16)mx_clamp((m >= W ? 1 - s : -s) * 65536, -32767, 32767); }
   for (int i = 0; i < 242; i++) { f32 w = minf(mx_exp2(4 + i / 24.0f) * (0.5f / SR), 0.24f), g = mx_sin(w) / mx_cos(w); GT[i] = g / (1 + g); }
-  if (!NOISE) NOISE = arena_alloc(TBL * 2, 32); if (!METAL) METAL = arena_alloc(TBL * 2, 32); if (!NOISE || !METAL) return;
+  if (!NOISE) NOISE = arena_alloc(TBL * 2, 32);
+  if (!METAL) METAL = arena_alloc(TBL * 2, 32);
+  if (!NOISE || !METAL) return;
   seed = 0x5EED1234u; for (int i = 0; i < TBL; i++) NOISE[i] = (i16)(mx_rand(&seed) >> 16);
   static const u16 HZ[6] = { 411, 607, 731, 1045, 1559, 1993 }; static f32 mt[TBL]; f32 pk = 0; memset(mt, 0, sizeof mt); // six squares, band-limited, whole cycles per loop
-  for (int o = 0; o < 6; o++) for (int h = 1; h * HZ[o] < 15000; h += 2) { int cyc = HZ[o] * h / 2; f32 a = 1.0f / h; u32 ph = mx_rand(&seed), inc = (u32)cyc * (0x80000000u / (TBL / 2)); for (int i = 0; i < TBL; i++) { mt[i] += a * (f32)(SIN[ph >> 23] >> 16); ph += inc; } }
-  for (int i = 0; i < TBL; i++) pk = maxf(pk, mt[i] < 0 ? -mt[i] : mt[i]); for (int i = 0; i < TBL; i++) METAL[i] = (i16)(mt[i] * 32000 / pk);
+  for (int o = 0; o < 6; o++) for (int h = 1; h * HZ[o] < 15000; h += 2) { int cyc = HZ[o] * h / 2; f32 a = minf(1, h * HZ[o] * (1 / 4500.0f)) / mx_sqrt(h); u32 ph = mx_rand(&seed), inc = (u32)cyc * (0x80000000u / (TBL / 2)); for (int i = 0; i < TBL; i++) { mt[i] += a * (f32)(SIN[ph >> 23] >> 16); ph += inc; } }
+  for (int i = 0; i < TBL; i++) pk = maxf(pk, mt[i] < 0 ? -mt[i] : mt[i]);
+  for (int i = 0; i < TBL; i++) METAL[i] = (i16)(mt[i] * 32000 / pk);
   memset(P, 0, sizeof P); memset(va, 0, sizeof va); memset(fv, 0, sizeof fv); memset(&ac, 0, sizeof ac); memset(dv, 0, sizeof dv); memset(CD, 0, sizeof CD); cd0 = cd1 = 300 * 65536.0f; cidle = 1024;
   for (int i = 0; i < NV; i++) { va[i].ph[0] = mx_rand(&seed); va[i].ph[2] = mx_rand(&seed); }
   for (int p = 0; p < NPART; p++) { for (int i = 0; i < P_COUNT; i++) P[p].k[i] = P[p].t[i] = 0.5f; P[p].t[P_VOL] = P[p].k[P_VOL] = 1; P[p].vol = 1; P[p].move = true; }
@@ -484,13 +488,16 @@ static void knobs(part_t *p, int n) { // move towards the targets, about 8 ms
 }
 static void span_run(int part, int at, int end) {
   static void (*const F[NPART])(part_t *, int, int) = { va_chunk, fm_chunk, ac_chunk, dr_chunk }; static const u8 SZ[NPART] = { CH, CH, 16, 32 }; part_t *p = &P[part];
-  while (at < end) { int n = end - at < SZ[part] ? end - at : SZ[part]; knobs(p, n); F[part](p, at, n); at += n; }
+  while (at < end) { int n = end - at < SZ[part] ? end - at : SZ[part]; knobs(p, n);
+    if (p->rl | p->rr) { i32 a = p->rl, b = p->rr; for (int i = at; i < at + n; i++) { a -= (a >> 6) + (a > 0); b -= (b >> 6) + (b > 0); L[i] += a; R[i] += b; } p->rl = a; p->rr = b; }
+    F[part](p, at, n); at += n;
+  }
 }
 static void chorus(void) { // two taps of one delay line, moving against each other
   clfo += (u32)(0.55f * BLK / SR * 4294967296.0f); f32 s = mx_sin(clfo * (1 / 4294967296.0f)) * 85; f32 t0 = (290 + s) * 65536, t1 = (330 - s) * 65536; u32 d0 = (u32)cd0, d1 = (u32)cd1; i32 i0 = (i32)(t0 - cd0) / BLK, i1 = (i32)(t1 - cd1) / BLK; u32 w = cw;
   for (int i = 0; i < BLK; i++) {
     CD[w & 1023] = CB[i]; d0 += (u32)i0; d1 += (u32)i1; u32 a = (w << 16) - d0, b = (w << 16) - d1; w++;
-    i32 x = CD[a >> 16 & 1023], y = CD[b >> 16 & 1023]; x += SHL(mulwb(CD[(a >> 16) + 1 & 1023] - x, (a & 0xFFFF) >> 1), 1); y += SHL(mulwb(CD[(b >> 16) + 1 & 1023] - y, (b & 0xFFFF) >> 1), 1); ML[i] += x; MR[i] += y;
+    i32 x = CD[a >> 16 & 1023], y = CD[b >> 16 & 1023]; x += SHL(mulwb(CD[((a >> 16) + 1) & 1023] - x, (a & 0xFFFF) >> 1), 1); y += SHL(mulwb(CD[((b >> 16) + 1) & 1023] - y, (b & 0xFFFF) >> 1), 1); ML[i] += x; MR[i] += y;
   }
   cd0 = (f32)d0; cd1 = (f32)d1; cw = w;
 }
@@ -498,12 +505,11 @@ void syn_render(f32 *l, f32 *r) {
   memset(ML, 0, sizeof ML); memset(MR, 0, sizeof MR); memset(CB, 0, sizeof CB); if (!NOISE || !METAL) { memset(l, 0, BLK * 4); memset(r, 0, BLK * 4); return; }
   for (int part = 0; part < NPART; part++) {
     part_t *p = &P[part]; f32 v1 = p->t[P_VOL] * p->t[P_VOL] * (p->t[P_GAIN] <= 0.5f ? p->t[P_GAIN] * 2 : mx_exp2((p->t[P_GAIN] - 0.5f) * 4)); v1 = p->vol + (v1 - p->vol) * 0.6f;
-    if (!p->nev && !sounding(part)) { knobs(p, BLK); p->vol = v1; p->level *= 0.8f; if (part) memset(p->f, 0, sizeof p->f); continue; }
+    if (!p->nev && !sounding(part)) { knobs(p, BLK); p->vol = v1; p->level *= 0.8f; if (part) memset(p->f, 0, sizeof p->f), memset(p->h, 0, sizeof p->h); continue; }
     memset(L, 0, sizeof L); memset(R, 0, sizeof R); int at = 0;
-    for (int e = 0; e < p->nev; e++) { if (p->ev[e].off > at) { span_run(part, at, p->ev[e].off); at = p->ev[e].off; } i32 rl = p->rl, rr = p->rr; note_ev(part, p->ev[e].note, p->ev[e].vel);
-      if (at && (rl != p->rl || rr != p->rr)) { i32 a = p->rl - rl, b = p->rr - rr; for (int i = at; i < BLK; i++) { a -= (a >> 6) + (a > 0); b -= (b >> 6) + (b > 0); L[i] += a; R[i] += b; } p->rl = rl + a; p->rr = rr + b; p->rl -= a; p->rr -= b; p->f[3] = p->f[3]; } }
+    for (int e = 0; e < p->nev; e++) { if (p->ev[e].off > at) { span_run(part, at, p->ev[e].off); at = p->ev[e].off; } note_ev(part, p->ev[e].note, p->ev[e].vel); }
     p->nev = 0; span_run(part, at, BLK);
-    if (p->rl | p->rr) { i32 a = p->rl, b = p->rr; for (int i = 0; i < BLK; i++) { a -= (a >> 6) + (a > 0); b -= (b >> 6) + (b > 0); if ((a >> 12) == 0 && (b >> 12) == 0) { a = b = 0; break; } L[i] += a; R[i] += b; } p->rl = a; p->rr = b; }
+    if (part == 1) { i32 a = p->h[0], b = p->h[1]; for (int i = 0; i < BLK; i++) { L[i] -= a; a = mlawb(a, L[i], 160); R[i] -= b; b = mlawb(b, R[i], 160); } p->h[0] = a; p->h[1] = b; } // FM makes DC; 13 Hz high pass
     if (part == 1) { f32 cu = 5 + 9 * minf(1, 2 * p->k[P_CUTOFF]), d = maxf(0, p->k[P_DRIVE] - 0.5f) * 2; if (cu < 13.6f || p->k[P_RESO] > 0.51f) { f32 kk = 1.4f - 2.5f * maxf(0, p->k[P_RESO] - 0.5f); svf_lp(L, BLK, p->f, mx_exp2(minf(cu, 13.6f)), kk); svf_lp(R, BLK, p->f + 2, mx_exp2(minf(cu, 13.6f)), kk); }
       if (d > 0.01f) { i32 g = (i32)((1 + 6 * d) * 4095), o = (i32)(32767 / (1 + 2 * d)); for (int i = 0; i < BLK; i++) { L[i] = SHL(mulwb(sclip(SHL(mulwb(L[i], g), 4)), o), 1); R[i] = SHL(mulwb(sclip(SHL(mulwb(R[i], g), 4)), o), 1); } } }
     if (part == 3) dr_bus(p);

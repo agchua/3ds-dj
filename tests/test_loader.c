@@ -11,7 +11,7 @@
 static int bad; 
 #define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
-// ---- stubs: mathx. With -DREAL the real mathx.c, analyze.c and mp3.c are linked and only load, fuzz and cancel are run
+// ---- stubs: mathx. With -DREAL the real mathx.c, analyze.c and mp3.c are linked and only load, cancel and a smaller fuzz are run
 u32 mx_rand(u32 *s);
 #ifndef REAL
 f32 mx_sin(f32 t) { return (f32)sin(6.283185307179586 * (double)t); }
@@ -30,6 +30,11 @@ static bool guards(void) { for (int i = 0; i < nal; i++) for (int k = 0; k < 64;
 static i16 *cap; static u32 capn, capmax, fin_calls;
 #define FB 417
 #define ENC 576
+#ifdef REAL
+#define FUZZ 300 // the real analysis takes its time
+#else
+#define FUZZ 1500
+#endif
 static double src(double n) { return 10000 * sin(n * 2 * M_PI * 1000 / 44100); }
 #ifndef REAL
 // ---- stubs: analysis (records what the resampler made, before ADPCM)
@@ -232,8 +237,8 @@ static void t_fuzz(void) {
   fA = 500; wav(44100, 2, 16, false, true, true, 3000, tone); KEEP_AS(0, "z0.wav"); wav(48000, 1, 24, false, false, true, 3000, tone); KEEP_AS(1, "z1.wav"); wav(96000, 2, 32, true, true, true, 3000, tone); KEEP_AS(2, "z2.wav");
   djt(60, 0x5A); KEEP_AS(3, "z3.djt"); mp3(30, 1, true, false); KEEP_AS(4, "z4.mp3"); mp3(30, 2, true, true); KEEP_AS(5, "z5.mp3"); mp3(30, 3, false, false); KEEP_AS(6, "z6.mp3"); wav(8000, 2, 8, false, false, false, 900, tone); KEEP_AS(7, "z7.wav");
   for (int f = 0; f < 8 && bad < 20; f++) {
-    for (u32 n = 0; n < len[f]; n += n < 700 ? 1 : 1 + mx_rand(&r) % (len[f] / 40)) { memcpy(F, base[f], n); Fn = n; one(nm[f]); }                                           // truncated
-    for (int i = 0; i < 1500 && bad < 20; i++) { memcpy(F, base[f], len[f]); Fn = len[f]; int k = 1 + (int)(mx_rand(&r) % 6); u32 span = i % 3 ? 300 : Fn; while (k--) { static const u8 nasty[] = { 0, 1, 0x7F, 0x80, 0xFF, 0xFE }; u32 at = mx_rand(&r) % span; F[at] = i & 1 ? nasty[mx_rand(&r) % 6] : (u8)mx_rand(&r); } one(nm[f]); } // changed bytes
+    for (u32 n = 0; n < len[f]; n += n < 700 ? 1500 / FUZZ : 1 + mx_rand(&r) % (len[f] / 40)) { memcpy(F, base[f], n); Fn = n; one(nm[f]); }                                           // truncated
+    for (int i = 0; i < FUZZ && bad < 20; i++) { memcpy(F, base[f], len[f]); Fn = len[f]; int k = 1 + (int)(mx_rand(&r) % 6); u32 span = i % 3 ? 300 : Fn; while (k--) { static const u8 nasty[] = { 0, 1, 0x7F, 0x80, 0xFF, 0xFE }; u32 at = mx_rand(&r) % span; F[at] = i & 1 ? nasty[mx_rand(&r) % 6] : (u8)mx_rand(&r); } one(nm[f]); } // changed bytes
   }
   for (int i = 0; i < 300; i++) { Fn = mx_rand(&r) % 5000; for (u32 k = 0; k < Fn; k++) F[k] = (u8)mx_rand(&r); one(i & 1 ? "n.mp3" : "n.wav"); }                                 // noise
   CHECK(guards(), "write outside a buffer"); loader_request(0, "nothing.wav"); while (loader_poll()) {} CHECK(loader_track(0)->state == TRK_ERROR, "missing file");

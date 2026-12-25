@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>3DS visualizer viewer</title>
-<meta name="claude:search" content="An interactive viewer for music visualizers written for the Nintendo 3DS top screen. Pick any animation from themed sets, such as Philippine painting, warning terminals, cockpits, analogue tape and motorsport, and watch it react to a generated house track. Large picture on a black stage with a gallery of live thumbnails below. Also: music visualizer gallery, demo reel.">
+<meta name="claude:search" content="An interactive viewer for music visualizers written for the Nintendo 3DS top screen. Pick any of about a hundred animations in themed sets, such as Philippine modern painting, warning terminals, cockpits, analogue tape and motorsport, and watch it react to a generated house track. Large picture on a black stage with a gallery of live thumbnails below. Also: music visualizer gallery, demo reel.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
@@ -11,7 +11,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Familjen Grot
 #big{display:block;width:min(100vw,1200px,calc(68vh*5/3));aspect-ratio:5/3;image-rendering:pixelated;touch-action:manipulation;cursor:pointer}
 #big:fullscreen{width:100vw;height:100vh;object-fit:contain}
 #now,#gallery{max-width:1240px;margin:auto;padding:20px max(4vw,16px)}
-#now{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px 28px;align-items:end}
+#now{display:grid;gap:16px}
 h1{font-size:clamp(30px,5vw,52px);line-height:1.05;margin:0;letter-spacing:-.02em;text-wrap:balance}
 #sub{margin:.4em 0 0;color:var(--dim)}
 #ctl{display:flex;flex-wrap:wrap;gap:8px}
@@ -25,7 +25,7 @@ button:hover{background:#2b282e}button[aria-pressed=true]{background:var(--hot);
 .card span{display:block;padding-top:6px;font-size:15px;line-height:1.25}
 .card:hover span{color:var(--hot)}.card[aria-current=true] canvas{box-shadow:0 0 0 3px var(--hot)}.card:focus-visible{outline:3px solid var(--hot);outline-offset:3px}
 footer{color:var(--dim);max-width:1240px;margin:auto;padding:0 max(4vw,16px) 40px;font-size:15px}
-@media(max-width:760px){#now{grid-template-columns:minmax(0,1fr)}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){#ctl button{flex:1 1 40%}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head><body>
 <div id="stage"><canvas id="big" width="400" height="240" aria-label="Visualizer picture"></canvas></div>
 <div id="now"><div><h1 id="name">Loading</h1><p id="sub">Starting the drawing code</p></div>
@@ -37,11 +37,12 @@ footer{color:var(--dim);max-width:1240px;margin:auto;padding:0 max(4vw,16px) 40p
 const B64="@@WASM@@",$=i=>document.getElementById(i),SR=32728,BPM=124;
 const bytes=Uint8Array.from(atob(B64),c=>c.charCodeAt(0)),dec=new TextDecoder();
 const str=(x,p)=>{const m=new Uint8Array(x.memory.buffer);let e=p;while(m[e])e++;return dec.decode(m.subarray(p,e))};
+const FULL={Zobel:'After Fernando Zóbel',Ocampo:'After H.R. Ocampo',Saguil:'After Nena Saguil',Sanso:'After Juvenal Sansó','DJ Scopes':'DJ scopes','Emergency Terminal':'Emergency terminal'};
 const boot=mod=>{const x=new WebAssembly.Instance(mod,{}).exports;x.init();return x};
 const paint=(x,c,i,t,st)=>{const p=x.frame(i,t,st);c.putImageData(new ImageData(new Uint8ClampedArray(x.memory.buffer,p,384000).slice(),400,240),0,0)};
 WebAssembly.compile(bytes).then(mod=>{
- let x=boot(mod);const n=x.count(),L=[];for(let i=0;i<n;i++)L.push({n:str(x,x.name(i)),s:str(x,x.set(i)),c:str(x,x.credit(i))});
- const slug=i=>(L[i].s+' '+L[i].n).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+ let x=boot(mod);const n=x.count(),L=[];for(let i=0;i<n;i++)L.push({n:str(x,x.name(i)),s:(q=>FULL[q]||q)(str(x,x.set(i))),c:str(x,x.credit(i))});
+ const slug=i=>(L[i].s+' '+L[i].n).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
  const big=$('big').getContext('2d');let cur=0,t=17,last=0,ac=null,gain,base=0,sent=0,next=0,on=false,lastBar=-1,slow=matchMedia('(prefers-reduced-motion:reduce)').matches;
  const sets=[...new Set(L.map(v=>v.s))];
  for(const s of sets){const sec=document.createElement('section'),h=document.createElement('h2'),g=document.createElement('div');h.textContent=s;g.className='grid';sec.append(h,g);L.forEach((v,i)=>{if(v.s!==s)return;const b=document.createElement('button'),c=document.createElement('canvas'),sp=document.createElement('span');b.className='card';c.width=400;c.height=240;sp.textContent=v.n;b.append(c,sp);b.onclick=()=>{go(i);scrollTo({top:0,behavior:slow?'auto':'smooth'})};v.b=b;v.cv=c;g.append(b)});$('gallery').append(sec)}

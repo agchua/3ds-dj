@@ -8,7 +8,8 @@
                   SELECT, circle pad: CUP CDOWN CLEFT CRIGHT)
                   (touch in bottom-screen pixels, 320x240; hold in seconds, default 0.25)
   --sd DIR        copy the contents of DIR into the root of the virtual SD card first
-  --gl            OpenGL instead of the software renderer        --sound   audible sound (default: none)
+  --tones         put three generated test tracks into /music of the virtual SD card
+  --gl            OpenGL instead of the software renderer (pictures come out black)      --sound   audible sound (default: none)
   --all           print the whole log                            --new3ds  New 3DS instead of Old 3DS
   --window        also save a picture of the whole emulator window (its status bar shows the speed)
 
@@ -49,6 +50,20 @@ def png(path,w,h,rgb):
 
 # default keyboard layout of the emulator: (virtual key, extended)
 KEY={'A':(65,0),'B':(83,0),'X':(90,0),'Y':(88,0),'UP':(84,0),'DOWN':(71,0),'LEFT':(70,0),'RIGHT':(72,0),'L':(81,0),'R':(87,0),'START':(77,0),'SELECT':(78,0),'CUP':(0x26,1),'CDOWN':(0x28,1),'CLEFT':(0x25,1),'CRIGHT':(0x27,1)}
+
+def tones(dst):     # generated test music: kick, hat, bass and chord, one bar repeated, a break in the middle
+    import math,random,wave,array
+    dst.mkdir(parents=True,exist_ok=True); rnd=random.Random(3)
+    for name,sr,bpm,root,bars in (('Test A 128',44100,128,55.0,24),('Test B 124',32728,124,65.406,20),('Test C 140 48k',48000,140,49.0,16)):
+        f=dst/(name+'.wav')
+        if f.exists(): continue
+        n=round(sr*240/bpm); full=array.array('h'); part=array.array('h'); tau=2*math.pi
+        for i in range(n):
+            t=i/sr; b=t*bpm/60; k=(b%1)*60/bpm; h=((b+.5)%1)*60/bpm; e=(b*2%1)*30/bpm
+            kick=math.sin(tau*(45*k+6*(1-math.exp(-k*30))))*math.exp(-k*9); hat=rnd.uniform(-1,1)*math.exp(-h*60); c=int(b)//2
+            bass=math.copysign(1,math.sin(tau*root*(1 if c<1 else 1.5)*t))*math.exp(-e*8); pad=[sum(math.sin(tau*round(root*4*r*n/sr)*i/n+q) for r in (1,1.2,1.5))/3 for q in (0,.6)]
+            for x in pad: full.append(int(9000*x*.6+13000*kick+3500*hat+3000*bass)); part.append(int(9000*x+1500*hat))
+        with wave.open(str(f),'wb') as w: w.setnchannels(2); w.setsampwidth(2); w.setframerate(sr); [w.writeframes((part if bars//2-2<=j<bars//2+2 else full).tobytes()) for j in range(bars)]
 
 def windows(pid):   # visible top-level windows of our own process only
     got=[]
@@ -129,12 +144,13 @@ def report(txt,full):
 def main():
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('app'); p.add_argument('--seconds',type=float,default=15); p.add_argument('--shot',default=''); p.add_argument('--do',action='append',default=[]); p.add_argument('--sd')
-    for f in ('gl','sound','all','new3ds','window'): p.add_argument('--'+f,action='store_true')
+    for f in ('tones','gl','sound','all','new3ds','window'): p.add_argument('--'+f,action='store_true')
     a=p.parse_args(); app=pathlib.Path(a.app).resolve(); a.seconds=min(a.seconds,150); OUT.mkdir(parents=True,exist_ok=True)
     if not EXE: sys.exit('no emulator in .tools/azahar')
     if not app.is_file(): sys.exit(f'no such file: {app}')
     if running(): sys.exit('an azahar.exe is already running; not started a second one')
     user=EXE.parent/'user'; config(a); (user/'sdmc').mkdir(exist_ok=True); shutil.rmtree(user/'log',ignore_errors=True)
+    if a.tones: tones(user/'sdmc/music')
     if a.sd: shutil.copytree(a.sd,user/'sdmc',dirs_exist_ok=True)
     ev=[(float(t),'shot','') for t in a.shot.split(',') if t] or [(max(0.5,a.seconds-1),'shot','')]
     for d in a.do:

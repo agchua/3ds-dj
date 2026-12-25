@@ -6,7 +6,7 @@
 // A Xing/Info frame is not special: it decodes to one silent frame. Tables are static, so the first mp3_init must finish before a second thread starts.
 #include "dj.h"
 
-#define HUFF_POOL 12288       // u16 entries; tests/test_mp3.c checks the number really used
+#define HUFF_POOL 8064       // u16 entries; tests/test_mp3.c checks the number really used
 #define RES_KEEP 511          // most bytes main_data_begin can reach back
 #define RES_SIZE (RES_KEEP + 1441 + 64) // + largest frame + zeros for reads past the end
 
@@ -73,6 +73,7 @@ static const u8 quad_len[16] = {1,4,4,5,4,6,5,6,4,5,5,6,5,6,6,6}, quad_code[16] 
 // synthesis window D[0..256] * 65536; D[512-i] = -D[i], but +D[i] when i is a multiple of 64
 static const i32 win_d[257] = {
   0,-1,-1,-1,-1,-1,-1,-2,-2,-2,-2,-3,-3,-4,-4,-5,-5,-6,-7,-7,-8,-9,-10,-11,-13,-14,-16,-17,-19,-21,-24,-26,
+  -29,-31,-35,-38,-41,-45,-49,-53,-58,-63,-68,-73,-79,-85,-91,-97,-104,-111,-117,-125,-132,-139,-147,-154,-161,-169,-176,-183,-190,-196,-202,-208,
   213,218,222,225,227,228,228,227,224,221,215,208,200,189,177,163,146,127,106,83,57,29,-2,-36,-72,-111,-153,-197,-244,-294,-347,-401,
   -459,-519,-581,-645,-711,-779,-848,-919,-991,-1064,-1137,-1210,-1283,-1356,-1428,-1498,-1567,-1634,-1698,-1759,-1817,-1870,-1919,-1962,-2001,-2032,-2057,-2075,-2085,-2087,-2080,-2063,
   2037,2000,1952,1893,1822,1739,1644,1535,1414,1280,1131,970,794,605,402,185,-45,-288,-545,-814,-1095,-1388,-1692,-2006,-2330,-2663,-3004,-3351,-3705,-4063,-4425,-4788,

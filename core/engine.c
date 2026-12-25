@@ -11,7 +11,7 @@ typedef struct { i32 op, a, b; f32 f; } cmd_t;
 static cmd_t ring[RING]; static volatile u32 ring_w, ring_r;
 static eng_view V, P; static volatile u32 pseq;              // V: working copy of the audio thread. P: published under pseq
 static f32 cl[4][BLK], cr[4][BLK], sl[BLK], sr[BLK], wl[BLK], wr[BLK], dl0[BLK], dr0[BLK];
-static f32 fxg[2][5], chain, fxlev[2]; static i16 mlr[BLK * 2]; static u8 pulse[BLK];
+static f32 fxg[2][5], chain, fxlev[2]; static bool fxquiet[2]; static i16 mlr[BLK * 2]; static u8 pulse[BLK];
 static i16 tapbuf[TAPN * 2]; static volatile u32 tap_w;
 static int part_last, fx_last, xy_idle; static bool xy_auto; // the XY pads act on the part and the effect unit used last
 
@@ -117,12 +117,16 @@ static u8 fxuse[2];                                           // masks in use
 static void fx_unit(int u, const u8 mask[2], f32 *bl, f32 *br) {
   u8 m = mask[u], o = mask[!u]; bool all = m & 16;
   memset(sl, 0, sizeof sl); memset(sr, 0, sizeof sr);
+  if (!V.fx_on[u] && fxquiet[u] && V.fx_type[u] != FX_ROLL && V.fx_type[u] != FX_GATE) { // off and rung out: no sums (roll and gate always listen)
+    memset(fxg[u], 0, sizeof fxg[u]); if (u) chain = 0; fxlev[u] *= 0.95f; fx_run(u, sl, sr, ck.bpm, ck.beat); return;
+  }
   for (int c = 0; c < 4; c++) ramp_add(sl, sr, cl[c], cr[c], &fxg[u][c], !all && m >> c & 1 ? mix_fader(c) : 0);
   ramp_add(sl, sr, bl, br, &fxg[u][4], all);
   if (u) ramp_add(sl, sr, dl0, dr0, &chain, !((m | o) & 16) && (m & o));     // same source on both units: in series
   memcpy(wl, sl, sizeof wl); memcpy(wr, sr, sizeof wr); fx_run(u, wl, wr, ck.bpm, ck.beat);
   f32 pk = 0;
-  for (int i = 0; i < BLK; i++) { f32 x = wl[i] - sl[i], y = wr[i] - sr[i]; bl[i] += x; br[i] += y; if (!u) dl0[i] = x, dr0[i] = y; if (x > pk) pk = x; }
+  for (int i = 0; i < BLK; i++) { f32 x = wl[i] - sl[i], y = wr[i] - sr[i]; bl[i] += x; br[i] += y; if (!u) dl0[i] = x, dr0[i] = y; x = x < 0 ? -x : x; y = y < 0 ? -y : y; if (x > pk) pk = x; if (y > pk) pk = y; }
+  fxquiet[u] = pk == 0;
   fxlev[u] = pk > fxlev[u] ? pk : fxlev[u] * 0.95f;
 }
 
@@ -249,5 +253,6 @@ void eng_init(void) {
   }
   set_param(CH_MASTER, P_XFADE, 0.5f); set_param(CH_MASTER, P_XCURVE, 0); set_param(CH_MASTER, P_CUEMIX, 0); set_param(CH_MASTER, P_CUEVOL, 0.7f);
   for (int u = 0; u < 2; u++) { V.fx_type[u] = u ? FX_REVERB : FX_ECHO; fx_type(u, V.fx_type[u]); V.fx_assign[u] = 3; V.fx_beats[u] = u ? 1 : 0.5f; fx_beats(u, V.fx_beats[u]); set_fx(u, false); for (int p = P_WET; p <= P_FXB; p++) set_param(CH_FX0 + u, p, 0.5f); }
+  for (int p = 0; p < NPART; p++) set_param(CH_PART0 + p, P_VOL, 1);
   fxuse[0] = fxuse[1] = 3; part_last = fx_last = 0; publish();
 }

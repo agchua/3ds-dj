@@ -114,16 +114,16 @@ static void test_clock(void) {
       for (int p = 0; p < 2; p++) if (!(mx_rand(&r) >> 10 & 3)) { if (held[p] >= 0) midi_note(p, held[p], 0, 10); held[p] = 40 + (int)(mx_rand(&r) >> 12 & 31); midi_note(p, held[p], .8f, 10 + (int)(mx_rand(&r) >> 9 & 127)); }
       block(true, true);
     }
-    double sum = 0, lo = 1e9, hi = -1e9; int n = 0, first = -1;
-    for (int i = 0; i < nclk; i++) if (clk[i] > t0) { if (first < 0) first = i; double dev = clk[i] - (t0 + n / (24 * bpm / 60)); if (dev < lo) lo = dev; if (dev > hi) hi = dev; sum += dev; n++; }
+    double sum = 0, lo = 1e9, hi = -1e9; int n = 0, first = -1; double first_dev = 0;
+    for (int i = 0; i < nclk; i++) if (nsys && clk[i] > sys[0].t) { double dev = clk[i] - (t0 + n / (24 * bpm / 60)); if (first < 0) { first = i; first_dev = dev; n = 1; continue; } if (dev < lo) lo = dev; if (dev > hi) hi = dev; sum += dev; n++; }
     double jit = (hi - lo) * 1e3; if (jit > worst) worst = jit;
-    printf("clock %.2f bpm with %d notes: %d clocks, delay %.2f ms, jitter %.3f ms peak to peak\n", bpm, ngot, n, sum / n * 1e3, jit);
+    printf("clock %.2f bpm with %d notes: %d clocks, delay %.2f ms, jitter %.3f ms peak to peak; the first one after Start %.2f ms\n", bpm, ngot, n, sum / (n - 1) * 1e3, jit, first_dev * 1e3); CHECK(first_dev < .006, "first clock");
     CHECK(before_ >= 1, "no clock while stopped"); CHECK(abs(n - (int)(8 * 128 * (double)BLK / SR * bpm / 60 * 24)) <= 1, "clock count %d", n);
     CHECK(nsys == 1 && sys[0].b == 0xFA, "start missing (%d)", nsys); CHECK(sys[0].t < clk[first] && sys[0].t > t0, "start must come just before the first clock");
     block(false, true); block(false, true); CHECK(nsys == 2 && sys[1].b == 0xFC, "stop missing");
     CHECK(D.errors == 0, "line errors %u", D.errors);
   }
-  CHECK(worst < 1.7, "clock jitter");
+  CHECK(worst < .2, "clock jitter");
 }
 static void test_continue(void) {
   begin(GOOD, 8, 120); for (int i = 0; i < 8; i++) block(false, true);

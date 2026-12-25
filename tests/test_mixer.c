@@ -72,6 +72,14 @@ static void wire_tests(void) { // things that only show when left, right and the
   int wrong = 0; for (int m = 0; m < OUT_COUNT; m++) { mix_init(); for (int n = 0; n < 8; n++) { for (int i = 0; i < BLK; i++) { a[0][i] = .5f; a[1][i] = -.25f; } mix_begin(); mix_add(CH_FX0, a[0], a[1]); mix_end(O, m, NULL, Ms); }
     int wl = m == OUT_STEREO ? 16384 : 4096, wr = m == OUT_STEREO ? -8192 : 0; char t[60]; wrong = 0; for (int i = 0; i < BLK; i++) wrong += O[2 * i] != wl || O[2 * i + 1] != wr || Ms[2 * i] != 16384 || Ms[2 * i + 1] != -8192;
     static const char *mn[] = { "stereo", "split cue", "sync", "MIDI" }; snprintf(t, 60, "output mode %s: wrong frames", mn[m]); check(t, wrong, 0, 0); }
+  // only the right side carries a signal: cue bus, meters and peaks must see it
+  mix_init(); mix_param(CH_SYNTH, P_CUE, 1); mix_param(CH_MASTER, P_CUEVOL, 1); f32 x, y, z;
+  for (int n = 0; n < 8; n++) { for (int i = 0; i < BLK; i++) { a[0][i] = 0; a[1][i] = .5f; } mix_begin(); mix_add(CH_SYNTH, a[0], a[1]); mix_end(O, OUT_SPLIT_CUE, NULL, NULL); }
+  mix_peaks(&x, &y, &z); check("right side only: headphones", O[101], 8192, 8192); check("  channel meter", (double)mix_level(CH_SYNTH), .5, .5); check("  peak left", (double)x, 0, 0); check("  peak right", (double)y, .5, .5);
+  double q[2]; for (int j = 0; j < 2; j++) { mix_init(); set(P_FILTER, .25); set(P_RESO, j); q[j] = 0; for (int i = 0; i < 40; i++) q[j] = fmax(q[j], strip_gain(500 * pow(4, i / 39.))); }
+  check("filter resonance 0: peak, dB", db(q[0]), -1, 1); check("filter resonance 1: peak, dB", db(q[1]), 12, 15);
+  // a knob moved while the strip is silent is already in place when the sound starts
+  mix_init(); memset(a, 0, sizeof a); mix_strip(CH_A, a[0], a[1]); set(P_GAIN, 0); mix_strip(CH_A, a[0], a[1]); noise(a[0], 1); mix_strip(CH_A, a[0], a[1]); x = 0; for (int i = 0; i < BLK; i++) x = fmaxf(x, fabsf(a[0][i])); check("trim closed during silence: what leaks at the start", (double)x, 0, 0);
 }
 
 int main(void) {
@@ -102,7 +110,7 @@ int main(void) {
   }
   // ---- zipper noise: everything above 5 kHz while a 200 Hz tone plays, relative to the tone. A bare 0/1 step would be about -5 dB
   static const struct { const char *n; int ch, p; } K[] = { { "trim", CH_A, P_GAIN }, { "low", CH_A, P_LOW }, { "mid", CH_A, P_MID }, { "filter", CH_A, P_FILTER }, { "resonance", CH_A, P_RESO }, { "fader", CH_A, P_VOL }, { "crossfader", CH_MASTER, P_XFADE } };
-  for (int i = 0; i < 7; i++) { char s[80]; snprintf(s, 80, "zipper %s: knob jumps end to end, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 0), -300, -40); snprintf(s, 80, "zipper %s: turning, 60 steps/s, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 1), -300, -60); }
+  for (int i = 0; i < 7; i++) { char s[80]; snprintf(s, 80, "zipper %s: knob jumps end to end, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 0), -300, -43); snprintf(s, 80, "zipper %s: turning, 60 steps/s, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 1), -300, -60); }
   check("zipper high: knob jumps end to end, dB", click(CH_A, P_HIGH, 0), -300, -40);
   check("zipper master volume, at the output, dB", chain_click(CH_MASTER, P_VOL, OUT_STEREO, 0), -300, -40); check("zipper crossfader with the cut curve, dB", chain_click(CH_MASTER, P_XFADE, OUT_STEREO, 1), -300, -40); check("zipper crossfader curve, dB", chain_click(CH_MASTER, P_XCURVE, OUT_STEREO, 0), -300, -40);
   check("zipper cue button, headphones, dB", chain_click(CH_A, P_CUE, OUT_SPLIT_CUE, 1), -300, -40); check("zipper cue volume, dB", chain_click(CH_MASTER, P_CUEVOL, OUT_SPLIT_CUE, 1), -300, -40); check("zipper cue mix, dB", chain_click(CH_MASTER, P_CUEMIX, OUT_SPLIT_CUE, 1), -300, -40);

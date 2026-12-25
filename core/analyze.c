@@ -22,7 +22,7 @@
 typedef struct {
   f32 lp[4], fol[3], le[3], lmax[3], ac_mean, ac_v1, ac_v2;
   u32 nhop, nblk, nchr; int ndec, lagpos;
-  f32 lu_sum[72], cur_sum; u32 lu_n[72]; f32 peak, flux, sum_all, sum_high;
+  f32 lu_sum[72], cur_sum; u32 lu_n[72]; f32 peak, flux;
   f32 ac[NLAG], ring[2 * NLAG], fir[TAPS], x[TAPS + BLK], dec[NFFT], z[NFFT], pw[BIN1 + 8], sn[NFFT + NFFT / 4], hist[PC], bass[PC];
   u8 env[3][NENV], chr[NCHR][12];
   f32 seg[3][NSEG][2], bl[NBEAT], bm[NBEAT], bn[NBEAT]; // work space of ana_finish
@@ -111,7 +111,7 @@ void ana_block(void *st, const i16 *lr, wave_pt *out) {
       if (a1 > p1) p1 = a1;
       if (a2 > p2) p2 = a2;
     }
-    onset(a, (f32[3]){ e0, e1, e2 }); a->sum_all += e0 + e1 + e2; a->sum_high += e2;
+    onset(a, (f32[3]){ e0, e1, e2 });
     if (p0 > pk[0]) pk[0] = p0;
     if (p1 > pk[1]) pk[1] = p1;
     if (p2 > pk[2]) pk[2] = p2;
@@ -180,7 +180,7 @@ static f32 beat_phase(const ana *a, int n, f32 P) { // folds the envelope into o
   enum { B = 64 }; f32 f[3][B] = {{0}}, best = -1; int bi = 0; u32 inc = (u32)(4294967296.0f / P), ph = 0;
   for (int i = 0; i < n; i++, ph += inc) { int b = ph >> 26; f[0][b] += a->env[0][i]; f[1][b] += a->env[1][i]; f[2][b] += a->env[2][i]; }
   for (int k = 0; k < 3; k++) {
-    f32 t[B], m = 1e-6f; for (int i = 0; i < B; i++) { t[i] = 0; for (int d = -3; d <= 3; d++) t[i] += f[k][(i + d + B) % B] * (4 - (d < 0 ? -d : d)); if (t[i] > m) m = t[i]; } // about +-20 ms, for loose timing
+    f32 t[B], m = 1e-6f; for (int i = 0; i < B; i++) { t[i] = 0; for (int d = -3; d <= 3; d++) t[i] += f[k][(i + d + B) % B] * (d == 3 || d == -3 ? 0.5f : 1); if (t[i] > m) m = t[i]; } // about +-20 ms, for loose timing
     for (int i = 0; i < B; i++) f[k][i] = t[i] / m;
   }
   for (int i = 0; i < B; i++) { f32 s = 1.8f * f[0][i] + f[1][i] + 0.3f * f[2][i] + 1.5f * f[0][i] * f[1][i]; if (s > best) best = s, bi = i; }
@@ -262,8 +262,8 @@ void ana_finish(void *st, u32 frames, f32 *bpm, i32 *beat0, u8 *key, u8 *energy,
     kt = t0; kp = P; t0 = (t0 - 0.5f) * HOP; *bpm = 60 * FO / P; *beat0 = (i32)mx_floor(t0 + 0.5f);
   }
   *key = find_key(a, kt, kp);
-  // energy: how strong and frequent the hits are, how dense compared with the peaks, how bright, how fast
-  f32 hit = a->nhop ? a->flux / a->nhop / 12 : 0, dense = (db - 6.0206f * mx_log2(a->peak * (1 / 32768.0f) + 1e-6f) + 22) / 16, bright = a->sum_all > 0 ? a->sum_high / a->sum_all * 5 : 0;
-  f32 e = 0.5f * mx_clamp(hit, 0, 1) + 0.2f * mx_clamp(dense, 0, 1) + 0.15f * mx_clamp(bright, 0, 1) + 0.15f * mx_clamp((*bpm - 80) / 80, 0, 1);
+  // energy: how strong and frequent the hits are; density compared with the peaks and tempo only count when there are hits
+  f32 hit = a->nhop ? mx_clamp(a->flux / a->nhop * (1 / 1.2f), 0, 1) : 0, dense = mx_clamp((db - 6.0206f * mx_log2(a->peak * (1 / 32768.0f) + 1e-6f) + 22) * (1 / 16.0f), 0, 1);
+  f32 e = 0.45f * hit + (0.25f * dense + 0.3f * mx_clamp((*bpm - 80) * (1 / 80.0f), 0, 1)) * minf(1, 2.5f * hit);
   *energy = db <= -69 ? 1 : (u8)mx_iclamp((int)(1.5f + 9 * e), 1, 10);
 }

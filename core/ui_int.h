@@ -2,6 +2,7 @@
 // the page turns them into eng_cmd; in the draw pass each widget hashes what it shows and repaints only when the hash changed (per frame buffer).
 #pragma once
 #include "dj.h"
+#pragma GCC diagnostic ignored "-Wmisleading-indentation" // several short statements per line are this project's style
 #define BG RGB(8,8,12)
 #define PAN RGB(32,36,44)
 #define PAN2 RGB(56,60,72)
@@ -46,7 +47,7 @@ void knob(int x, int y, int w, int h, const char *t, int ch, int p, u16 col, f32
 void vfade(int x, int y, int w, int h, const char *t, int ch, int p, u16 col, f32 def); void meter(int x, int y, int w, int h, f32 v, u16 col);
 bool hfade(int x, int y, int w, int h, const char *t, const char *val, f32 *v, u16 col, f32 def); void phfade(int x, int y, int w, int h, const char *t, int ch, int p, u16 col, f32 def);
 int  xypad(int x, int y, int w, int h, f32 *fx, f32 *fy, u16 col, const char *lx, const char *ly);
-typedef struct { int n, top, sel; f32 acc, vel; } list_t;
+typedef struct { int n, top, sel, gap; f32 acc, vel; } list_t; // gap: free pixels between rows and scroll bar
 int  list_run(list_t *l, int x, int y, int w, int rows, int rh, void (*row)(int i, int x, int y, int w, int h, bool sel)); // tapped row or -1; scroll bar 28 px wide right of w; d-pad moves sel
 void lrow(int x, int y, int w, int h, const char *t, const char *sub, const char *right, u16 col, bool sel);
 // helpers

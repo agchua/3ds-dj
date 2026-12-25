@@ -79,6 +79,21 @@ static void t_click(void) { // smooth bass in: no sharp corner may come out whil
     CHECK(d2 < 0.025f, "no clicks, %-8s sharpest corner %.4f (block %d), peak %.2f", pass < FX_COUNT ? fx_name[pass] : "ALL", d2, at, pk);
   }
 }
+static void t_tails(void) {
+  fresh(); set(0, FX_ECHO, 0.5f, 0.6f, 0.5f, 0.5f); fx_on(0, true); f32 lv[3] = {0}; // old echo under a new type, then after off
+  for (int k = 0; k < 128 * 3; k++) { for (int i = 0; i < BLK; i++) L[i] = R[i] = k < 64 ? 0.5f * sinf((k * BLK + i) * 0.03f) : 0; if (k == 64) fx_type(0, FX_CRUSH); if (k == 200) fx_on(0, false); run(0, 120); int z = k < 64 ? -1 : k < 128 ? 0 : k < 200 ? 1 : 2; if (z >= 0) for (int i = 0; i < BLK; i++) lv[z] = fmaxf(lv[z], fabsf(L[i])); }
+  CHECK(lv[0] > 0.1f && lv[1] > 0.05f && lv[2] > 0.01f, "echo rings on under another type and after off: %.3f %.3f %.3f", lv[0], lv[1], lv[2]);
+  fresh(); f32 e0 = 0, e1 = 0; int n = 0; // both units: loud echo tails, then rolls that need tapes: four wanted, three there
+  for (int u = 0; u < 2; u++) { set(u, FX_ECHO, 1, 1, 0.5f, 0.5f); fx_on(u, true); }
+  for (int k = 0; k < 128 * 6; k++) { double b = beat; if (k == 128) for (int u = 0; u < 2; u++) { fx_on(u, false); set(u, FX_ROLL, 1, 0.5f, 0.5f, 0.5f); } if (k == 400) { fx_on(0, true); fx_on(1, true); }
+    for (int u = 0; u < 2; u++) { for (int i = 0; i < BLK; i++) L[i] = R[i] = k < 128 || k >= 400 ? (k < 128 ? 0.5f * sinf((k * BLK + i) * 0.03f) : 0) : 0.4f; beat = b; run(u, 120); if (k > 700) for (int i = 0; i < BLK; i++) { if (u) e1 += L[i]; else e0 += L[i], n++; } } }
+  CHECK(fabsf(e0 / n - 0.38f) < 0.04f && fabsf(e1 / n - 0.38f) < 0.04f, "both units change from echo to roll: both rolls play (%.3f %.3f of 0.4)", e0 / n, e1 / n);
+  fresh(); set(0, FX_NOISE, 1, 0.8f, 0.3f, 1); fx_on(0, true); int zc[4] = {0}; f32 rm[4] = {0}, pv = 0; // riser: one bar at 120
+  for (int k = 0; k < 256; k++) { zero(); run(0, 120); for (int i = 0; i < BLK; i++) { zc[k / 64] += (L[i] > 0) != (pv > 0); rm[k / 64] += L[i] * L[i]; pv = L[i]; } }
+  CHECK(zc[0] < zc[1] && zc[1] < zc[2] && zc[2] < zc[3] && rm[3] > rm[0], "noise riser, quarter bars: %d %d %d %d Hz, RMS %.3f %.3f %.3f %.3f", zc[0], zc[1], zc[2], zc[3], sqrtf(rm[0] / 16384), sqrtf(rm[1] / 16384), sqrtf(rm[2] / 16384), sqrtf(rm[3] / 16384));
+  fresh(); set(0, FX_ROLL, 1, 0.5f, 0.5f, 1); f32 d = 0; for (int k = 0; k < 600; k++) { if (k == 300) fx_on(0, true); for (int i = 0; i < BLK; i++) L[i] = 0.3f, R[i] = -0.3f; run(0, 120); if (k > 305) d = fmaxf(d, fabsf(L[0] - R[0] - 0.6f)); }
+  CHECK(d < 0.2f, "roll of 1 beat stays stereo");
+}
 static bool finite_block(f32 *pk) { bool ok = true; for (int i = 0; i < BLK; i++) { if (!isfinite(L[i]) || !isfinite(R[i])) ok = false; *pk = fmaxf(*pk, fmaxf(fabsf(L[i]), fabsf(R[i]))); } return ok; }
 static void t_extreme(void) {
   for (int t = 0; t < FX_COUNT; t++) {
@@ -113,6 +128,6 @@ static void t_speed(void) {
 }
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0); mem = malloc(MEM); u32 m = fresh(); CHECK(m <= 700000, "arena %u bytes", m);
-  t_echo(); t_reverb(); t_gate(); t_roll(); t_click(); t_extreme(); t_speed(); t_long();
+  t_echo(); t_reverb(); t_gate(); t_roll(); t_click(); t_tails(); t_extreme(); t_speed(); t_long();
   printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
 }

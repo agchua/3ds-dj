@@ -24,7 +24,7 @@ typedef struct {
   int set; double cue;
   f32 tail[2][TAILN]; int tp, tn;
   int mul; f32 pofs, eprev; int estable, cool;  // sync: mul 0 = same tempo, 1 = track counts double, -1 = track counts half
-  i32 on_at[NON], sc0, sc, last_on, aimed; int on_n; f32 on_avg; bool on_ok; // attacks found ahead of the playhead
+  i32 on_at[NON], sc0, sc, last_on, aimed; int on_n, on_c[16]; f32 ref_l, ref_h, on_pow; bool on_ok; // attacks found ahead of the playhead
   double tap[8]; int tap_n; bool tap_play; u32 tap_t;
 } deck_t;
 static deck_t D[NDECK];
@@ -181,7 +181,7 @@ static double search(deck_t *d, int lo, int hi, bool back) {
     if (g + 1 < lags) e += rg[g + W / 8] * rg[g + W / 8] - rg[g] * rg[g];
     if (e < 0) e = 0;
   }
-  int c0 = lo + best * 8 - 8, mi = 8; f32 s[17];
+  int c0 = lo + best * 8 - 8, mi = 0; f32 s[17];
   trk_fetch(d->t, d->c, base + c0, W + 17, sbuf);
   for (int g = 0; g < 17; g++) {
     f32 z = 0; for (int i = 0; i < W; i += 2) { f32 x = (f32)(mono(tbuf + 2 * i) - mono(sbuf + 2 * (i + g))); z += x * x; }
@@ -191,19 +191,25 @@ static double search(deck_t *d, int lo, int hi, bool back) {
   if (mi > 0 && mi < 16) { f32 q = s[mi - 1] - 2 * s[mi] + s[mi + 1]; if (q > 1) r += (double)(.5f * (s[mi - 1] - s[mi + 1]) / q); }
   return r;
 }
-static void scan(deck_t *d, i32 upto) {       // find attacks, 64 frames at a time
-  i32 p = in(d->pos);
-  if (!d->on_ok || p < d->sc0 || p > d->sc) { d->sc = d->sc0 = p - 1024; d->on_n = 0; d->on_avg = -1; d->on_ok = true; d->last_on = d->aimed = -1000000; }
+static void scan(deck_t *d, i32 upto) {       // find attacks, 64 frames at a time: a jump in level, or in treble alone, above a decaying peak
+  i32 p = in(d->pos); int *c = d->on_c;
+  bool first = !d->on_ok || p < d->sc0 || p > d->sc;
+  if (first) { d->sc = d->sc0 = p - 1024; d->on_n = 0; d->on_ok = true; d->last_on = d->aimed = -1000000; d->on_pow = 0; }
   for (int g = 0; g < 24 && d->sc < upto; g++, d->sc += 64) {
-    int c[8], mx = 0, e = 0; i16 *s = sbuf; trk_fetch(d->t, d->c, d->sc - 1, 65, s);
-    for (int j = 0, k = 1; j < 8; j++) { int z = 0; for (int i = 0; i < 8; i++, k++) { int m = mono(s + 2 * k), h = m - mono(s + 2 * k - 2); z += (m < 0 ? -m : m) + 2 * (h < 0 ? -h : h); } c[j] = z; e += z; if (z > mx) mx = z; }
-    if (d->on_avg < 0) d->on_avg = (f32)e;
-    if ((f32)e > 2.2f * d->on_avg + 20000.f && d->sc - d->last_on > 1600) {
-      int j = 0; while (c[j] * 4 < mx) j++;
-      if (d->on_n == NON) { for (int i = 1; i < NON; i++) d->on_at[i - 1] = d->on_at[i]; d->on_n--; }
-      d->last_on = d->on_at[d->on_n++] = d->sc + 8 * j;
+    int mx = 0, lf = 0, hf = 0; i16 *s = sbuf; trk_fetch(d->t, d->c, d->sc - 1, 65, s);
+    for (int j = 0, k = 1; j < 8; j++) {
+      int a = 0, b = 0; for (int i = 0; i < 8; i++, k++) { int m = mono(s + 2 * k), h = m - mono(s + 2 * k - 2); a += m < 0 ? -m : m; b += h < 0 ? -h : h; }
+      c[j] = c[j + 8]; c[j + 8] = a + 2 * b; lf += a; hf += b; if (c[j + 8] > mx) mx = c[j + 8];
     }
-    d->on_avg += ((f32)e - d->on_avg) * .12f;
+    if (first) { d->ref_l = (f32)lf; d->ref_h = (f32)hf; first = false; }
+    f32 e = (f32)(lf + 2 * hf);
+    if (((f32)lf > 1.9f * d->ref_l + 20000.f || (f32)hf > 2 * d->ref_h + 8000.f) && (d->sc - d->last_on > 1600 || (d->sc - d->last_on > 256 && e > 2 * d->on_pow))) {
+      f32 bg = (d->ref_l + 2 * d->ref_h) * (1.5f / 8); int j = 0; while (j < 15 && (c[j] * 6 < mx || (f32)c[j] < bg)) j++;
+      if (d->on_n == NON) { for (int i = 1; i < NON; i++) d->on_at[i - 1] = d->on_at[i]; d->on_n--; }
+      d->last_on = d->on_at[d->on_n++] = d->sc - 64 + 8 * j; d->on_pow = e;
+    }
+    d->ref_l *= .9f; d->ref_h *= .9f; if ((f32)lf > d->ref_l) d->ref_l = (f32)lf;
+    if ((f32)hf > d->ref_h) d->ref_h = (f32)hf;
   }
 }
 static void keylock(deck_t *d, f32 v) {       // decide on a splice before this step
@@ -218,7 +224,7 @@ static void keylock(deck_t *d, f32 v) {       // decide on a splice before this 
       if (d->aimed != next && (tau <= 600 || ir + (i32)(p * (FADE + SUB)) >= next)) { // arrive at the attack exactly on time
         double o = dist * (1 - (double)(p / av)), diff = o - (double)ahead;
         d->aimed = next;
-        if (diff > 40 || diff < -40) { int n = mx_iclamp((int)tau / SUB * SUB, SUB, FADE), k = (int)diff; jump(d, d->rd + qd(search(d, k - 40, k + 40, false)), n); return; }
+        if (diff > 40 || diff < -40) { int n = mx_iclamp((int)tau / SUB * SUB, SUB, FADE), k = (int)diff; jump(d, d->rd + qd(search(d, k - 32, k + 32, false)), n); return; }
       }
       if (d->aimed == next) return;
     }
@@ -309,8 +315,10 @@ static void step(deck_t *d, f32 *L, f32 *R) {
     else if (v < 0 && d->pos <= qf(-v * (FADE + SUB))) { halt(d); d->pos = d->rd = 0; move = false; }
   }
   if (d->muted && (!move || d->pos + qf(fabs_(v) * 64) >= d->mute_to)) d->muted = false;
+  if (v0 == 0 && !d->touched && !d->glide) v0 = v; // an instant start loses no time
   bool on = move && !d->muted;
   if (was && !on) voice_off(d);
+  i64 before = d->pos;
   if (!move) { d->v = d->rate = 0; goto tail; }
   f32 g1 = mx_clamp(fabs_(v) * 16, 0, 1), av = fabs_(v);
   d->gt += (mx_clamp(t->gain > 0 ? t->gain : 1, .1f, 4) - d->gt) * .01f; g1 *= d->gt;
@@ -321,7 +329,7 @@ static void step(deck_t *d, f32 *L, f32 *R) {
   d->kl = kl;
   if (on) { loop_seam(d, v); if (kl && !d->pre) keylock(d, v); }
   // sound and movement
-  i64 s0 = qf(v0), ds = (qf(v) - s0) / SUB, before = d->pos, adv = s0 * SUB + ds * (SUB * (SUB - 1) / 2);
+  i64 s0 = qf(v0), ds = (qf(v) - s0) / SUB, adv = s0 * SUB + ds * (SUB * (SUB - 1) / 2);
   if (on) {
     f32 rate = kl ? copy_sign(d->pitch, v) : v; i64 r0 = kl ? qf(d->rate) : s0, dr = kl ? (qf(rate) - r0) / SUB : ds;
     int set = pick_set(fabs_(rate) > fabs_(d->rate) ? rate : d->rate, d->set); f32 g = d->fg * d->gv;
@@ -339,7 +347,6 @@ static void step(deck_t *d, f32 *L, f32 *R) {
   d->pos += adv; d->v = v; if (!on) d->rd = d->pos;
   if (d->pos < qd(LOW)) { d->pos = d->rd = qd(LOW); d->pre = 0; }
   if (!d->loop && d->pos > end + ((i64)2048 << 32)) { d->pos = d->rd = end + ((i64)2048 << 32); d->pre = 0; }
-  loop_wrap(d, before);
   if (d->ghost_on) { d->ghost += qf(fwd) * SUB; if (d->gwrap) while (d->ghost >= d->gb) d->ghost -= d->gb - d->ga; if (d->ghost > end) d->ghost = end; }
 tail:
   if (!on || !move) for (int i = 0; i < SUB; i++) L[i] = R[i] = 0;
@@ -349,6 +356,7 @@ tail:
     d->tn -= SUB;
   }
   d->tp = (d->tp + SUB) & (TAILN - 1);
+  if (move) loop_wrap(d, before);             // after the tail has moved on: this jump belongs to the next step
 }
 
 static void unload(deck_t *d) {               // the old audio is gone already: fade from the last value heard
@@ -368,8 +376,8 @@ static bool sync_track(int i) {
 // ------------------------------------------------------------------ interface
 void deck_init(void) {
   K0 = arena_alloc(513 * 8 * sizeof(i16), 32); K1 = arena_alloc((SETS - 1) * 257 * 16 * sizeof(i16), 32);
-  for (int i = 0; i <= 512; i++) make_row(K0 + 8 * i, 8, (f32)i / 512, 1, 5.5f);
-  for (int s = 1; s < SETS; s++) for (int i = 0; i <= 256; i++) make_row(K1 + ((s - 1) * 257 + i) * 16, 16, (f32)i / 256, set_fc[s], 6.f);
+  for (int i = 0; i <= 512; i++) make_row(K0 + 8 * i, 8, (f32)i / 512, 1, 6.2f);
+  for (int s = 1; s < SETS; s++) for (int i = 0; i <= 256; i++) make_row(K1 + ((s - 1) * 257 + i) * 16, 16, (f32)i / 256, set_fc[s], 7.f);
   for (int i = 0; i < NDECK; i++) {
     deck_t *d = &D[i]; memset(d, 0, sizeof *d); d->speed = d->sp = d->pitch = d->gt = 1; d->quant = true; d->mute_to = INT64_MIN;
     d->c = arena_alloc(sizeof(trk_cache), 32); memset(d->c, 0xFF, sizeof(u32) * 65);

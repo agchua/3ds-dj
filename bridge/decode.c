@@ -39,7 +39,7 @@ static void midi_in(brx_t *d, uint8_t b) {
   d->dat[d->got++] = b;
   if (d->got == d->need) { message(d); d->got = 0; if (d->status >= 0xF0) d->status = 0; }
 }
-static void bad(brx_t *d) { d->errors++; d->status = 0; } // the rest of the message is dropped too
+static void bad(brx_t *d) { if (d->quality >= LOCK) d->errors++; d->status = 0; } // the rest of the message is dropped too
 static void lost(brx_t *d) {                // cable out: silence every note the synth still holds, and stop its sequencer
   d->carrier = false; d->quality = 0; d->status = 0; d->st = IDLE;
   for (int c = 0; c < 16; c++) {
@@ -59,9 +59,8 @@ void brx_edge(brx_t *d, uint32_t t) {
   int k = dt < T + T / 2 ? 1 : dt < 2 * T + T / 2 ? 2 : dt < 3 * T + T / 2 ? 3 : 4;
   int32_t e = (int32_t)dt - k * (int32_t)T;
   if (k == 4 || e < -(int32_t)T * 7 / 16) { // not our signal
-    d->quality = d->quality > 32 ? d->quality - 32 : 0;
-    if (d->st != IDLE) bad(d);
-    d->st = IDLE; return;
+    bad(d); d->st = IDLE;
+    d->quality = d->quality > 32 ? d->quality - 32 : 0; return;
   }
   if (d->quality < 128) d->quality++;
   if (d->quality >= LOCK) { d->t_valid = t; d->carrier = true; }
@@ -72,6 +71,7 @@ void brx_edge(brx_t *d, uint32_t t) {
   }
   if (k == 3) { if (d->st != IDLE) bad(d); d->st = SYNC; return; }
   switch (d->st) {
+  case IDLE: if (k != 1) bad(d); break;   // between bytes there are only short intervals; anything else may have been a byte
   case SYNC: if (k == 1) { d->st = DATA; d->nbit = d->half = 0; d->sh = 0; } else { bad(d); d->st = IDLE; } break;
   case DATA:
     if (k == 1 && !d->half) { d->half = 1; break; }

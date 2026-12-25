@@ -14,6 +14,7 @@ static int fails;
 typedef struct {
   double peak;        // volts at the jack for a full-scale sample at this volume setting
   int invert; double lp /*Hz, console output filter*/, ppm, noise /*mV rms at the input*/, hum /*mV, 60 Hz*/;
+  int iir;            // a second, analog low-pass (2 poles, phase shift) at the same frequency
   int gpio; double vhi, vlo;   // gpio: digital input with these thresholds instead of the ADC
 } chan_t;
 #define TAPS 32
@@ -26,9 +27,10 @@ static void make_kern(double fc) {     // the console's DAC: band-limited, cut a
       double v = fabs(x) < 1e-9 ? a : sin(M_PI * a * x) / (M_PI * x); kern[p][i] = (float)(v * w); s += v * w; }
     for (int i = 0; i < TAPS; i++) kern[p][i] /= (float)s; }
 }
-typedef struct { chan_t c; float hist[TAPS * 2]; int hp; double in_t, out_t; double h1, h2, x1, x2; u32 rnd; int lvl; u64 nadc; } sim_t;
+typedef struct { chan_t c; float hist[TAPS * 2]; int hp; double in_t, out_t; double h1, h2, x1, x2, b[3], y1, y2; u32 rnd; int lvl; u64 nadc; } sim_t;
 static float gauss(u32 *r) { float s = 0; for (int i = 0; i < 6; i++) s += mx_randf(r); return s * .7071f; } // variance 6/3 -> 1
-static void sim_init(sim_t *s, chan_t c, u32 seed) { memset(s, 0, sizeof *s); s->c = c; s->rnd = seed * 2654435761u + 12345; make_kern(c.lp); }
+static void sim_init(sim_t *s, chan_t c, u32 seed) { memset(s, 0, sizeof *s); s->c = c; s->rnd = seed * 2654435761u + 12345; make_kern(c.lp);
+  double w = tan(M_PI * c.lp / BRX_RATE), n = 1 / (1 + sqrt(2) * w + w * w); s->b[0] = w * w * n; s->b[1] = 2 * (w * w - 1) * n; s->b[2] = (1 - sqrt(2) * w + w * w) * n; }
 
 typedef void (*sink_fn)(void *ctx, int byte, double t); // t in seconds of console time
 static void sim_push(sim_t *s, brx_t *d, i16 smp, sink_fn sink, void *ctx) { // one console sample in, about 7.6 ADC samples out
@@ -38,6 +40,7 @@ static void sim_push(sim_t *s, brx_t *d, i16 smp, sink_fn sink, void *ctx) { // 
     double fr = s->out_t - (s->in_t - 1); const float *k = kern[(int)(fr * PHASES + .5)], *h = s->hist + s->hp; float v = 0;
     for (int i = 0; i < TAPS; i++) v += k[i] * h[i];
     double x = (double)v * s->c.peak * (s->c.invert ? -1 : 1);
+    if (s->c.iir) { double w = x - s->b[1] * s->y1 - s->b[2] * s->y2; x = s->b[0] * (w + 2 * s->y1 + s->y2); s->y2 = s->y1; s->y1 = w; }
     double a1 = 1 - 2 * M_PI * 20 / BRX_RATE, a2 = 1 - 2 * M_PI * 265 / BRX_RATE; // 20 Hz output capacitor; 100 nF into 1k + 5k
     s->h1 = a1 * (s->h1 + x - s->x1); s->x1 = x; s->h2 = a2 * (s->h2 + s->h1 - s->x2); s->x2 = s->h1;
     double u = 1.65 + s->h2 * 5. / 6. + 1e-3 * (s->c.noise * (double)gauss(&s->rnd) + s->c.hum * sin(2 * M_PI * 60 * (double)s->nadc / BRX_RATE));
@@ -144,7 +147,7 @@ static void test_notes(chan_t c, const char *name, int blocks) { // random playi
   for (int i = 0; i < 12; i++) block(false, true);
   for (int i = 0; i < blocks; i++) {
     int p = (int)(mx_rand(&r) >> 12) % 3;
-    if (!(mx_rand(&r) >> 12 & 3)) { int n = 36 + (int)(mx_rand(&r) >> 12 & 31), o = (int)(mx_rand(&r) >> 12 & 255), v = down[p][n] ? 0 : 1 + (int)((mx_rand(&r) >> 12) % 127);
+    if (!(mx_rand(&r) >> 12 & 3)) { int n = 36 + (int)(mx_rand(&r) >> 12 & 31), o = (int)(mx_rand(&r) >> 12 & 255), v = down[p][n] ? 0 : 2 + (int)((mx_rand(&r) >> 12) % 126);
       down[p][n] = v > 0; midi_note(p, n, v ? (v - 1) / 126.f : 0, o);
       if (v && nw < 60000) { want[nw].b[0] = (u8)(0x90 | p); want[nw].b[1] = (u8)n; want[nw].b[2] = (u8)v; want[nw++].t = (double)(pos + (u32)o) / SR; } }
     block(true, true);
@@ -204,18 +207,18 @@ int main(int argc, char **argv) {
   static const double gain[] = { .05, .1, .25, .5, 1 }, lp[] = { 12000, 14000, 16000 }, ppm[] = { -10000, -200, 200, 10000 };
   ber_t all = {0}; int k = 0;
   for (int g = 0; g < 5; g++) for (int l = 0; l < 3; l++) for (int p = 0; p < 4; p++) {
-    chan_t c = { .peak = gain[g], .invert = k & 1, .lp = lp[l], .ppm = ppm[p], .noise = 2, .hum = 3 }; ber_t e = raw(c, T / 10, 100 + (u32)k++);
+    chan_t c = { .peak = gain[g], .invert = k & 1, .iir = k >> 1 & 1, .lp = lp[l], .ppm = ppm[p], .noise = 2, .hum = 3 }; ber_t e = raw(c, T / 10, 100 + (u32)k++);
     if (e.lost + e.wrong) printf("  gain %.2f lp %.0f ppm %.0f: %u of %u lost, %u wrong\n", gain[g], lp[l], ppm[p], e.lost, e.sent, e.wrong);
     all.sent += e.sent; all.lost += e.lost; all.wrong += e.wrong; }
-  printf("matrix of %d channels (full scale at the jack 0.05..1 V peak, 12-16 kHz, +-200 ppm..1 %%, both polarities): %u bytes, %u lost, %u wrong\n", k, all.sent, all.lost, all.wrong);
+  printf("matrix of %d channels (full scale at the jack 0.05..1 V peak, 12-16 kHz, half of them with 2 more poles, +-200 ppm..1 %%, both polarities): %u bytes, %u lost, %u wrong\n", k, all.sent, all.lost, all.wrong);
   CHECK(all.lost + all.wrong == 0, "byte errors");
   // 2. long run in the hardest corner
   chan_t h = { .peak = .05, .invert = 1, .lp = 12000, .ppm = 10000, .noise = 2, .hum = 5 }; ber_t e = raw(h, quick ? 20 : 240, 1);
   printf("long run, 0.05 V, 12 kHz, 1 %%: %u bytes, %u lost, %u wrong\n", e.sent, e.lost, e.wrong); CHECK(e.lost + e.wrong == 0, "long run");
   // 3. lowest volume, ADC against a digital input
   for (int l = 0; l < 3; l += 1) { chan_t c = { .lp = lp[l], .ppm = 300, .noise = 2, .hum = 3 }; double a = min_peak(c, T / 5); c.gpio = 1; c.vhi = 1.75; c.vlo = 1.55; double b = min_peak(c, T / 5);
-    c.vhi = 1.9; c.vlo = 1.6; double w = min_peak(c, T / 5);
-    printf("lowest full-scale level, low-pass %.0f Hz: ADC %.0f mV peak; digital input 1.55/1.75 V: %.0f mV; 1.6/1.9 V: %.0f mV (-1 = never)\n", lp[l], a * 1e3, b * 1e3, w * 1e3); if (a > .05 || a < 0) CHECK(0, "sensitivity"); }
+    c.vhi = 1.9; c.vlo = 1.6; double w = min_peak(c, T / 5); c.gpio = 0; c.noise = 8; c.hum = 20; double z = min_peak(c, T / 5);
+    printf("lowest full-scale level, low-pass %.0f Hz: ADC %.0f mV peak, with 8 mV noise and 20 mV hum %.0f mV; digital input 1.55/1.75 V: %.0f mV; 1.6/1.9 V: %.0f mV (-1 = never)\n", lp[l], a * 1e3, z * 1e3, b * 1e3, w * 1e3); if (a > .05 || a < 0) CHECK(0, "sensitivity"); }
   // 4. everything else
   test_clock(); test_continue(); test_notes(GOOD, "notes", quick ? 1000 : 8000);
   chan_t c = { .peak = .05, .invert = 1, .lp = 12000, .ppm = -10000, .noise = 2, .hum = 5 }; test_notes(c, "notes, worst channel", quick ? 500 : 3000);

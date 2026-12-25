@@ -38,7 +38,7 @@ static i16 STEP[256][2 * W];  // band-limited minus ideal falling step, 65536 = 
 static f32 GT[242];           // g/(1+g) of a one pole over log2(Hz), 4..14 octaves, 24 per octave
 static i16 *NOISE, *METAL;
 static u32 seed = 1;
-static i32 L[BLK], R[BLK], CB[BLK], ML[BLK], MR[BLK], B[CH], M[4][CH], MM[CH], CD[1024]; static u32 cw, clfo; static f32 cd0, cd1; static int cidle;
+static i32 L[BLK], R[BLK], CB[BLK], ML[BLK], MR[BLK], B[CH], M[4][CH], MM[CH], CD[1024]; static u32 cw, clfo; static f32 cd0, cd1; static int cidle, cost_now;
 
 // ------------------------------------------------------------------ parts, knobs, events
 typedef struct { i16 note, off; f32 vel; } ev_t;
@@ -133,21 +133,21 @@ static const va_t VA[] = { // cut res env | amp a d s r | filter a d s | wave de
   { "Super Saw",     .78f,.05f,.15f, .004f,1.0f,.9f,.30f, .01f,.5f,.4f,  .36f,.55f,  0, 1,.20f,0,   .03f,5.5f,D_PITCH, 0,.10f,0,0, .5f,.8f },
   { "Juno Strings",  .56f,.05f,.10f, .35f,1.0f,.9f,.90f,  .4f,1.0f,.7f,  .38f,.30f, 12,.6f,.10f,.01f,.12f,.45f,D_CUT, 0,.05f,0,0, 1,.95f },
   { "Glass Pad",     .42f,.35f,.30f, .7f,2.0f,.8f,1.6f,   1.2f,2.0f,.5f, .70f,.25f, 12,.5f,.20f,.02f,.35f,.22f,D_PW, 0,0,0,0, 1,.95f },
-  { "Solid Bass",    .26f,.25f,.42f, .002f,.5f,.6f,.08f,  .002f,.22f,.1f,.50f,.10f,-12,.7f,.55f,0,   0,5,D_CUT, .02f,.40f,0,1, 0,1.0f },
-  { "Reese Bass",    .34f,.15f,.12f, .005f,1,.95f,.12f,   .01f,.5f,.6f,  .38f,.75f,-12,.9f,.35f,0,   .15f,.35f,D_CUT, .05f,.45f,0,1, .25f,1.0f },
-  { "Square Lead",   .60f,.22f,.25f, .004f,.6f,.75f,.12f, .004f,.3f,.4f, .62f,.12f,  0,.6f,0,0,      .14f,5.2f,D_PITCH, .05f,.25f,0,1, .3f,.8f },
+  { "Solid Bass",    .26f,.25f,.42f, .002f,.5f,.6f,.08f,  .002f,.22f,.1f,.50f,.10f,-12,.7f,.55f,0,   0,5,D_CUT, .02f,.40f,0,1, 0,1.4f },
+  { "Reese Bass",    .34f,.15f,.12f, .005f,1,.95f,.12f,   .01f,.5f,.6f,  .38f,.75f,-12,.9f,.35f,0,   .15f,.35f,D_CUT, .05f,.45f,0,1, .25f,1.2f },
+  { "Square Lead",   .60f,.22f,.25f, .004f,.6f,.75f,.12f, .004f,.3f,.4f, .62f,.12f,  0,.6f,0,0,      .14f,5.2f,D_PITCH, .05f,.25f,0,1, .3f,1.7f },
   { "Sync Pluck",    .34f,.30f,.60f, .002f,.32f,0,.25f,   .001f,.16f,0,  .45f,.20f, 12,.5f,.10f,0,   0,5,D_PITCH, 0,.15f,0,0, .35f,1.15f },
-  { "Drawbar Organ", .72f,.02f,.05f, .004f,.5f,1,.05f,    .001f,.05f,.2f,.0f,.02f,  19,.55f,.75f,0,  .12f,6.4f,D_AMP, 0,.20f,0,0, .7f,1.0f },
+  { "Drawbar Organ", .72f,.02f,.05f, .004f,.5f,1,.05f,    .001f,.05f,.2f,.0f,.02f,  19,.55f,.75f,0,  .12f,6.4f,D_AMP, 0,.20f,0,0, .7f,.6f },
   { "House Stab",    .40f,.28f,.50f, .002f,.28f,.0f,.16f, .001f,.20f,0,  .40f,.35f,  7,.8f,.25f,.02f,0,5,D_PITCH, 0,.35f,0,0, .4f,1.15f },
   { "Poly Keys",     .46f,.12f,.35f, .003f,1.1f,.25f,.30f,.002f,.6f,.1f, .66f,.12f,  0,.7f,.20f,0,   .10f,1.2f,D_PW, 0,.12f,0,0, .6f,1.0f },
   { "Pulse Clav",    .52f,.30f,.40f, .002f,.4f,.1f,.10f,  .001f,.18f,0,  .86f,.06f,  0,.4f,0,0,      0,5,D_PW, 0,.25f,0,0, .2f,1.2f },
-  { "Dark Drone",    .24f,.45f,.25f, .8f,3,1,2.5f,        2.5f,4,.6f,    .38f,.45f,-12,1,.40f,.03f, .30f,.12f,D_CUT, .3f,.35f,0,0, .7f,1.0f },
+  { "Dark Drone",    .24f,.45f,.25f, .8f,3,1,2.5f,        2.5f,4,.6f,    .38f,.45f,-12,1,.40f,.03f, .30f,.12f,D_CUT, .3f,.35f,0,0, .7f,.75f },
   { "Riser",         .22f,.35f,.70f, .6f,1,1,.5f,         7.0f,8,1,      .37f,.60f, 12,.8f,0,.35f,   .10f,7,D_CUT, 0,.30f,24,0, .8f,.7f },
   { "Dub Chord",     .36f,.40f,.35f, .002f,.45f,.05f,.5f, .002f,.35f,0,  .42f,.25f, 12,.6f,.20f,.02f,.15f,.3f,D_CUT, 0,.30f,0,0, .8f,1.1f },
 };
 #define NVA (int)(sizeof VA / sizeof *VA)
 typedef struct { u8 on, gate, fresh, note; env_t a, f; f32 pitch, to, vel, amp, pan; u32 ph[4], sp, age; i32 s[4], c[3], ll, lr; } vav_t;
-static vav_t va[NV]; static u32 age;
+static vav_t va[NV]; static u32 age; static f32 lastva, lastfm, ac_last; // last notes for the glide, last acid gain
 static void residue(part_t *p, i32 *l, i32 *r) { p->rl += *l; p->rr += *r; *l = *r = 0; } // what a cut voice leaves behind fades out over a few ms
 
 static void va_chunk(part_t *p, int at, int n) {
@@ -296,11 +296,12 @@ static void ac_chunk(part_t *p, int at, int n) {
   if (!ac.gate && ac.ga < 1e-4f) { ac.on = 0; residue(p, &ac.ll, &ac.lr); return; }
   ac.pitch += (ac.to - ac.pitch) * c[5]; f32 inc = mx_note_hz(ac.pitch) * (4294967296.0f / SR), det = blend(0.35f, k[P_DETUNE]); if (ac.fresh) ac.ph[1] = osc_lock(ac.ph[0], wave);
   f32 oct = 6.3f + 7 * blend(q->cut, k[P_CUTOFF]) + 5.2f * blend(q->env, k[P_ENV]) * ac.fe + 1.8f * ac.cap + 2.2f * lf + (ac.pitch - 36) * (0.25f / 12), kk = 16.9f * mx_sqrt(res) * (1 - 0.03f * maxf(0, oct - 11));
-  memset(B, 0, n * 4); osc(B, n, ac.ph, inc, wave, det * det * 0.02f, 0.5f + 0.4f * drv); diode(B, n, ac.s, mx_exp2(oct), kk);
-  i32 om = (i32)((0.8f + 0.40f * kk) * 4096), hp = ac.hp, hc = (i32)(6.2832f * 38 / SR * 65536); for (int i = 0; i < n; i++) { i32 x = B[i] - hp; hp = mlawb(hp, x, hc); B[i] = SHL(mulwb(x, om), 4); } ac.hp = hp; // the coupling capacitors
+  memset(B, 0, n * 4); osc(B, n, ac.ph, inc, wave, det * det * 0.02f, 0.22f + 0.4f * drv); diode(B, n, ac.s, mx_exp2(oct), kk);
+  { i32 om = (i32)(minf((1.6f + 0.80f * kk) / (1 + 1.5f * drv), 15) * 2048); for (int i = 0; i < n; i++) B[i] = SHL(mulwb(B[i], om), 5); } // four sections swallow the bass as resonance rises; give it back
   f32 sub = blend(q->sub, k[P_RATIO]); if (sub > 0.01f) para(B, n, &ac.sp, (u32)(inc * 0.5f), (i32)(sub * 1700));
   if (drv > 0.02f) { i32 g = (i32)((1 + 7 * drv * drv) * 4095); i32 o = (i32)(32767 / (1 + 1.6f * drv)); for (int i = 0; i < n; i++) B[i] = SHL(mulwb(sclip(SHL(mulwb(sat29(B[i]), g), 4)), o), 1); }
-  static f32 last; f32 lev = ac.ga * ac.vel * (1 + 0.6f * acc) * 0.55f, g = 0.5f * q->gain; if (ac.fresh) last = 0; vca(B, n, at, last, lev, g, g, &ac.ll, &ac.lr); last = lev; ac.fresh = 0;
+  i32 hp = ac.hp, hc = (i32)(6.2832f * 38 / SR * 65536); for (int i = 0; i < n; i++) { i32 x = B[i] - hp; hp = mlawb(hp, x, hc); B[i] = x; } ac.hp = hp; // the coupling capacitor
+  f32 lev = ac.ga * ac.vel * (1 + 0.6f * acc) * 0.55f, g = 0.8f * q->gain; if (ac.fresh) ac_last = 0; vca(B, n, at, ac_last, lev, g, g, &ac.ll, &ac.lr); ac_last = lev; ac.fresh = 0;
 }
 
 // ------------------------------------------------------------------ part 3: drums
@@ -311,20 +312,20 @@ static const dr_t DR[3][16] = {
 { // 0: deep analogue box
   { 47,1.9f,.030f,1.10f,1.0f, 0,0,        1800,1.2f,.012f,.12f, .15f,LP,0 },   { 178,.35f,.02f,.20f,.55f, 1.85f,.35f,  1900,1.0f,.22f,.50f, .1f,HP,0 },
   { 455,0,.01f,.045f,.55f, 3.67f,.55f,    3000,.8f,.012f,.25f, .5f,BP,18 },     { 0,0,1,.1f,0, 0,0,                    1050,.55f,.30f,1.3f, .2f,BP|BURST,-8 },
-  { 0,0,1,.1f,0, 0,0,                     7600,.8f,.055f,.55f, 0,HP|METAL_,26 },{ 0,0,1,.1f,0, 0,0,                   7200,.8f,.42f,.50f, 0,HP|METAL_,26 },
+  { 0,0,1,.1f,0, 0,0,                     7600,.8f,.055f,1.0f, 0,HP|METAL_,26 },{ 0,0,1,.1f,0, 0,0,                   7200,.8f,.42f,1.0f, 0,HP|METAL_,26 },
   { 82,.45f,.06f,.55f,.85f, 0,0,          900,1.0f,.06f,.12f, .1f,LP,-40 },    { 118,.45f,.05f,.46f,.80f, 0,0,        1100,1,.05f,.12f, .1f,LP,0 },
   { 165,.45f,.05f,.38f,.75f, 0,0,         1300,1,.05f,.12f, .1f,LP,40 },       { 0,0,1,.1f,0, 0,0,                    4200,.9f,1.9f,.55f, 0,HP|METAL_,-34 },
-  { 3100,0,1,.8f,.05f, 1.47f,.04f,        8600,.7f,1.1f,.36f, 0,HP|METAL_,34 }, { 540,0,1,.33f,.42f, 1.48f,.40f,      2600,.9f,.02f,.12f, .3f,BP|SQUARE,-22 },
-  { 2480,0,1,.07f,.60f, 0,0,              5000,1,.003f,.1f, .2f,BP,-28 },      { 0,0,1,.1f,0, 0,0,                    6200,.8f,.085f,.50f, 0,HP|SOFT,-30 },
+  { 3100,0,1,.8f,.05f, 1.47f,.04f,        8600,.7f,1.1f,.65f, 0,HP|METAL_,34 }, { 540,0,1,.33f,.42f, 1.48f,.40f,      2600,.9f,.02f,.12f, .3f,BP|SQUARE,-22 },
+  { 2480,0,1,.07f,.60f, 0,0,              5000,1,.003f,.1f, .2f,BP,-28 },      { 0,0,1,.1f,0, 0,0,                    6200,.8f,.085f,1.0f, 0,HP|SOFT,-30 },
   { 215,.10f,.02f,.26f,.80f, 2.3f,.06f,   1800,1,.012f,.15f, .1f,BP,24 },      { 90,5.2f,.055f,.30f,.60f, 0,0,        3000,1,.01f,.1f, .3f,LP,10 } },
 { // 1: punchy analogue/digital hybrid
   { 52,2.6f,.022f,.42f,1.05f, 0,0,        3500,1,.010f,.30f, .55f,LP,0 },      { 205,.75f,.018f,.16f,.62f, 1.6f,.35f, 1500,.9f,.19f,.72f, .35f,HP,0 },
   { 520,.1f,.004f,.030f,.70f, 2.13f,.50f, 2600,.6f,.014f,.35f, .8f,BP,18 },     { 0,0,1,.1f,0, 0,0,                    1350,.70f,.22f,1.35f, .4f,BP|BURST,-8 },
-  { 0,0,1,.1f,0, 0,0,                     8800,.9f,.045f,.60f, 0,HP|METAL_,26 },{ 0,0,1,.1f,0, 0,0,                   8000,.9f,.34f,.55f, 0,HP|METAL_,26 },
+  { 0,0,1,.1f,0, 0,0,                     8800,.9f,.045f,1.1f, 0,HP|METAL_,26 },{ 0,0,1,.1f,0, 0,0,                   8000,.9f,.34f,1.05f, 0,HP|METAL_,26 },
   { 92,.80f,.05f,.40f,.9f, 0,0,           2200,1,.03f,.20f, .35f,LP,-40 },     { 135,.80f,.045f,.34f,.85f, 0,0,       2500,1,.03f,.20f, .35f,LP,0 },
   { 190,.80f,.04f,.28f,.8f, 0,0,          2800,1,.03f,.20f, .35f,LP,40 },      { 0,0,1,.1f,0, 0,0,                    3600,1.0f,1.5f,.60f, .1f,HP|METAL_,-34 },
-  { 3600,0,1,.7f,.07f, 1.34f,.05f,        7800,.8f,.85f,.42f, 0,HP|METAL_,34 }, { 587,0,1,.22f,.45f, 1.44f,.40f,      3000,.9f,.015f,.2f, .5f,BP|SQUARE,-22 },
-  { 2050,0,1,.045f,.65f, 1.5f,.12f,       5000,1,.003f,.1f, .3f,BP,-28 },      { 0,0,1,.1f,0, 0,0,                    7400,.7f,.060f,.55f, 0,HP|SOFT,-30 },
+  { 3600,0,1,.7f,.07f, 1.34f,.05f,        7800,.8f,.85f,.70f, 0,HP|METAL_,34 }, { 587,0,1,.22f,.45f, 1.44f,.40f,      3000,.9f,.015f,.2f, .5f,BP|SQUARE,-22 },
+  { 2050,0,1,.045f,.65f, 1.5f,.12f,       5000,1,.003f,.1f, .3f,BP,-28 },      { 0,0,1,.1f,0, 0,0,                    7400,.7f,.060f,1.1f, 0,HP|SOFT,-30 },
   { 260,.25f,.015f,.18f,.85f, 1.52f,.12f, 2200,1,.015f,.22f, .3f,BP,24 },      { 140,4.6f,.035f,.20f,.65f, 0,0,       5000,1,.02f,.2f, .5f,LP,10 } },
 { // 2: digital, FM
   { 50,3.4f,.016f,.36f,1.0f, 1.41f,.10f,  5000,1,.006f,.30f, .75f,LP|FMOD,0 }, { 230,.9f,.012f,.13f,.60f, 2.71f,.30f, 2400,.6f,.15f,.70f, .5f,HP|FMOD,0 },
@@ -333,7 +334,7 @@ static const dr_t DR[3][16] = {
   { 100,1.4f,.03f,.30f,.9f, 1.5f,.12f,    3000,1,.01f,.2f, .4f,LP|FMOD,-40 },  { 150,1.4f,.03f,.26f,.85f, 1.5f,.12f,  3000,1,.01f,.2f, .4f,LP|FMOD,0 },
   { 220,1.4f,.03f,.22f,.8f, 1.5f,.12f,    3000,1,.01f,.2f, .4f,LP|FMOD,40 },   { 2900,0,1,1.1f,.12f, 1.71f,.5f,       5200,.8f,1.2f,.50f, .1f,HP|FMOD|METAL_,-34 },
   { 4100,0,1,.6f,.14f, 1.39f,.25f,        9000,.7f,.6f,.25f, 0,HP|FMOD|METAL_,34 }, { 810,0,1,.26f,.60f, 1.504f,.16f, 4000,1,.01f,.1f, .2f,BP|FMOD,-22 },
-  { 1700,.3f,.003f,.05f,.65f, 2.0f,.10f,  5000,1,.003f,.1f, .2f,BP|FMOD,-28 }, { 0,0,1,.1f,0, 0,0,                    8800,.5f,.045f,.60f, 0,HP|SOFT,-30 },
+  { 1700,.3f,.003f,.05f,.65f, 2.0f,.10f,  5000,1,.003f,.1f, .2f,BP|FMOD,-28 }, { 0,0,1,.1f,0, 0,0,                    8800,.5f,.045f,.9f, 0,HP|SOFT,-30 },
   { 330,.4f,.012f,.16f,.8f, 1.41f,.14f,   3000,1,.008f,.2f, .2f,BP|FMOD,24 },  { 70,6.2f,.045f,.26f,.60f, .5f,.20f,   6000,1,.02f,.2f, .5f,LP|FMOD,10 } } };
 typedef struct { const char *name; u8 kick, snare, hat, rest; f32 tune, dec, hatd, cut, drive, crush, noise, sweep, gain; } kit_t;
 static const kit_t KIT[] = { // styles | tune semitones, decay, hat decay, bus cutoff, drive, crush, noise, sweep, gain
@@ -369,7 +370,8 @@ static void dr_chunk(part_t *p, int at, int n) {
     f32 hz = x->f * mx_exp2(x->sw * mx_exp2(-1.4427f * x->t / (d->st * swt))), ta = mx_exp2(-7.2f * x->t / x->td), na = mx_exp2(-7.2f * x->t / x->nd);
     if (d->fl & BURST) { f32 b = x->t; na = b < 0.033f ? mx_exp2(-300 * (b - 0.011f * (int)(b * (1 / 0.011f)))) : 0.8f * mx_exp2(-7.2f * (b - 0.033f) / x->nd); }
     if (d->fl & SOFT) na *= minf(1, x->t * 70);
-    if (x->t < 0.003f && !(d->fl & (BURST | SOFT)) && !x->a0) x->a0 = 1, x->ta = d->tl * ts, x->na = d->nl * nz; // starts at full level: sines start at zero
+    f32 atk = k[P_ATTACK], shape = atk > 0.51f ? minf(1, x->t / ((atk - 0.5f) * 0.12f)) : 1 + (0.5f - atk) * 1.5f * mx_exp2(-180 * x->t); ta *= shape; na *= shape; // knob: snap below the middle, soft start above
+    if (x->t < 0.003f && atk <= 0.51f && !(d->fl & (BURST | SOFT)) && !x->a0) x->a0 = 1, x->ta = d->tl * ts, x->na = d->nl * nz; // starts at full level: sines start at zero
     f32 t1 = d->tl * ta * ts, n1 = d->nl * na * nz * (d->nd < 0.03f ? click : 1);
     if (t1 > 2e-4f || x->ta > 2e-4f) {
       i32 a = top(x->ta * 0.8f), da = (top(t1 * 0.8f) - a) / n, inc = (i32)(minf(hz, 15000) * (4294967296.0f / SR)), di = (inc - x->inc) / n;
@@ -384,7 +386,7 @@ static void dr_chunk(part_t *p, int at, int n) {
       x->np = w + n; f32 f = d->nf * mx_exp2((k[P_RATIO] - 0.5f) * 1.0f); if ((d->fl & 3) == LP) svf_lp(z, n, x->s, f, d->nq); else if ((d->fl & 3) == BP) svf_bp(z, n, x->s, f, d->nq); else svf_hp(z, n, x->s, f, d->nq);
       i32 a = top(x->na * 0.5f), da = (top(n1 * 0.5f) - a) / n; for (int i = 0; i < n; i++) { a += da; B[i] += SHL(mulwt(z[i], a), 2); }
     }
-    f32 g = x->vel * q->gain * 0.42f; if (d->drv > 0.05f) { i32 dg = (i32)((1 + 3 * d->drv) * 4095); g /= 1 + 0.9f * d->drv; for (int i = 0; i < n; i++) B[i] = sclip(SHL(mulwb(B[i], dg), 4)); }
+    f32 g = x->vel * q->gain * (v == V_KICK ? 0.62f : 0.42f); if (d->drv > 0.05f) { i32 dg = (i32)((1 + 3 * d->drv) * 4095); g /= 1 + 0.9f * d->drv; for (int i = 0; i < n; i++) B[i] = sclip(SHL(mulwb(B[i], dg), 4)); }
     f32 pan = d->pan * 0.012f * wide; vca(B, n, at, 0.9999f, 0.9999f, g * (1 - pan), g * (1 + pan), &x->ll, &x->lr);
     x->ta = t1; x->na = n1; if (t1 + n1 < 3e-4f && x->t > 0.04f) { x->on = 0; residue(p, &x->ll, &x->lr); }
   }
@@ -416,7 +418,7 @@ static void mono_note(part_t *p, int part, int note, f32 vel) { // last note win
 }
 #define PICK(arr, level) ({ int b_ = 0; f32 s_ = 1e9f; for (int i = 0; i < NV; i++) { f32 c_ = !arr[i].on ? -1e6f - (f32)((age - arr[i].age) & 0xFFFF) : arr[i].note == note ? -1e5f : (arr[i].gate ? 1000 : 0) + (level) * 10 - (f32)((age - arr[i].age) & 0xFFFF); if (c_ < s_) s_ = c_, b_ = i; } b_; })
 static void note_ev(int part, int note, f32 vel) {
-  part_t *p = &P[part]; static const f32 PAN[NV] = { -.18f, .18f, -.34f, .34f, -.5f, .5f }; static f32 lastva = -1, lastfm = -1;
+  part_t *p = &P[part]; static const f32 PAN[NV] = { -.18f, .18f, -.34f, .34f, -.5f, .5f };
   if (note < 0) { // all notes off
     p->nheld = 0; ac.gate = part == 2 ? 0 : ac.gate; if (part == 0) for (int i = 0; i < NV; i++) if (va[i].on) va[i].gate = 0, va[i].a.st = va[i].f.st = 3;
     if (part == 1) for (int i = 0; i < NV; i++) if (fv[i].on) { fv[i].gate = 0; for (int j = 0; j < 4; j++) fv[i].e[j].st = 3; }
@@ -460,7 +462,7 @@ void syn_init(void) {
   for (int o = 0; o < 6; o++) for (int h = 1; h * HZ[o] < 15000; h += 2) { int cyc = HZ[o] * h / 2; f32 a = minf(1, h * HZ[o] * (1 / 4500.0f)) / mx_sqrt(h); u32 ph = mx_rand(&seed), inc = (u32)cyc * (0x80000000u / (TBL / 2)); for (int i = 0; i < TBL; i++) { mt[i] += a * (f32)(SIN[ph >> 23] >> 16); ph += inc; } }
   for (int i = 0; i < TBL; i++) pk = maxf(pk, mt[i] < 0 ? -mt[i] : mt[i]);
   for (int i = 0; i < TBL; i++) METAL[i] = (i16)(mt[i] * 32000 / pk);
-  memset(P, 0, sizeof P); memset(va, 0, sizeof va); memset(fv, 0, sizeof fv); memset(&ac, 0, sizeof ac); memset(dv, 0, sizeof dv); memset(CD, 0, sizeof CD); cd0 = cd1 = 300 * 65536.0f; cidle = 1024;
+  memset(P, 0, sizeof P); memset(va, 0, sizeof va); memset(fv, 0, sizeof fv); memset(&ac, 0, sizeof ac); memset(dv, 0, sizeof dv); memset(CD, 0, sizeof CD); cd0 = cd1 = 300 * 65536.0f; cidle = 1024; cw = clfo = age = 0; lastva = lastfm = -1; ac_last = crush_ph = 0; crl = crr = 0;
   for (int i = 0; i < NV; i++) { va[i].ph[0] = mx_rand(&seed); va[i].ph[2] = mx_rand(&seed); }
   for (int p = 0; p < NPART; p++) { for (int i = 0; i < P_COUNT; i++) P[p].k[i] = P[p].t[i] = 0.5f; P[p].t[P_VOL] = P[p].k[P_VOL] = 1; P[p].vol = 1; P[p].move = true; }
 }
@@ -478,6 +480,9 @@ void syn_patch(int part, int n) {
   if (part == 2) { if (ac.on) residue(p, &ac.ll, &ac.lr); ac.on = 0; }
 }
 void syn_param(int part, int k, f32 v) { if (part >= 0 && part < NPART && k >= 0 && k < P_COUNT) { P[part].t[k] = mx_clamp(v, 0, 1); P[part].move = true; } }
+#ifdef SYN_TEST
+int syn_cost(void) { return cost_now; }
+#endif
 int syn_voices(void) { int n = ac.on; for (int i = 0; i < NV; i++) n += va[i].on + fv[i].on; for (int i = 0; i < 16; i++) n += dv[i].on; return n; }
 f32 syn_level(int part) { return part >= 0 && part < NPART ? P[part].level : 0; }
 
@@ -493,6 +498,28 @@ static void span_run(int part, int at, int end) {
     F[part](p, at, n); at += n;
   }
 }
+// Cost governor. Estimated cycles per frame on the ARM11, from the instruction counts of the compiled loops; quiet voices go first when the sum passes the budget.
+#ifndef BUDGET
+#define BUDGET 1000
+#endif
+enum { COST_BASE = 110, COST_VA = 105, COST_FM = 85, COST_AC = 150, COST_DR = 40, COST_NZ = 42 };
+static int dr_cost(const drv_t *x) { return COST_DR + (x->na > 2e-4f || x->t == 0 ? COST_NZ : 0); }
+static void govern(void) {
+  int nw[NPART] = { 0 }, on[2] = { 0 }; for (int p = 0; p < NPART; p++) for (int e = 0; e < P[p].nev; e++) nw[p] += P[p].ev[e].note >= 0 && P[p].ev[e].vel > 0;
+  for (int i = 0; i < NV; i++) { on[0] += va[i].on; on[1] += fv[i].on; }
+  int c = COST_BASE + (ac.on || nw[2] ? COST_AC : 0) + mx_iclamp(nw[3], 0, 16) * (COST_DR + COST_NZ) + mx_iclamp(on[0] + (is_mono(0) ? on[0] == 0 && nw[0] : nw[0]), 0, NV) * COST_VA + mx_iclamp(on[1] + nw[1], 0, NV) * COST_FM; for (int i = 0; i < 16; i++) if (dv[i].on) c += dr_cost(&dv[i]);
+  while (c > BUDGET) {
+    f32 best = 1e9f, z; int kind = -1, at = 0;
+    for (int i = 0; i < NV; i++) {
+      if (va[i].on) { z = va[i].a.st == 1 ? 1 : va[i].amp * (va[i].gate ? 1 : 0.3f); if (z < best) best = z, kind = 0, at = i; }
+      if (fv[i].on) { z = 0; for (int j = 0; j < 4; j++) if (ALG[FM[P[1].patch].alg].car >> j & 1) z = maxf(z, fv[i].e[j].st == 1 ? 1 : fv[i].e[j].v * fv[i].vel); if (!fv[i].gate) z *= 0.3f; if (z < best) best = z, kind = 1, at = i; }
+    }
+    for (int i = 0; i < 16; i++) if (dv[i].on) { z = maxf(dv[i].ta, dv[i].na) * dv[i].vel; if (dv[i].t < 0.05f) z += 1; if (z < best) best = z, kind = 3, at = i; }
+    if (kind < 0) break;
+    if (kind == 0) { va[at].on = 0; residue(&P[0], &va[at].ll, &va[at].lr); c -= COST_VA; } else if (kind == 1) { fv[at].on = 0; residue(&P[1], &fv[at].ll, &fv[at].lr); c -= COST_FM; } else { c -= dr_cost(&dv[at]); dv[at].on = 0; residue(&P[3], &dv[at].ll, &dv[at].lr); }
+  }
+  cost_now = c;
+}
 static void chorus(void) { // two taps of one delay line, moving against each other
   clfo += (u32)(0.55f * BLK / SR * 4294967296.0f); f32 s = mx_sin(clfo * (1 / 4294967296.0f)) * 85; f32 t0 = (290 + s) * 65536, t1 = (330 - s) * 65536; u32 d0 = (u32)cd0, d1 = (u32)cd1; i32 i0 = (i32)(t0 - cd0) / BLK, i1 = (i32)(t1 - cd1) / BLK; u32 w = cw;
   for (int i = 0; i < BLK; i++) {
@@ -503,6 +530,7 @@ static void chorus(void) { // two taps of one delay line, moving against each ot
 }
 void syn_render(f32 *l, f32 *r) {
   memset(ML, 0, sizeof ML); memset(MR, 0, sizeof MR); memset(CB, 0, sizeof CB); if (!NOISE || !METAL) { memset(l, 0, BLK * 4); memset(r, 0, BLK * 4); return; }
+  govern();
   for (int part = 0; part < NPART; part++) {
     part_t *p = &P[part]; f32 v1 = p->t[P_VOL] * p->t[P_VOL] * (p->t[P_GAIN] <= 0.5f ? p->t[P_GAIN] * 2 : mx_exp2((p->t[P_GAIN] - 0.5f) * 4)); v1 = p->vol + (v1 - p->vol) * 0.6f;
     if (!p->nev && !sounding(part)) { knobs(p, BLK); p->vol = v1; p->level *= 0.8f; if (part) memset(p->f, 0, sizeof p->f), memset(p->h, 0, sizeof p->h); continue; }

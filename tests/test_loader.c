@@ -264,7 +264,7 @@ int main(void) {
 #ifdef REAL
   mp3(2000, 1, true, false); double t1 = secs(); t = load(1, "x.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)(2000 * 1152 - ENC - 1200) * SR / 44100), "real mp3: %d '%s' %u", t->state, t->error, t->frames);
   printf("real decoder: 2000 frames (52 s), title '%s', bpm %.1f, %.0f ns per output frame on this PC\n", t->title, (double)t->bpm, (secs() - t1) * 1e9 / t->frames);
-  mp3(60, 0, false, true); t = load(1, "y.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)60 * 1152 * SR / 44100), "real mp3 with junk: %u", t->frames);
+  mp3(60, 0, false, true); t = load(1, "x.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)60 * 1152 * SR / 44100), "real mp3 with junk: %u", t->frames);
   t_cancel();
 #else
   t_adpcm(); t_fetch(); t_formats(); t_cues(); t_lib(); t_long(); t_cancel(); t_resample();

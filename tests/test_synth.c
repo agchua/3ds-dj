@@ -1,9 +1,11 @@
-// Host test of core/synth.c: renders out/synth_<part>.wav and checks level, tuning, aliasing, DC, clicks, sample accuracy, silence. Links core/mathx.c.
+// Host test of core/synth.c: renders out/synth_<part>.wav and checks level, tuning, aliasing, DC, clicks, sample accuracy, silence. 
+// python tools/cc.py test_synth.exe core/synth.c core/mathx.c tests/test_synth.c -DSYN_TEST --
 #include "dj.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include <time.h>
+int syn_cost(void);
 #define PI 3.14159265358979
 #define N 16384
 static u8 mem[1 << 20]; static int bad; static f32 *wl, *wr; static int wn; static const char *PN[4] = { "poly", "fm", "acid", "drums" };
@@ -69,7 +71,11 @@ int main(void) {
   for (int v = 0; v < 16; v++) { static const char *const nm[16] = { "kick", "snare", "rim", "clap", "chat", "ohat", "ltom", "mtom", "htom", "crash", "ride", "bell", "clave", "shaker", "conga", "zap" }; printf("%-7s", nm[v]); for (int kt = 0; kt < 6; kt += kt == 1 ? 4 : 1) { fresh(3, kt); syn_note(3, v, 1, 0); run(250); int e = wn; f32 pk = peak(0, wn); while (e > 0 && fabsf(wl[e - 1]) < pk * 0.01f) e--; printf(" %6.1f dB %5.0f ms", DB(pk), e * 1000.0 / SR); CHECK(pk > 0.02f && pk < 1, "drum level"); } printf("\n"); }
   // choke: closed hat cuts the open hat
   { fresh(3, 1); syn_note(3, 5, 1, 0); run(10); double o = rms(8 * BLK, 10 * BLK); syn_note(3, 4, 0.05f, 0); run(6); double c = rms(14 * BLK, 16 * BLK); printf("open hat %.1f dB, after the choke %.1f dB\n", DB(o), DB(c)); CHECK(c < o * 0.2, "choke"); }
+  // every knob must do something in every part, and 0.5 must be the preset itself
+  { static const char *const kn[] = { "cutoff", "reso", "env", "attack", "decay", "sustain", "release", "wave", "detune", "mod", "ratio", "lfo", "lforate", "glide", "drive" }; static f32 ref[SR * 2];
+    for (int part = 0; part < 4; part++) { printf("knobs without effect, %s:", PN[part]); int none = 0; for (int k = P_CUTOFF - 1; k <= P_DRIVE; k++) { double df = 0; for (int e = 0; e < 2; e++) { fresh(part, part == 0 ? 0 : part == 1 ? 0 : part == 2 ? 12 : 4); if (k >= P_CUTOFF) syn_param(part, k, (f32)e); else if (e) syn_param(part, P_CUTOFF, 0.5f); if (part == 3 && k == P_LFORATE) syn_param(3, P_LFO, 1); run(4); wn = 0; syn_note(part, part == 3 ? 1 : 50, 1, 0); if (part == 3) syn_note(3, 5, 1, 0), syn_note(3, 9, 1, 9); run(40); if (part < 3) syn_note(part, 57, 0.6f, 0), syn_note(part, 50, 0, 1); run(30); syn_alloff(part); run(30); if (!e) memcpy(ref, wl, (size_t)wn * 4); else for (int i = 0; i < wn; i++) df += fabs((double)wl[i] - (double)ref[i]); }
+      if (k < P_CUTOFF) CHECK(df == 0, "%s: repeat differs by %g", PN[part], df); else if (df / wn < 1e-5) { printf(" %s", kn[k - P_CUTOFF]); none++; } } printf(none ? "\n" : " none\n"); CHECK(!none, "%s dead knob", PN[part]); } }
   // full polyphony
-  fresh(0, 1); syn_patch(1, 11); syn_patch(2, 2); syn_patch(3, 1); for (int i = 0; i < 6; i++) syn_note(0, 48 + i * 4, 0.8f, 0), syn_note(1, 50 + i * 4, 0.8f, 0); syn_note(2, 33, 1, 0); for (int i = 0; i < 16; i++) syn_note(3, i, 0.8f, 0); run(4); printf("voices at full load: %d\n", syn_voices()); clock_t t = clock(); for (int i = 0; i < 3000; i++) { if (i % 16 == 0) for (int v = 0; v < 16; v++) syn_note(3, v, 0.8f, 0); wn = 0; run(1); } printf("this PC, full load (with sanitizer): %.0f ns per frame, peak %.2f\n", (double)(clock() - t) / CLOCKS_PER_SEC * 1e9 / (3000.0 * BLK), (double)peak(0, BLK));
+  fresh(0, 1); syn_patch(1, 11); syn_patch(2, 2); syn_patch(3, 1); for (int i = 0; i < 6; i++) syn_note(0, 48 + i * 4, 0.8f, 0), syn_note(1, 50 + i * 4, 0.8f, 0); syn_note(2, 33, 1, 0); for (int i = 0; i < 16; i++) syn_note(3, i, 0.8f, 0); run(4); printf("asked for 29 voices, the governor kept %d, estimated %d cycles per frame\n", syn_voices(), syn_cost()); run(20); printf("later: %d voices, %d cycles\n", syn_voices(), syn_cost()); CHECK(syn_cost() <= 1000, "over budget"); clock_t t = clock(); for (int i = 0; i < 3000; i++) { if (i % 16 == 0) for (int v = 0; v < 16; v++) syn_note(3, v, 0.8f, 0); wn = 0; run(1); } printf("this PC, full load (with sanitizer): %.0f ns per frame, peak %.2f\n", (double)(clock() - t) / CLOCKS_PER_SEC * 1e9 / (3000.0 * BLK), (double)peak(0, BLK));
   printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
 }

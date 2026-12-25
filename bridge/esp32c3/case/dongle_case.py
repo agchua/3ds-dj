@@ -35,7 +35,8 @@ SCREW_X, SCREW_Y = 5.6, 7.9                 # 2 x M2 x 10 countersunk, from belo
 SCREW_L, HEAD_D, THRU_D, PILOT_D, POST_R, POST_Z, BOSS_R = 10.0, 4.0, 2.3, 1.6, 2.4, 5.4, 2.2
 TAB_W, TAB_T, TAB_CUT, TAB_ROOT, TAB_TIP, NUB_GAP = 5.4, 1.0, 0.6, 8.5, 3.0, 0.3
 SKIN, WIN_D = 0.6, 3.2                      # thin spot over the LED
-TEXT, TEXT_H = 0.4, 3.9
+TEXT, TEXT_H = 0.4, 3.6
+LINE_IN, LINE_W, LINE_T = 2.5, 0.6, 0.3      # engraved line around the lid: distance from the edge, width, depth
 # ---------------- derived
 JZ = FLOOR + .4 + JACK_D / 2                # jack axis
 SEAM = JZ + JACK_D / 2 + .4                 # body / lid parting plane = inner face of the roof
@@ -156,7 +157,8 @@ def make_lid():
     s -= cyl(x, y, H - .3, H + 1, 1.5)
     for s_ in (1, -1): s -= cyl(SCREW_X, s_ * SCREW_Y, 0, SCREW_L + .9, PILOT_D / 2)
     # labels
-    s -= text("3DS IN", 11.6, 0) + text("MIDI", L - 10.0, JACK_PITCH / 2) + text("AUDIO", L - 10.0, -JACK_PITCH / 2) + text("USB", XU - 3, -9.0 + .3, 3.2)
+    s -= text("3DS IN", 11.4, 0) + text("MIDI", L - 10.9, JACK_PITCH / 2 - .4) + text("AUDIO", L - 10.9, -JACK_PITCH / 2 + .4) + text("USB", XU, -8.4, 2.9)
+    s -= Pos(0, 0, H - LINE_T) * (extrude(outline(LINE_IN), 1) - extrude(outline(LINE_IN + LINE_W), 1))
     return finish(s, "dongle_lid")
 
 
@@ -265,7 +267,7 @@ def check(body, lid, parts, wires):
     ok(n == 0, "parts among themselves:", n, "overlaps")
     print("-- plugs from outside")
     pl = box(XU - PLUG_W / 2, XU + PLUG_W / 2, -40, RECESS_Y - .05, ZU - PLUG_H / 2, ZU + PLUG_H / 2)
-    ok(common(pl, body) + common(pl, lid) < 1e-3, f"USB overmould {PLUG_W} x {PLUG_H}: gap {min(body.distance_to(pl), lid.distance_to(pl)):.2f}, socket mouth {abs(RECESS_Y - (-W / 2)):.2f} below the outside, level with the recess floor")
+    ok(common(pl, body) + common(pl, lid) < 1e-3, f"USB overmould {PLUG_W} x {PLUG_H}: side play 0.45, upper/lower play 0.30, socket mouth {abs(RECESS_Y - (-W / 2)):.2f} below the outside, level with the recess floor")
     r = JACK_PITCH / 2 - .25; pg = [xcyl(L + COLLAR + NUT_T + .1, L + 30, s * JACK_PITCH / 2, JZ, r) for s in (1, -1)]
     print(f"     two 3.5 mm plugs side by side: up to {2 * r:.1f} mm diameter each; nut corners {NUT_AF / cos(radians(30)):.2f} mm, gap between nuts {JACK_PITCH - NUT_AF / cos(radians(30)):.2f}")
     ln = min(body.distance_to(xcyl(-30, -COLLAR - .1, 0, JZ, 6)), 99); print(f"     12 mm plug at 3DS IN to lanyard eye: {ln:.2f}")
@@ -330,16 +332,21 @@ def paint(items, cam, name, width=1500, notes=(), light=(-.45, -.35, .85), bg=(.
 
 
 def draw(body, lid, parts):
-    M = lambda s: mesh(s, .02, .12); c1, c2 = "#7d6bb5", "#e4def2"
-    mb, ml = M(body), M(lid); out = [(M(p), p.hexc) for p in parts if p.label.startswith(("nut", "USB", "jack"))]
-    paint([(mb, c1), (ml, c2)] + out, (.42, -.78, .72), "dongle_closed")
-    up = ml.copy(); up.apply_translation((0, 0, 30)); sc = []
-    ins = []
-    for p in parts:
-        m = M(p); dz = 13 if p.label.startswith(("SuperMini", "USB", "button", "LED", "ESP", "antenna", "joint")) else -14 if p.label.startswith("screw") else 0
-        dx = (-9 if "3DS" in p.label else 9) if p.label.startswith("nut") else 0
-        m.apply_translation((dx, 0, dz)); ins.append((m, p.hexc))
-    paint([(mb, c1), (up, c2)] + ins, (.36, -.70, .78), "dongle_exploded")
+    M = lambda s: mesh(s, .006, .07); c1, c2 = "#7d6bb5", "#e4def2"
+    mb, ml = M(body), M(lid); pm = [(mesh(p, .01, .1), p) for p in parts]
+    out = [(mb, c1), (ml, c2)] + [(m, p.hexc) for m, p in pm if p.label.startswith(("nut", "USB", "jack", "screw"))]
+    T = lambda m, k: (lambda c: (c.apply_transform(k), c)[1])(m.copy())
+    turn = np.array([[-1, 0, 0, L + 26], [0, -1, 0, 37], [0, 0, 1, 0], [0, 0, 0, 1.]])                         # second copy, turned round, shows the 3DS end
+    paint(out + [(T(m, turn), c) for m, c in out], (.42, -.78, .80), "dongle_closed", 1700)
+    flip = np.array([[1, 0, 0, 0], [0, -1, 0, 36], [0, 0, -1, H], [0, 0, 0, 1.]]); ins = []                   # lid turned over, behind the body
+    for m, p in pm:
+        dx = (-7 if "3DS" in p.label else 7) if p.label.startswith("nut") else 0; m = m.copy()
+        m.apply_translation((dx, 0, -13 if p.label.startswith("screw") else 0)); ins.append((m, p.hexc))
+    paint([(mb, c1), (T(ml, flip), c2)] + ins, (.22, -.62, 1.0), "dongle_open", 1700, notes=NOTES)
+
+
+NOTES = [("BOOT button", (*BOOT, ZT + BTN_H), (0, -150)), ("LED, GPIO8", (*LED, ZT + .6), (-60, -170))]
+NOTES = []
 
 
 if __name__ == "__main__":

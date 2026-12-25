@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>DJ3 console in the browser</title>
+<meta name="claude:search" content="A playable Nintendo 3DS DJ player in the browser: two screens, touch controls and buttons, running the same program as the handheld. Load built-in songs or your own MP3 and WAV files, beat match two decks, use effects, synth, drum sequencer and visualizers. Also: DJ mixer, groovebox, console emulator.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b0a0c;--ink:#f6f1ea;--dim:#a79f98;--hot:#ff5a36;--shell:#2a2730;--key:#46414e}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Familjen Grotesk',system-ui,sans-serif;overflow-x:clip}
+canvas{display:block;image-rendering:pixelated;background:#000}
+#dev{max-width:900px;margin:0 auto;padding:12px;user-select:none;-webkit-user-select:none}
+#lid,#base{background:var(--shell);border-radius:18px;padding:14px}#lid{border-radius:18px 18px 6px 6px;margin-bottom:6px}#base{border-radius:6px 6px 22px 22px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,3.2fr) minmax(0,1fr);gap:12px;align-items:center}
+#top{width:min(100%,640px,calc(46vh*5/3));aspect-ratio:5/3;margin:auto}#bot{width:100%;max-width:calc(42vh*4/3);aspect-ratio:4/3;margin:auto;touch-action:none;cursor:pointer}
+#dev button{font:inherit;font-weight:700;line-height:1;color:var(--ink);background:var(--key);border:0;cursor:pointer;touch-action:none;min-width:44px;min-height:44px;padding:0}
+#dev button.on{background:var(--hot);color:#160500}:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.side{display:grid;gap:14px;justify-items:center}.cross{display:grid;grid-template-columns:repeat(3,44px);grid-template-rows:repeat(3,44px)}.cross button:nth-child(1){grid-area:1/2}.cross button:nth-child(2){grid-area:2/1}.cross button:nth-child(3){grid-area:2/3}.cross button:nth-child(4){grid-area:3/2}
+.r button{border-radius:50%}.d button{border-radius:6px}#pad{width:92px;height:92px;border-radius:50%;background:#1c1a21;touch-action:none;position:relative}#nub{position:absolute;inset:22px;border-radius:50%;background:#6a6474}
+.sh{display:flex;gap:6px;justify-content:space-between;grid-column:1/-1}.sh div{display:flex;gap:6px}.sh button{padding:0 14px!important;border-radius:8px}
+#txt{max-width:900px;margin:auto;padding:14px 16px 40px;display:grid;gap:14px}#txt p{margin:0;max-width:68ch}#txt h1{font-size:clamp(26px,4vw,38px);line-height:1.1;margin:0}
+#act{display:flex;flex-wrap:wrap;gap:8px}#act button,#act label{font:inherit;font-weight:600;color:var(--ink);background:#26232b;border:0;border-radius:6px;min-height:46px;padding:0 16px;display:inline-flex;align-items:center;cursor:pointer}#act button[aria-pressed=true]{background:var(--hot);color:#160500}#act input{position:absolute;opacity:0;width:1px;height:1px}#act label:focus-within{outline:3px solid var(--hot)}#msg,small{color:var(--dim);font-size:15px}
+@media(max-width:700px){#dev{padding:6px}#base{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}#bot{grid-column:1/-1;grid-row:2;max-width:none}.sh{grid-row:1}#pad{width:84px;height:84px}}
+</style></head><body>
+<div id="dev"><div id="lid"><canvas id="top" width="400" height="240" aria-label="Top screen"></canvas></div>
+<div id="base"><div class="sh"><div><button data-k="512">L</button><button data-k="16384">ZL</button></div><div><button data-k="4">Select</button><button data-k="8">Start</button></div><div><button data-k="32768">ZR</button><button data-k="256">R</button></div></div>
+<div class="side"><div id="pad" aria-label="Circle pad"><div id="nub"></div></div><div class="cross d"><button data-k="64" aria-label="Up">↑</button><button data-k="32" aria-label="Left">←</button><button data-k="16" aria-label="Right">→</button><button data-k="128" aria-label="Down">↓</button></div></div>
+<canvas id="bot" width="320" height="240" aria-label="Touch screen"></canvas>
+<div class="side"><div class="cross r"><button data-k="1024">X</button><button data-k="2048">Y</button><button data-k="1">A</button><button data-k="2">B</button></div></div></div></div>
+<div id="txt"><h1 id="h">Tap the lower screen</h1>
+<div id="act"><button id="snd" aria-pressed="false">Sound on</button><label>Load my music into deck A<input type="file" id="fa" accept=".mp3,.wav,audio/mpeg,audio/wav"></label><label>Load my music into deck B<input type="file" id="fb" accept=".mp3,.wav,audio/mpeg,audio/wav"></label></div>
+<p id="msg" role="status">Starting</p>
+<p>This is the same program that runs on the handheld, with three generated songs in its music folder. Your own files stay in this browser tab and are not sent anywhere.</p>
+<small>Keys: arrows for the cross, X S for A B, D C for X Y, Q W for L R, 1 2 for ZL ZR, Enter for Start, Backspace for Select.</small></div>
+<script>
+{
+const B64="@@WASM@@",$=i=>document.getElementById(i),SR=32728,N=512;
+WebAssembly.compile(Uint8Array.from(atob(B64),c=>c.charCodeAt(0))).then(mod=>{
+ const x=new WebAssembly.Instance(mod,{env:{now:()=>performance.now()*1000}}).exports;x.init();
+ const T=$('top').getContext('2d'),B=$('bot').getContext('2d'),say=t=>$('msg').textContent=t;let held=0,cx=0,cy=0,tp=null,ac=null,gain,on=false,next=0,due=performance.now(),dead=false;
+ const press=(k,v)=>{held=v?held|k:held&~k;document.querySelectorAll('[data-k]').forEach(b=>b.classList.toggle('on',!!(held&b.dataset.k)))};
+ document.querySelectorAll('[data-k]').forEach(b=>{const k=+b.dataset.k;b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);press(k,1)};b.onpointerup=b.onpointercancel=()=>press(k,0);b.onkeydown=e=>{if(e.key===' '&&!e.repeat)press(k,1)};b.onkeyup=e=>{if(e.key===' ')press(k,0)}});
+ const KEY={ArrowUp:64,ArrowDown:128,ArrowLeft:32,ArrowRight:16,x:1,s:2,d:1024,c:2048,q:512,w:256,1:16384,2:32768,Enter:8,Backspace:4};
+ for(const t of['keydown','keyup'])addEventListener(t,e=>{const k=KEY[e.key]||KEY[e.key.toLowerCase()];if(!k||e.ctrlKey||e.metaKey||(e.key==='Enter'&&/BUTTON|INPUT/.test(e.target.tagName)))return;e.preventDefault();if(!e.repeat)press(k,t==='keydown')});addEventListener('blur',()=>{held=0;press(0,0);tp=null});
+ const at=e=>{const r=$('bot').getBoundingClientRect();return[Math.max(0,Math.min(319,(e.clientX-r.left)/r.width*320))|0,Math.max(0,Math.min(239,(e.clientY-r.top)/r.height*240))|0]};
+ let tid=null,lift=false,fresh=0;$('bot').onpointerdown=e=>{e.preventDefault();if(tid!==null)return;tid=e.pointerId;$('bot').setPointerCapture(tid);tp=at(e);lift=false;fresh=2};$('bot').onpointermove=e=>{if(e.pointerId===tid&&tp)tp=at(e)};$('bot').onpointerup=$('bot').onpointercancel=e=>{if(e.pointerId===tid){tid=null;lift=true}};
+ const P=$('pad'),nub=(a,b)=>{const d=Math.hypot(a,b),m=d>1?1/d:1;a*=m;b*=m;cx=a*155|0;cy=-b*155|0;$('nub').style.transform=`translate(${a*22}px,${b*22}px)`};P.onpointerdown=e=>{P.setPointerCapture(e.pointerId);P.onpointermove(e)};P.onpointermove=e=>{if(!P.hasPointerCapture(e.pointerId))return;const r=P.getBoundingClientRect();nub((e.clientX-r.left)/r.width*2-1,(e.clientY-r.top)/r.height*2-1)};P.onpointerup=P.onpointercancel=()=>nub(0,0);
+ $('snd').onclick=async()=>{if(!ac){ac=new (window.AudioContext||webkitAudioContext)({latencyHint:'interactive'});gain=ac.createGain();gain.connect(ac.destination)}on=!on;$('snd').setAttribute('aria-pressed',on);gain.gain.value=on?1:0;try{await ac.resume()}catch{}};
+ const block=()=>{const p=x.audio(N);return new Int16Array(x.memory.buffer,p,N*2)};
+ function sound(now){if(on&&ac.state==='running'){if(next<ac.currentTime+.01)next=ac.currentTime+.05;let g=0;while(next<ac.currentTime+.11&&g++<20){const a=block(),b=ac.createBuffer(2,N,SR),l=b.getChannelData(0),r=b.getChannelData(1);for(let i=0;i<N;i++){l[i]=a[i*2]/32768;r[i]=a[i*2+1]/32768}const s=ac.createBufferSource();s.buffer=b;s.connect(gain);s.start(next);next+=N/SR}due=now}else{if(now-due>250)due=now-250;while(due<now){block();due+=N/SR*1000}}}
+ const file=(d,i)=>i.onchange=async()=>{const f=i.files[0];if(!f)return;if(f.size>60e6){say('That file is over 60 MB. Pick a smaller one.');return}say('Reading '+f.name);const u=new Uint8Array(await f.arrayBuffer()),nm=f.name.normalize('NFD').replace(/[^\x20-\x7e]/g,'').slice(-90)||'song.mp3',buf=x.buf();let m=new Uint8Array(x.memory.buffer);m.set([...nm].map(c=>c.charCodeAt(0)),buf);m[buf+nm.length]=0;if(x.add(0,0,1)<0){say('The music folder is full.');return}for(let o=0;o<u.length;o+=65536){const c=u.subarray(o,o+65536);m=new Uint8Array(x.memory.buffer);m.set(c,buf);if(x.add(o,c.length,0)<0){say('There is not enough memory for this file.');return}}x.open?.(d,0);say(nm+' is loading into deck '+(d?'B':'A'));i.value=''};
+ file(0,$('fa'));file(1,$('fb'));
+ const put=(c,p,w)=>c.putImageData(new ImageData(new Uint8ClampedArray(x.memory.buffer,p,w*960).slice(),w,240),0,0);
+ function tick(now){if(dead)return;requestAnimationFrame(tick);try{sound(now);const e=performance.now()+10;while(performance.now()<e&&x.work());x.key(held,cx,cy,tp?1:0,tp?tp[0]:0,tp?tp[1]:0);if(fresh)fresh--;x.frame();if(lift&&!fresh){tp=null;lift=false}put(T,x.top(),400);put(B,x.bottom(),320)}catch(err){dead=true;say('The player stopped: '+err.message+'. Reload the page to start again.')}}
+ x.load(0,0);x.load(1,1);say('Two songs are loading. Turn the sound on, then tap DJ.');requestAnimationFrame(tick);window.dj={x,press,get tp(){return tp}};
+}).catch(e=>{$('msg').textContent='The player could not start: '+e.message});
+}
+</script></body></html>

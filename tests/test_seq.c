@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <math.h>
 #include "seq.h"
+#include "sampler.h"
 static int fails; static double worst;
 #define CHECK(c, ...) do { if (!(c)) { fails++; if (fails < 40) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } } while (0)
 // ---- stubs: every note is logged with its absolute frame
@@ -16,7 +17,9 @@ static void note(int part, int n, f32 vel, int o) {
   if (vel > 0) { on_cnt[part][n]++; on_t[part][n] = now + o; } else on_cnt[part][n] = 0;
 }
 void syn_note(int p, int n, f32 v, int o) { note(p, n, v, o); }
-void smp_pad(int p, f32 v, int o) { note(4, p, v, o); }
+static u16 loop_pads, loop_live, unmarked; // a little model of the sampler: pads in loop mode toggle on a live press and restart on a sequenced hit
+void smp_pad(int p, f32 v, int o) { bool sq = o >= SMP_SEQ; if (sq) o -= SMP_SEQ; note(4, p, v, o); if (v > 0) { u16 k = 1u << p; if (!sq) unmarked |= k; if (loop_pads & k) loop_live = !sq && loop_live & k ? loop_live & ~k : loop_live | k; } }
+void smp_view(eng_view *v) { v->pad_on = loop_live; for (int i = 0; i < 16; i++) v->pad_mode[i] = loop_pads >> i & 1 ? 2 : 0; }
 void midi_note(int p, int n, f32 v, int o) { (void)o; midi_on[p][n] = v > 0; }
 bool midi_local(int p) { return local_[p]; }
 static u8 file[300000]; static u32 fsize; static bool fail_write; static u32 fail_read_at = ~0u;
@@ -135,9 +138,34 @@ static void t_file(void) {
   seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 3.3); CHECK(seq_load("x") == 0, "load while playing"); go(120, 9); seq_cmd(C_SEQ_RUN, 0, 0, 0); CHECK(!sounding(), "load while playing hangs");
   printf("song file: factory %u bytes, with 5 more patterns %u; %d damaged files refused\n", small, size, tried + 2);
 }
+static void t_review(void) { // defects found by the second reader
+  // looped pads: a sequenced hit restarts the loop (no toggle), stop ends it; a loop that the player started goes on
+  fresh(0); loop_pads = 1 << 3 | 1 << 5; loop_live = unmarked = 0; for (int s = 0; s < 16; s += 4) step(4, s, 3, 0.7f);
+  seq_cmd(C_SEQ_RUN, 0, 1, 0); for (int i = 0; i < 4; i++) { go(120, i ? 1 : 0.1); CHECK(loop_live >> 3 & 1, "sequenced loop pad toggled off by hit %d", i); } CHECK(!unmarked, "sequenced hits are not marked for the sampler");
+  seq_live(4, 5, 1); CHECK(unmarked == 1 << 5, "live hit marked as sequenced"); seq_live(4, 5, 0); seq_cmd(C_SEQ_RUN, 0, 0, 0); CHECK(loop_live == 1 << 5, "loops after stop: %x", loop_live); seq_cmd(C_ALLOFF, 4, 0, 0); CHECK(!loop_live, "all off leaves a loop"); loop_pads = 0;
+  // a step played while the clock is almost still
+  fresh(4 - 1e-7); step(2, 0, 40, 0.7f); step(3, 0, 1, 0.7f); cell(3, 0, 1, 4, 7, 0, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); for (int i = 0; i < 4; i++) blk(1e-8); CHECK(ons(2) == 1, "slow step"); for (int i = 0; i < 400; i++) blk(0); CHECK(!sounding(), "note hangs after the clock crept to a stop");
+  fresh(0); go(120, 1); seq_cmd(C_ARP, 0, 1, 0); seq_live(0, 60, 0.7f); go(120, 1); for (int i = 0; i < 20; i++) blk(1e-8); nl = 0; for (int i = 0; i < 640; i++) blk(0); CHECK(ons(0) > 20, "arpeggio stuck after the clock crept to a stop: %d", ons(0)); seq_live(0, 60, 0); CHECK(!sounding(), "arp off");
+  // the arpeggiator free-runs while the clock stands: nothing may be recorded then
+  fresh(0); seq_cmd(C_ARP, 1, 1, 0); seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 0.3); seq_cmd(C_SEQ_REC, 0, 1, 0); for (int i = 0; i < 3; i++) blk(0); seq_live(1, 60, 0.7f); for (int i = 0; i < 400; i++) blk(0); { int c = 0; for (int s = 0; s < 16; s++) c += seq_pattern(1, s) != 0; CHECK(c <= 1, "arp recorded %d steps while the clock stood", c); } seq_live(1, 60, 0);
+  // loading a song with another arpeggiator rate while a key is held
+  fresh(0); seq_cmd(C_ARP, 0, SEQ_ARP(1, 5, 1), 0); CHECK(!seq_save("x"), "save"); seq_cmd(C_ARP, 0, SEQ_ARP(1, 6, 1), 0); beat = 1000; go(120, 1); seq_live(0, 60, 0.7f); go(120, 1); CHECK(!seq_load("x"), "load"); nl = 0; blk(B(120)); CHECK(nl <= 4, "%d events in one block after a load", nl); nl = 0; go(120, 4); CHECK(abs(ons(0) - 32) <= 1, "arp rate after load: %d", ons(0)); seq_live(0, 60, 0); CHECK(!sounding(), "arp off");
+  // a hit just before the bar on which the pattern changes belongs to the new pattern
+  fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); go(120, 2); seq_cmd(C_SEQ_PAT, 3, 13, 0); seq_cmd(C_SEQ_PAT, 1, 13, 0); go(120, 3.95 - beat); nl = 0; seq_live(3, 7, 0.9f); seq_live(1, 60, 0.7f); go(120, 0.7); seq_live(1, 60, 0);
+  CHECK(seq_pattern(3, 0) == 1 << 7 && (seq_pattern(1, 0) & 0x1FF) == (60 | 256) && seq_cell_get(1, 1, 0) == 128 && seq_cell_get(1, 2, 0) == 128, "hit before the pattern change: %x %x %x", seq_pattern(3, 0), seq_pattern(1, 0), seq_cell_get(1, 1, 0)); CHECK(ons(3) == 1, "plays once");
+  seq_cmd(C_SEQ_RUN, 0, 0, 0); seq_cmd(C_SEQ_PAT, 3, 0, 0); CHECK(!seq_pattern(3, 0), "recorded into the old pattern");
+  // a pattern still waiting when the sequencer stops is there at once
+  fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 1); seq_cmd(C_SEQ_PAT, 0, 5, 0); seq_cmd(C_SEQ_RUN, 0, 0, 0); eng_view v = { 0 }; seq_view(&v); CHECK(v.pattern[0] == 5, "waiting pattern after stop");
+  // pads have no factory patterns: asking for one must not wipe the pattern. A fill without a note must sound
+  fresh(0); step(4, 0, 3, 0.7f); seq_cmd(C_SEQ_CLEAR, 4, SEQ_FACTORY(2), 0); CHECK(seq_pattern(4, 0) == 8, "pads wiped"); seq_cmd(C_SEQ_CLEAR, 2, SEQ_EUCLID(4, 0, 0), 0); CHECK((seq_pattern(2, 0) & 127) > 0, "fill without a note");
+  // held keys do not write into a pattern that has just been cleared
+  fresh(0); seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); go(120, 0.1); seq_live(1, 60, 0.7f); go(120, 0.5); seq_cmd(C_SEQ_CLEAR, 1, 0, 0); go(120, 1); { u32 any = 0; for (int s = 0; s < 32; s++) any |= seq_cell_get(1, s, 0); CHECK(!any, "cleared pattern has cells"); } seq_live(1, 60, 0);
+  // velocities that are not numbers or too large
+  fresh(0); { f32 bad[] = { NAN, INFINITY, 7 }; for (int i = 0; i < 3; i++) for (int p = 0; p < 5; p++) { seq_live(p, 5, bad[i]); seq_live(p, 5, 0); } } CHECK(!sounding(), "bad velocity hangs");
+}
 int main(void) {
   static u64 mem[40000]; arena_init(mem, sizeof mem); u32 a = arena_left(); seq_init(); printf("arena used: %u bytes\n", a - arena_left());
-  t_timing(); t_clock(); t_notes(); t_live(); t_make(); t_storm(); t_file();
+  t_timing(); t_clock(); t_notes(); t_live(); t_make(); t_storm(); t_file(); t_review();
   CHECK(!bad_off && !bad_order && !bad_note, "offsets %d order %d values %d", bad_off, bad_order, bad_note);
   printf(fails ? "%d FAILED\n" : "seq: all passed\n", fails); return fails != 0;
 }

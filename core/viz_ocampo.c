@@ -45,7 +45,8 @@ static void b_cols(int w, u16 *map, uvfn fn, int mode, u32 seed, f32 jit, int x0
         if (mode & M_SCALE) { f32 du = 0, dv = 0; int bx = gx, by = gy; for (int r = gy + 1; r >= gy - 1; r--) { f32 o = (r & 1) * 0.5f; int cx = (int)(u - o + 0.5f); f32 ddu = (u - o - cx) * 1.72f, ddv = v - r; if (ddu * ddu + ddv * ddv < 1.32f) { bx = cx; by = r; du = ddu; dv = ddv; break; } } id = cell_id(w, bx, by); sh = 1.6f - dv * 1.5f + du * 0.7f; }
         else { if (gx != cgx || gy != cgy) { cgx = gx; cgy = gy; for (int k = 0; k < 9; k++) { int a = gx + k % 3 - 1, b = gy + k / 3 - 1; u32 h = hsh((u32)a, (u32)b, seed); su[k] = a + 0.5f + ((h & 1023) * (1 / 1023.0f) - 0.5f) * jit; sv[k] = b + 0.5f + ((h >> 10 & 1023) * (1 / 1023.0f) - 0.5f) * jit; ids[k] = 0; } }
           f32 d1 = 99, d2 = 99; int q = 0; for (int k = 0; k < 9; k++) { f32 a = u - su[k], b = v - sv[k], d = a * a + b * b; if (d < d1) { d2 = d1; d1 = d; q = k; } else if (d < d2) d2 = d; }
-          if (!ids[q]) ids[q] = cell_id(w, gx + q % 3 - 1, gy + q / 3 - 1); id = ids[q];
+          if (!ids[q]) ids[q] = cell_id(w, gx + q % 3 - 1, gy + q / 3 - 1);
+    id = ids[q];
           if (mode & M_INNER) { sh = (d2 - d1) * 6; if (sh > 7) sh = 7; } else sh = 1.5f + (u - su[q]) * 1.3f - (v - sv[q]) * 2.0f; }
         if (!(mode & M_INNER)) { sh += (mx_rand(&rn) >> 24) * (1 / 255.0f) - 0.5f; sh = mx_clamp(sh, 0, 3); }
         m[y] = (u16)(id << 3 | (int)sh); if (!((x | y) & 3)) { cell_t *c = &ce[w][id]; c->x += x - MG; c->y += y - MG; c->n++; } } } } }
@@ -64,7 +65,8 @@ static void paint(const vctx *c, surf_t *s, const u16 *map, const u16 *pl, const
     for (int j = 0; j < GM; j++) { U[j] = a[j] * g + b[j] * f + z[j] * zs; V[j] = p[j] * g + q[j] * f; }
     int sx = (d && d->sx ? d->sx[x] : x) + MG, sc = d && d->sc ? d->sc[x] : 256, lim = d && d->lim ? d->lim[x] : 240, runs = (lim + 3) >> 2; const u16 *pp = pl + (d && d->csh ? d->csh[x] : 3); u16 *o = (u16 *)cur + 239; const u16 *mb = map + sx * MH + MG;
     for (int j = 0; j < runs; j++) { const u16 *m = mb + ((U[j] + U[j + 1]) >> 7) * MH; int v = V[j] + j * sc, dv = ((V[j + 1] - V[j]) >> 2) + (sc >> 2); o[0] = pp[m[v >> 6]]; v += dv; o[-1] = pp[m[v >> 6]]; v += dv; o[-2] = pp[m[v >> 6]]; v += dv; o[-3] = pp[m[v >> 6]]; o -= 4; }
-    if (lim < 240 && below) below((u16 *)cur, x, lim); emit(s->px + x * 240, cur, x ? prv : cur); ua *t = cur; cur = prv; prv = t; } }
+    if (lim < 240 && below) below((u16 *)cur, x, lim);
+    emit(s->px + x * 240, cur, x ? prv : cur); ua *t = cur; cur = prv; prv = t; } }
 
 // ---- crisp polygons with smooth edges, straight to the surface
 static void poly(surf_t *s, const f32 (*p)[2], int n, u16 col) { static f32 cy[400][6], ch[400][6]; static u8 cn[400]; int lo = 400, hi = -1;
@@ -72,7 +74,8 @@ static void poly(surf_t *s, const f32 (*p)[2], int n, u16 col) { static f32 cy[4
   for (int i = 0; i < n; i++) { const f32 *a = p[i], *b = p[(i + 1) % n]; if (a[0] > b[0]) { const f32 *t = a; a = b; b = t; } f32 dx = b[0] - a[0]; if (dx < 1e-4f || b[0] < 0 || a[0] > 400) continue; int x0 = (int)mx_floor(a[0] + 0.5f), x1 = (int)mx_floor(b[0] + 0.5f) - 1; if (x0 < 0) x0 = 0; if (x1 > 399) x1 = 399; if (x0 > x1) continue; f32 m = (b[1] - a[1]) / dx, y = a[1] + (x0 + 0.5f - a[0]) * m, h = mx_clamp(fabs1(m) * 0.5f, 0.5f, 10);
     for (int x = x0; x <= x1; x++, y += m) if (cn[x] < 6) { int k = cn[x]++; while (k && cy[x][k - 1] > y) { cy[x][k] = cy[x][k - 1]; ch[x][k] = ch[x][k - 1]; k--; } cy[x][k] = y; ch[x][k] = h; } }
   for (int x = lo; x <= hi; x++) for (int k = 0; k + 1 < cn[x]; k += 2) { f32 a = cy[x][k], ha = ch[x][k], b = cy[x][k + 1], hb = ch[x][k + 1]; if (b < -12 || a > 252) continue; int y0 = (int)mx_floor(a - ha), y1 = (int)mx_floor(b + hb), t1 = (int)mx_floor(a + ha + 0.5f), t2 = (int)mx_floor(b - hb - 0.5f); if (y0 < 0) y0 = 0; if (y1 > 239) y1 = 239;
-    if (t1 < t2) g_vline(s, x, t1, t2 - 1, col); f32 ia = 0.5f / ha, ib = 0.5f / hb; for (int y = y0; y <= y1; y++) { if (t1 < t2 && y >= t1 && y < t2) { y = t2 - 1; continue; } f32 ca = mx_clamp((y + 0.5f - a) * ia + 0.5f, 0, 1), cb = mx_clamp((b - y - 0.5f) * ib + 0.5f, 0, 1), cv = ca + cb - 1; if (cv > 0) { u16 *q = s->px + x * 240 + 239 - y; *q = g_mix(*q, col, (int)(cv * 32.9f)); } } } }
+    if (t1 < t2) g_vline(s, x, t1, t2 - 1, col);
+    f32 ia = 0.5f / ha, ib = 0.5f / hb; for (int y = y0; y <= y1; y++) { if (t1 < t2 && y >= t1 && y < t2) { y = t2 - 1; continue; } f32 ca = mx_clamp((y + 0.5f - a) * ia + 0.5f, 0, 1), cb = mx_clamp((b - y - 0.5f) * ib + 0.5f, 0, 1), cv = ca + cb - 1; if (cv > 0) { u16 *q = s->px + x * 240 + 239 - y; *q = g_mix(*q, col, (int)(cv * 32.9f)); } } } }
 static void leaf(surf_t *s, f32 x0, f32 y0, f32 x1, f32 y1, f32 w, f32 bend, u16 ca, u16 cb) { // two toned: spine divides light and dark; blunt at the root, pointed at the tip
   static const f32 pr[9] = { 0.42f, 0.74f, 0.95f, 1, 0.92f, 0.75f, 0.52f, 0.25f, 0 }; f32 dx = x1 - x0, dy = y1 - y0, L = mx_sqrt(dx * dx + dy * dy); if (L < 1) return; f32 nx = -dy / L, ny = dx / L; f32 p[17][2], sp[9][2];
   for (int i = 0; i < 9; i++) { f32 t = i * 0.125f, k = bend * 4 * t * (1 - t) * (0.6f + 0.8f * t); sp[i][0] = x0 + dx * t + nx * k; sp[i][1] = y0 + dy * t + ny * k; p[i][0] = sp[i][0] + nx * w * pr[i]; p[i][1] = sp[i][1] + ny * w * pr[i]; }

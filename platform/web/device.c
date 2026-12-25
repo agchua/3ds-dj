@@ -13,7 +13,7 @@ static int make(const char *p, int dir) { int i = find(p); if (i >= 0) return i;
 int hal_open(const char *p, int w) { int i = find(p); if (i >= 0 && F[i].dir) return -1; if (i < 0) { if (!w) return -1; i = make(p, 0); } if (w == 1 && i >= 0) F[i].size = 0; return i; }
 static u8 *page(file_t *f, u32 k) { if (k >= 1024) return NULL; if (!f->pg[k]) { size_t q = __builtin_wasm_memory_grow(0, 1); if (q == (size_t)-1) return NULL; f->pg[k] = (u8 *)(q * PG); } return f->pg[k]; }
 static const struct { const char *path; f32 bpm; int tr; u32 seed, secs; } SONG[3] = { { "sdmc:/music/Low Tide.wav", 124, 0, 76, 124 }, { "sdmc:/music/Night Shift.wav", 126, 3, 77, 122 }, { "sdmc:/music/Paper Lanterns.wav", 118, -2, 78, 130 } };
-static u32 done; static int cur = -1; // a song is generated as it is read, one after the other
+static char addp[160]; static u32 done; static int cur = -1; // a song is generated as it is read, one after the other
 i32 hal_write(int fd, u32 off, const void *b, u32 n) { if (fd < 0 || fd >= NF || !F[fd].used) return -1; file_t *f = &F[fd]; const u8 *s = b; u32 left = n; while (left) { u8 *p = page(f, off / PG); u32 k = PG - off % PG; if (!p) return -1; if (k > left) k = left; memcpy(p + off % PG, s, k); s += k; off += k; left -= k; } if (off > f->size) f->size = off; return (i32)n; }
 static void song_fill(int i, u32 end) { file_t *f = &F[i]; int s = f->song - 1; if (cur != s) { demo_song(SONG[s].bpm, SONG[s].tr, SONG[s].seed); cur = s; done = 0; } u32 want = end > 44 ? (end - 44 + 3) / 4 : 0, all = SONG[s].secs * SR; if (want > all) want = all; u32 sz = f->size; while (done < want) { u32 n = 4096; if (n > all - done) n = all - done; demo_make(done + n); const i16 *r = demo_ring(); hal_write(i, 44 + done * 4, r + (done & 262143) * 2, n * 4); done += n; } if (done == all) f->song = 0; f->size = sz; }
 i32 hal_read(int fd, u32 off, void *b, u32 n) { if (fd < 0 || fd >= NF || !F[fd].used) return -1; file_t *f = &F[fd]; if (off >= f->size) return 0; if (n > f->size - off) n = f->size - off; if (f->song) song_fill(fd, off + n); u8 *d = b; u32 left = n; while (left) { u8 *p = page(f, off / PG); u32 k = PG - off % PG; if (!p) return -1; if (k > left) k = left; memcpy(d, p + off % PG, k); d += k; off += k; left -= k; } return (i32)n; }
@@ -28,13 +28,14 @@ int hal_apps(hal_app *o, int m) { (void)o; (void)m; return 0; } bool hal_app_lau
 static void conv(const u16 *fb, int w, u8 *to) { for (int x = 0; x < w; x++) { const u16 *c = fb + x * 240 + 239; u8 *p = to + x * 4; for (int y = 0; y < 240; y++, p += w * 4) { u16 q = *c--; p[0] = (u8)((q >> 11) * 255 / 31); p[1] = (u8)((q >> 5 & 63) * 255 / 63); p[2] = (u8)((q & 31) * 255 / 31); p[3] = 255; } } }
 X(init) void d_init(void) { arena_init(mem, sizeof mem); hal_mkdir("sdmc:/music"); for (int i = 0; i < 3; i++) { int k = make(SONG[i].path, 0); u32 by = SONG[i].secs * SR * 4, h[11] = { 0x46464952, by + 36, 0x45564157, 0x20746D66, 16, 0x00020001, SR, SR * 4, 0x00100004, 0x61746164, by }; hal_write(k, 0, h, 44); F[k].size = by + 44; F[k].song = (u8)(i + 1); } app_init(); }
 X(load) void d_load(int d, int song) { loader_request(d, SONG[song].path); }
+X(open) void d_open(int d, int z) { (void)z; loader_request(d, addp); }
 X(cmd) void d_cmd(int op, int a, int b, double f) { eng_cmd(op, a, b, (f32)f); }
 X(state) int d_state(int d) { return loader_track(d)->state; }
 X(pos) double d_pos(int d) { eng_read(&V); return V.d[d].pos; }
 X(audio) const i16 *d_audio(int n) { eng_render(out, n & ~(BLK - 1)); return out; }
 X(work) int d_work(void) { bool a = loader_poll(), b = eng_background(); return a || b; }
 X(buf) u8 *d_buf(void) { return xfer; }
-X(add) int d_add(u32 off, u32 n, int first) { static int fd; static char p[160]; if (first) { sx_copy(p, "sdmc:/music/", 160); sx_copy(p + 12, (const char *)xfer, 148); fd = hal_open(p, 1); return fd; } return hal_write(fd, off, xfer, n); } // own music: name first, then the bytes
+X(add) int d_add(u32 off, u32 n, int first) { static int fd; char *p = addp; if (first) { sx_copy(p, "sdmc:/music/", 160); sx_copy(p + 12, (const char *)xfer, 148); fd = hal_open(p, 1); return fd; } return hal_write(fd, off, xfer, n); } // own music: name first, then the bytes
 X(key) void d_key(u32 held, int cx, int cy, int touch, int tx, int ty) { in.held = held; in.cx = (i16)cx; in.cy = (i16)cy; in.touch = touch; in.tx = (i16)tx; in.ty = (i16)ty; }
 X(frame) void d_frame(void) { in.us = hal_us(); in.slider3d = 0; ui_input(&in); surf_t T = { fbT, 400, 240 }, B = { fbB, 320, 240 }; ui_draw(&B); eng_read(&V); viz_draw(&T, NULL, &V, ui_viz_mode(), 0, fr++, in.us); conv(fbT, 400, rgba[0]); conv(fbB, 320, rgba[1]); }
 X(top) u8 *d_top(void) { return rgba[0]; } X(bottom) u8 *d_bottom(void) { return rgba[1]; }

@@ -30,9 +30,9 @@ void open_modal(void (*fn)(void)) { let_go(); U.modal = fn; }
 void lay(int var) { U.key = (u32)U.page | (u32)var << 5; if (U.draw && cc->key != U.key) { cc->key = U.key; memset(cc->h, 0, sizeof cc->h); g_clear(U.s, BG); U.npx += 76800; } }
 static void header(void) { // 14 px status line: both decks, or a message
   bool msg = U.us < note.end; if (msg) { if (fresh(0, 0, 320, 14, hs(1, note.t))) { g_rect(U.s, 0, 0, 320, 14, WHT); g_text(U.s, 6, 3, note.t, BG, 1); } for (int i = 0; i < 3; i++) fresh(0, 0, 1, 1, 0); return; }
-  for (int d = 0; d < 2; d++) { const deck_view *v = &U.v.d[d]; const track_t *t = loader_track(d); char b[12]; int x = d * 160 + 1; b[0] = 0; i32 left = v->loaded ? (i32)((double)t->frames - v->pos) / SR : 0; if (v->loaded) sx_time(b, left); int lv = (int)(mx_clamp(v->level, 0, 1) * 158);
+  for (int d = 0; d < 2; d++) { const deck_view *v = &U.v.d[d]; const track_t *t = loader_track(d); char b[12]; int x = d * 160 + 1; b[0] = 0; i32 left = v->loaded ? (i32)((double)t->frames - v->pos) / SR : 0; if (v->loaded) sx_time(b, left); int lv = (int)(mx_clamp(v->level, 0, 1) * 154);
     if (fresh(x, 12, 158, 1, hi(3, (u32)lv))) { g_rect(U.s, x, 12, 158, 1, BG); g_rect(U.s, x, 12, lv, 1, DCOL(d)); }
-    if (fresh(x, 0, 158, 12, hs(hs(hi(3, v->playing + 2u * v->loaded), v->loaded ? t->title : ""), b))) { g_rect(U.s, x, 0, 158, 12, BG); g_rect(U.s, x, 1, 11, 10, v->loaded ? DCOL(d) : PAN2); g_text(U.s, x + 3, 2, d ? "B" : "A", BG, 1); int w = g_textw(b, 1); if (v->playing) ic(IC_PLAY, x + 155 - w - 7, 6, DCOL(d), BG); g_text(U.s, x + 157 - w, 2, b, TXT, 1); tfit(x + 16, 2, 157 - 30 - w, v->loaded ? t->title : "no track", v->loaded ? TXT : FAINT, 0); } } }
+    if (fresh(x, 0, 158, 12, hs(hs(hi(3, v->playing + 2u * v->loaded), v->loaded ? t->title : ""), b))) { g_rect(U.s, x, 0, 158, 12, BG); g_rect(U.s, x, 1, 11, 10, v->loaded ? DCOL(d) : PAN2); g_text(U.s, x + 3, 2, d ? "B" : "A", BG, 1); int w = g_textw(b, 1); if (v->playing) ic(IC_PLAY, x + 151 - w - 7, 6, DCOL(d), BG); g_text(U.s, x + 153 - w, 2, b, TXT, 1); tfit(x + 16, 2, 153 - 30 - w, v->loaded ? t->title : "no track", v->loaded ? TXT : FAINT, 0); } } }
 static void nav(void) {
   const u8 *l = U.page <= PG_MUSIC ? nav_dj : U.page <= PG_SEQ ? nav_play : U.page >= PG_OUT && U.page <= PG_HELP ? nav_set : nav_misc;
   if (btni(1, 212, 42, 28, IC_HOME, NULL, WHT, 0) & EV_TAP) go(PG_HOME);
@@ -93,6 +93,7 @@ void ui_input(const input_t *in) { static u32 prev; static u64 rep; static int l
   U.dt = U.us && in->us > U.us ? mx_clamp((f32)(u32)(in->us - U.us) * 1e-6f, 0.004f, 0.1f) : 1 / 60.0f; U.us = in->us; U.in = *in; eng_read(&U.v); if (!started) start(); U.draw = false;
   for (int i = 0; i < 8; i++) if (echo[i].ttl) echo[i].ttl--;
   for (int d = 0; d < 2; d++) { u32 g = loader_track(d)->generation; if (g != gen[d]) { gen[d] = g; eng_cmd(C_KEYLOCK, d, G.keylock, 0); eng_cmd(C_QUANT, d, G.quant, 0); } }
+  static u32 hot[2][8]; static u64 save_at[2]; for (int d = 0; d < 2; d++) if (U.v.d[d].loaded && memcmp(hot[d], U.v.d[d].hot, sizeof hot[d])) { memcpy(hot[d], U.v.d[d].hot, sizeof hot[d]); save_at[d] = U.us + 1500000; } else if (save_at[d] && U.us > save_at[d]) { save_at[d] = 0; if (U.v.d[d].loaded) loader_save_cues(d); } // changed hot cues go to the SD card
   U.kd = U.kr = in->held & ~prev; U.kheld = in->held; if (U.kd) rep = U.us + 350000; else if (in->held && U.us > rep) { U.kr = in->held; rep = U.us + 55000; } prev = in->held;
   bool t = in->touch; if (t) lost = 0; else if (was && !lost++) t = true; // a resistive screen drops single samples: wait one frame before believing a release
   U.td = t && !was; U.tu = !t && was; was = t; U.px = U.x; U.py = U.y; if (in->touch) { U.x = mx_iclamp(in->tx, 0, 319); U.y = mx_iclamp(in->ty, 0, 239); } if (U.td) { U.x0 = U.px = U.x; U.y0 = U.py = U.y; U.t0 = U.us; if (U.act) let_go(); U.act = 0; }

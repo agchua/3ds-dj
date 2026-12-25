@@ -21,6 +21,14 @@
 #define SUB 32                // control step of the modulated effects
 #define NL 8
 #define HOT inline __attribute__((always_inline))
+#ifdef __arm__
+#define UNROLL(n) _Pragma(#n)
+#define X2 UNROLL(GCC unroll 2) // several rounds at once: a result takes 8 cycles, other work fits in between
+#define X4 UNROLL(GCC unroll 4)
+#else
+#define X2
+#define X4
+#endif
 __attribute__((weak)) const char *const fx_name[FX_COUNT] = { "ECHO", "REVERB", "FLANGER", "PHASER", "CRUSH", "GATE", "ROLL", "NOISE", "RING MOD" };
 
 typedef struct { bool act, kill; f32 g, wet, a, b, send; } inst;               // g = gain of the wet signal now
@@ -50,6 +58,7 @@ static const u16 rv_len[NL] = { 401, 467, 547, 631, 719, 809, 907, 1009 }, ap_le
 static HOT f32 fabs1(f32 x) { return x < 0 ? -x : x; }
 static HOT f32 clip2(f32 x) { f32 a = fabs1(x); if (a <= 1) return x; f32 d = a - 1; a = d >= 2 ? 2 : 1 + d - d * d * 0.25f; return x < 0 ? -a : a; } // straight to 1, bends to 2
 static HOT i16 tape(f32 x) { i32 v = (i32)(x * TAPE); return v > 32767 ? 32767 : v < -32768 ? -32768 : v; } // rounds towards zero: tails end
+static HOT i16 tape2(f32 x) { i32 v = (i32)(x * TAPE); if ((u32)(v + 16384) > 32768u) { i32 a = (v < 0 ? -v : v) - 16384; a = a >= 32768 ? 32767 : 16384 + a - (a * a >> 16); if (a > 32767) a = 32767; v = v < 0 ? -a : a; } return v; } // = tape(clip2(x))
 static HOT f32 herm(f32 a, f32 b, f32 c, f32 d, f32 f) { f32 m = (c - a) * 0.5f, v = b - c, w = m + v, e = w + v + (d - b) * 0.5f; return ((e * f - (w + e)) * f + m) * f + b; }
 static HOT f32 sine(f32 p) { f32 t = p - 0.5f, y = t * (16 * fabs1(t) - 8); return y * (0.775f + 0.225f * fabs1(y)); } // p in 0..1
 static f32 pole(f32 hz) { return 1 - mx_exp2(hz * (-9.0647203f / SR)); }
@@ -71,6 +80,19 @@ static i16 *ring_get(void) {
 static void ring_put(i16 **t) { for (int i = 0; i < NRING; i++) if (ring[i] == *t) ring_used[i] = false; *t = NULL; }
 
 // ------------------------------------------------------------------ the effects: input c->l, c->r, wet signal to c->wl, c->wr. false = nothing left to hear
+static void echo_steady(unit *u, const ctx *c, f32 s, f32 ds, f32 f, f32 df, f32 kl, f32 kh, int *loud) { // the usual case: whole delay time, no change
+  f32 ll = u->ec.lpl, lr = u->ec.lpr, hl = u->ec.hpl, hr = u->ec.hpr; i16 *t = u->ec.t; int w = u->ec.w, r = w - (int)u->ec.d, lo = 0; if (r < 0) r += RING;
+  for (int o = 0; o < BLK;) { // runs that stay below the delay time and the end of the tape
+    int n = BLK - o; if (n > 128) n = 128; if (n > RING - w) n = RING - w; if (n > RING - r) n = RING - r;
+    f32 *wl = c->wl + o, *wr = c->wr + o; const f32 *xl = c->l + o, *xr = c->r + o; const i16 *q = t + 2 * r; i16 *p = t + 2 * w; static f32 a[128], b[128];
+    X4 for (int i = 0; i < n; i++) { a[i] = q[2 * i] * (1 / TAPE) + DN; b[i] = q[2 * i + 1] * (1 / TAPE) + DN; }
+    for (int i = 0; i < n; i++) { ll += kl * (a[i] - ll); lr += kl * (b[i] - lr); hl += kh * (ll - hl); hr += kh * (lr - hr); wl[i] = ll - hl; wr[i] = lr - hr; }
+    X4 for (int i = 0; i < n; i++) { s += ds; f += df; a[i] = xl[i] * s + wl[i] * f; b[i] = xr[i] * s + wr[i] * f; }
+    X2 for (int i = 0; i < n; i++) { int g = tape2(a[i]), h = tape2(b[i]); p[2 * i] = g; p[2 * i + 1] = h; lo |= ((g + 2) | (h + 2)) & ~3; }
+    o += n; if ((w += n) == RING) w = 0; if ((r += n) == RING) r = 0;
+  }
+  u->ec.lpl = ll; u->ec.lpr = lr; u->ec.hpl = hl; u->ec.hpr = hr; u->ec.w = w; *loud = lo;
+}
 static bool fx_echo(unit *u, inst *in, const ctx *c, bool on) {
   if (!u->ec.t) return on;
   f32 bt = u->beats; while (bt * c->spb > RING - 8) bt *= 0.5f;
@@ -80,6 +102,7 @@ static bool fx_echo(unit *u, inst *in, const ctx *c, bool on) {
   f32 fb = in->a * (1.4f - 0.4f * in->a), top = on ? 1 : cur ? 0.85f : 0.7f; if (fb > top) fb = top; // after switching off even an endless echo ends
   f32 f = u->ec.fb, df = (fb - f) * (1.0f / BLK), kl, kh; tone(in->b, 25, 12000, &kl, &kh);
   f32 s = in->send, ds = ((on ? 1 : 0) - s) * (1.0f / BLK), ll = u->ec.lpl, lr = u->ec.lpr, hl = u->ec.hpl, hr = u->ec.hpr; i16 *t = u->ec.t;
+  if (d == T && T >= 128 && T + 2 < val) { u->ec.d = d; echo_steady(u, c, s, ds, f, df, kl, kh, &loud); u->ec.valid = mx_iclamp(val + BLK, 0, RING); goto done; }
   for (int i = 0; i < BLK; i++) {
     f32 e = T - d, yl = 0, yr = 0;
     if (e != 0) { if (fabs1(e) < 0.01f) d = T; else d += mx_clamp(e * (1.0f / 1500), -0.9f, 0.5f); } // the tape changes speed, at most an octave
@@ -96,12 +119,14 @@ static bool fx_echo(unit *u, inst *in, const ctx *c, bool on) {
     ll += kl * (yl - ll) + DN; lr += kl * (yr - lr) + DN; hl += kh * (ll - hl) + DN; hr += kh * (lr - hr) + DN;
     c->wl[i] = yl = ll - hl; c->wr[i] = yr = lr - hr;
     s += ds; f += df;
-    int a = tape(clip2(c->l[i] * s + yl * f)), b = tape(clip2(c->r[i] * s + yr * f)); t[2 * w] = a; t[2 * w + 1] = b;
+    int a = tape2(c->l[i] * s + yl * f), b = tape2(c->r[i] * s + yr * f); t[2 * w] = a; t[2 * w + 1] = b;
     loud |= (a + 2) & ~3; loud |= (b + 2) & ~3;
     if (++w == RING) w = 0;
     if (val < RING) val++;
   }
-  in->send = on ? 1 : 0; u->ec.fb = fb; u->ec.d = d; u->ec.w = w; u->ec.valid = val; u->ec.lpl = ll; u->ec.lpr = lr; u->ec.hpl = hl; u->ec.hpr = hr;
+  u->ec.d = d; u->ec.w = w; u->ec.valid = val; u->ec.lpl = ll; u->ec.lpr = lr; u->ec.hpl = hl; u->ec.hpr = hr;
+done:
+  in->send = on ? 1 : 0; u->ec.fb = fb;
   u->ec.quiet = loud ? 0 : u->ec.quiet + BLK;
   if (on || u->ec.quiet < d + 2 * BLK) return true;
   u->ec.valid = 0; return false;
@@ -120,13 +145,13 @@ static bool fx_reverb(unit *u, inst *in, const ctx *c, bool on) {
   for (int o = 0; o < BLK / 2; o += HN) {
     for (int ch = 0; ch < 2; ch++) {
       const f32 *p = (ch ? c->r : c->l) + 2 * o; f32 a = u->rv.in[ch][0], b = u->rv.in[ch][1], e = s;
-      for (int i = 0; i < HN; i++) { f32 y = p[2 * i] * e, z = p[2 * i + 1] * (e + ds); e += 2 * ds; v[ch][i] = (a + 3 * (b + y) + z) * 0.125f + DN; a = y; b = z; }
+      X2 for (int i = 0; i < HN; i++) { f32 y = p[2 * i] * e, z = p[2 * i + 1] * (e + ds); e += 2 * ds; v[ch][i] = (a + 3 * (b + y) + z) * 0.125f + DN; a = y; b = z; }
       u->rv.in[ch][0] = a; u->rv.in[ch][1] = b;
     }
     s += ds * (2 * HN);
     for (int j = 0; j < 3; j++) {
       f32 *b = u->rv.ap[j], *d = u->rv.ap[j + 3]; int k = u->rv.aw[j], m = u->rv.aw[j + 3], K = ap_len[j], M = ap_len[j + 3];
-      for (int i = 0; i < HN; i++) { f32 p = b[k], q = d[m], y = v[0][i] + 0.6f * p, z = v[1][i] + 0.6f * q; b[k] = y; d[m] = z; v[0][i] = p - 0.6f * y; v[1][i] = q - 0.6f * z; if (++k == K) k = 0; if (++m == M) m = 0; }
+      X2 for (int i = 0; i < HN; i++) { f32 p = b[k], q = d[m], y = v[0][i] + 0.6f * p, z = v[1][i] + 0.6f * q; b[k] = y; d[m] = z; v[0][i] = p - 0.6f * y; v[1][i] = q - 0.6f * z; if (++k == K) k = 0; if (++m == M) m = 0; }
       u->rv.aw[j] = k; u->rv.aw[j + 3] = m;
     }
     f32 ph = u->rv.ph; u->rv.ph += 1.4f * HN / SR; if (u->rv.ph >= 1) u->rv.ph -= 1;
@@ -139,11 +164,11 @@ static bool fx_reverb(unit *u, inst *in, const ctx *c, bool on) {
           int k = (int)a, y = r + k; f32 f = a - k; if (y >= L) y -= L; int z = y + 1 == L ? 0 : y + 1; f32 w = b[y] + (b[z] - b[y]) * f;
           lp += kd * (w - lp); lq += kd * (d[m] - lq); t[j][i] = lp * gj; t[j + 1][i] = lq * gk; gj += dj; gk += dk; if (++r == L) r = 0; if (++m == M) m = 0;
         }
-      } else for (int i = 0; i < HN; i++) { lp += kd * (b[r] - lp); lq += kd * (d[m] - lq); t[j][i] = lp * gj; t[j + 1][i] = lq * gk; gj += dj; gk += dk; if (++r == L) r = 0; if (++m == M) m = 0; }
+      } else X2 for (int i = 0; i < HN; i++) { lp += kd * (b[r] - lp); lq += kd * (d[m] - lq); t[j][i] = lp * gj; t[j + 1][i] = lq * gk; gj += dj; gk += dk; if (++r == L) r = 0; if (++m == M) m = 0; }
       u->rv.lp[j] = lp; u->rv.lp[j + 1] = lq;
     }
     f32 hl = u->rv.hl, hr = u->rv.hr, zl = u->rv.zl, zr = u->rv.zr, *wl = c->wl + 2 * o, *wr = c->wr + 2 * o;
-    for (int i = 0; i < HN; i++) {
+    X2 for (int i = 0; i < HN; i++) {
       f32 a0 = t[0][i], a1 = t[1][i], a2 = t[2][i], a3 = t[3][i], a4 = t[4][i], a5 = t[5][i], a6 = t[6][i], a7 = t[7][i], b0, b1, b2, b3, b4, b5, b6, b7, p = v[0][i], q = v[1][i];
       b0 = a0 + a1; b1 = a0 - a1; b2 = a2 + a3; b3 = a2 - a3; b4 = a4 + a5; b5 = a4 - a5; b6 = a6 + a7; b7 = a6 - a7;
       a0 = b0 + b2; a2 = b0 - b2; a1 = b1 + b3; a3 = b1 - b3; a4 = b4 + b6; a6 = b4 - b6; a5 = b5 + b7; a7 = b5 - b7;
@@ -394,7 +419,7 @@ void fx_run(int k, f32 *l, f32 *r, f32 bpm, double beat) {
     gt = in->kill ? 0 : run || tail ? in->wet : t == FX_NOISE && in->g > 1e-4f ? in->g * 0.8f : 0;
     memset(wl, 0, sizeof wl); memset(wr, 0, sizeof wr);
     bool alive = fn[t](u, in, &c, run); f32 g = in->g, dg = (gt - g) * (1.0f / BLK);
-    for (int i = 0; i < BLK; i++) { g += dg; l[i] += wl[i] * g; r[i] += wr[i] * g; }
+    X4 for (int i = 0; i < BLK; i++) { g += dg; l[i] += wl[i] * g; r[i] += wr[i] * g; }
     in->g = gt; in->act = tail ? alive && !in->kill : alive || gt > 0;
   }
 }

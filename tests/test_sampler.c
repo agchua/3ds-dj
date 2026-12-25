@@ -127,7 +127,7 @@ static void t_click(void) { // a slow loud wave: any jump in the output shows up
   for (int k = 0; k < 48; k++) { smp_cmd(C_PAD_MODE, 1, SMP_PITCH, k - 23.7f); run_blocks(60); w = fmaxf(w, fmaxf(step_max(out, 60 * BLK), step_max(outr, 60 * BLK))); }
   smp_pad(1, 1, 0); run_blocks(3); OK(w < 0.09f && !used(), "stereo loop with mismatched ends at 48 pitches: largest step %.4f", w);
   // the attack alone
-  smp_cmd(C_PANIC, 0, 0, 0); run_blocks(3); smp_cmd(C_PAD_MODE, 0, SMP_LEVEL, 1); smp_cmd(C_PAD_MODE, 0, SMP_PAN, 0); smp_cmd(C_PAD_MODE, 0, SMP_PITCH, 0); smp_cmd(C_PAD_MODE, 0, LOOP, 0); smp_pad(0, 1, 7); run_blocks(200); f32 s = step_max(out, 200 * BLK); smp_pad(0, 1, 9); run_blocks(3); f32 e = step_max(out, 3 * BLK);
+  smp_cmd(C_PANIC, 0, 0, 0); run_blocks(3); smp_cmd(C_PAD_MODE, 0, SMP_LEVEL, 1); smp_cmd(C_PAD_MODE, 0, SMP_PAN, 0); smp_cmd(C_PAD_MODE, 0, SMP_PITCH, 0); smp_cmd(C_PAD_MODE, 0, LOOP, 0); smp_pad(0, 1, 7); run_blocks(200); f32 s = step_max(out, 200 * BLK); smp_pad(0, 1, 0); run_blocks(3); f32 e = step_max(out, 3 * BLK);
   OK(s < 0.09f && e < 0.02f && !used(), "one voice: largest step %.4f during start and mismatched loop ends, %.4f at the stop", s, e);
 }
 static void t_slice(void) {
@@ -152,6 +152,30 @@ static void t_record(void) {
   int files = nfs; smp_init(); int got = smp_load_dir("sdmc:/s"); bool ok = got == 4 && files == 4; for (int p = 4; p < 7; p++) ok &= pads[p].buf >= 0 && pads[p].len * pads[p].ch == len[p] && !memcmp(keep[p], pool + bufs[pads[p].buf].off, len[p] * 2);
   OK(ok && pads[0].buf >= 0, "saved %d recordings as WAV, loaded %d again bit exact, kit on the other pads", files, got);
   fail_io = 1; smp_cmd(C_PAD_GRAB, 6, 0, 1); settle(); bool idle = save.state == 0; fail_io = 2; smp_cmd(C_PAD_GRAB, 6, 0, 1); settle(); fail_io = 0; check_pool(); OK(idle && save.state == 0 && pads[6].len == 15000, "files that cannot be opened or written do not disturb the pad");
+}
+static void fill_pool(int from) { for (int p = from; p < NPAD; p++) { u32 g = pool_free(); if (g < 4 * MINLEN) break; if (g > 400000) g = 400000; int b = buf_alloc(g & ~1u, 2); if (b < 0) break; pad_set(p, b, 0, bufs[b].len, 1); unref(b); } }
+static void t_review(void) { // faults found in review
+  fresh(); give(0, 3000, 1); eng_view v; memset(&v, 0, sizeof v); smp_pad(0, 1, 0); int most = 0; // the engine passes the same view every block and adds the synth's voices behind smp_view
+  for (int i = 0; i < 200; i++) { if (i % 20 == 0) smp_pad(0, 1, 0); smp_render(L, R); smp_view(&v); if (v.voices > most) most = v.voices; v.voices += 3; }
+  OK(most <= 2, "view: voices do not add up from block to block, at most %d", most);
+  fresh(); give(0, 20000, 1); for (int i = 0; i < 20000; i++) pool[bufs[pads[0].buf].off + i] = 16000; smp_cmd(C_PAD_MODE, 0, GATE, 0); f32 pk = 0;
+  smp_pad(0, 1, 0); smp_pad(0, 0, 0); run_blocks(6); for (int i = 0; i < 6 * BLK; i++) pk = fmaxf(pk, out[i]); OK(pk > 0.4f && !used(), "gate: a tap shorter than one block still sounds, peak %.2f, and ends", pk);
+  smp_cmd(C_PAD_MODE, 0, LOOP, 0); smp_pad(0, 1, 0); run_blocks(3); smp_pad(0, 1, 77); run_blocks(3); int on = 0; for (int i = 0; i < NVOICE; i++) on += live(&vs[i]); OK(on == 1, "loop: a hit inside the block can only come from the sequencer and starts it again");
+  fresh(); give(2, 900, 1); smp_cmd(C_PAD_SLICE, 2, 16, 0); int full = 0; for (int i = 0; i < NPAD; i++) full += pads[i].buf >= 0; check_pool(); OK(full == 14 && pads[2].buf >= 0, "a sample of 900 frames gives %d slices instead of 16 empty pads", full);
+  smp_cmd(C_PAD_SLICE, 2, 0, 0); OK(pads[1].start == 64, "slice count 0 does nothing");
+  fresh(); i16 *x = give(0, 4 * SR, 2); memset(x, 0, 4 * SR * 4); for (int h = 1; h < 4; h++) for (int i = 0; i < 6000; i++) x[2 * (h * 30000 + i) + 1] = (i16)(15000 * expf(-i / 1500.0f) * mx_randf(&rs));
+  smp_cmd(C_PAD_SLICE, 0, 4 | SMP_TRANSIENT, 0); settle(); OK(pads[3].buf >= 0 && abs((int)pads[1].start - 30000) < 60 && abs((int)pads[3].start - 90000) < 60, "transients on the right channel alone are found");
+  // full pool: the pad's own sound makes room even while it plays; if that cannot help, it stays
+  fresh(); give(0, 60000, 1); smp_cmd(C_PAD_MODE, 0, LOOP, 0); fill_pool(1); smp_pad(0, 1, 0); run_blocks(3); smp_cmd(C_PAD_GRAB, 0, 0, 2); run_blocks(9); check_pool(); OK(pads[0].len == 30000, "grab onto a sounding pad with a full pool: %u frames", pads[0].len);
+  fresh(); give(0, 60000, 1); fill_pool(1); smp_pad(0, 1, 0); run_blocks(3); smp_cmd(C_MIC_REC, 0, 1, 0); smp_cmd(C_MIC_REC, 0, 0, 0); run_blocks(9); OK(!rec[0].state && !rec[1].state && pads[0].len == 60000, "a recording stopped before its memory was free does not start late");
+  fresh(); give(0, 100, 1); fill_pool(1); smp_cmd(C_PAD_GRAB, 0, 0, 4); run_blocks(9); check_pool(); OK(pads[0].len == 100, "grab without any room: the pad keeps its sound");
+  fresh(); smp_load_dir("sdmc:/s"); static i16 m[2 * BLK]; for (int i = 0; i < 2 * BLK; i++) m[i] = 1000;
+  smp_cmd(C_RESAMPLE, 5, 1, 0); int k = 0; for (; k < 9000 && rec[1].state == 1; k++) smp_master(m, BLK); OK(pads[5].len == 32 * SR && pads[5].ch == 2, "master take: up to %.1f s in stereo", (double)pads[5].len / SR); settle(); check_pool();
+  fresh(); give(0, 5000, 1); smp_cmd(C_PAD_MODE, 0, SMP_PITCH, 3); smp_cmd(C_PAD_MODE, 0, SMP_PITCH, NAN); smp_cmd(C_PAD_MODE, 0, SMP_PAN, NAN); smp_cmd(C_PAD_MODE, 0, SMP_LEVEL, NAN); OK(pads[0].pitch == 3 && pads[0].pan == 0 && pads[0].level == 1, "NaN leaves pitch, pan and level alone");
+  fresh(); for (int i = 0; i < 2000; i++) sig[i] = i == 500 ? NAN : 0; fs_put("sdmc:/s/1.wav", wavbuf, mk_wav(wavbuf, 3, 1, SR, 32, sig, 2000)); smp_load_dir("sdmc:/s"); int big = 0; for (u32 i = 0; i < pads[0].len; i++) big = abs(pool[bufs[pads[0].buf].off + i]) > big ? abs(pool[bufs[pads[0].buf].off + i]) : big; OK(pads[0].len == 2000 && big == 0, "NaN in a float WAV is silence, not a full scale click");
+  // loop wrap at extreme speed right after a pitch change, and a pool that is smaller than wanted
+  static u8 small[5 << 20]; i16 *op = pool; u32 on_ = pool_n; pool = NULL; arena_init(small, sizeof small); smp_init(); u32 got = pool_n * 2, rest = arena_left(); int kitn = smp_load_dir("sdmc:/none"); full = 0; for (int i = 0; i < NPAD; i++) full += pads[i].buf >= 0; check_pool();
+  OK(got > (4u << 20) && rest >= 600 * 1024 && !kitn && full == 16, "5 MB arena: pool %u KB, %u KB left for the user interface", got / 1024, rest / 1024); pool = op; pool_n = on_; smp_init();
 }
 static void t_stress(void) {
   fresh(); smp_load_dir("sdmc:/s"); static i16 m[2 * BLK]; f32 top = 0; int live_max = 0, i, fin = 1; u32 low = pool_n; 
@@ -183,7 +207,7 @@ static void t_speed(void) { // host time only, as a warning against accidents
   clock_t t = clock(); for (int i = 0; i < 20000; i++) smp_render(L, R); double ns = 1e9 * (clock() - t) / CLOCKS_PER_SEC / 20000 / BLK; int n = 0; for (int i = 0; i < NVOICE; i++) n += live(&vs[i]); OK(n == 12 && ns < 1000, "12 stereo loops with pitch: %.0f ns per frame on this PC", ns);
 }
 int main(int c, char **v) {
-  static u8 mem[6 * 1024 * 1024 + 4096]; arena_init(mem, sizeof mem);
-  t_kit(c > 1 ? v[1] : NULL); t_wav(); t_modes(); t_click(); t_slice(); t_record(); t_stress(); t_speed();
+  static u8 mem[7 * 1024 * 1024]; arena_init(mem, sizeof mem);
+  t_kit(c > 1 ? v[1] : NULL); t_wav(); t_modes(); t_click(); t_slice(); t_record(); t_review(); t_stress(); t_speed();
   printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
 }

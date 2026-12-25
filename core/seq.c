@@ -2,10 +2,12 @@
 // Time: steps are placed on the beat clock (counter `next` = first step not played yet, so none plays twice or gets lost);
 // ends of notes and ratchets are counted in frames, so notes end even when the clock stops, jumps or runs backwards.
 #include "seq.h"
+#include "sampler.h"
 enum { NTRK = 5, L_DRUM = 3, L_PAD = 19, NLANE = 35, NCELL = 3 * NPAT * NSTEP + 2 * NPAT * NSTEP * 16, NHELD = 12 };
 #define NEVER 1e18
 #define JUMP 0.2          // beats: a larger change of the clock between two blocks is a jump
 #define LATE 0.02         // beats: after a jump a step this late still plays
+#define SLOW (20.0 / 60 / SR) // beats per frame: below 20 bpm the clock counts as creeping to a stop. Lengths in frames then stay finite
 #define GAP 0.09          // beats: after a jump two steps are at least this far apart
 typedef struct { seq_cell c[NCELL]; u8 len[NTRK][NPAT]; } song_t;
 typedef struct { double hit, off, iv, gate, df; f32 vel; i32 skip, rk; u8 left, on, wait, nn, note[4], rh, rkey; } lane_t; // hit, off: frames from the start of the block
@@ -20,12 +22,12 @@ static const double arp_rate[7] = { 0.25, 0.5, 1 / 3.0, 0.25, 1 / 6.0, 0.125, 1 
 static song_t *volatile S; static song_t *spare;
 static lane_t La[NLANE]; static held_t held[3][NHELD]; static u8 nheld[3]; static u8 cnt[3][128]; static arp_t ar[3];
 static u8 cur[NTRK], want[NTRK], waited[NTRK]; static i32 org[NTRK];
-static bool run, rec, seat_req; static u8 scale, root; static f32 sw_want; static double sw;
+static u16 loops; static bool moving; static bool run, rec, seat_req; static u8 scale, root; static f32 sw_want; static double sw;
 static i32 next, bar; static double last_end, since, vend, vbpf; static u32 rng;
 
 static i32 fl(double x) { i32 i = (i32)x; return i > x ? i - 1 : i; }
 static int md(i32 a, int m) { int r = a % m; return r < 0 ? r + m : r; }
-static int frame(double f) { if (f <= 0) return 0; i32 i = (i32)f; return f - i > 1e-3 ? i + 1 : i; } // first frame at or after the event
+static int frame(double f) { if (f <= 0) return 0; i32 i = (i32)f; i += f - i > 1e-3; return i < BLK ? i : BLK - 1; } // first frame at or after the event
 static double st(i32 k) { return (k + (k & 1 ? sw : 0)) * 0.25; }
 static int lane(int part, int v) { return part < 3 ? part : (part == 3 ? L_DRUM : L_PAD) + v; }
 static int voices(int part) { return part < 3 ? 1 : 16; }
@@ -60,12 +62,16 @@ static void release(int li, int o) {
 static void strike(int li, f32 vel, int o) { // plays l->note
   lane_t *l = &La[li]; l->on = 1; l->wait = 0;
   if (li < 3) for (int i = 0; i < l->nn; i++) send_on(li, l->note[i], vel, o);
-  else if (li < L_PAD) out(3, li - L_DRUM, vel, o); else smp_pad(li - L_PAD, vel, o);
+  else if (li < L_PAD) out(3, li - L_DRUM, vel, o); else { loops |= 1u << (li - L_PAD); smp_pad(li - L_PAD, vel, o + SMP_SEQ); }
+}
+static void loops_off(u32 mask) { // looped pads ignore a release; a second press stops one that sounds
+  static eng_view v; smp_view(&v); loops &= ~mask;
+  for (int i = 0; i < NPAD; i++) if ((mask & v.pad_on) >> i & 1 && v.pad_mode[i] == 2) smp_pad(i, 1, 0);
 }
 static void lanes_off(int part, int o) { for (int v = 0; v < voices(part); v++) { lane_t *l = &La[lane(part, v)]; l->left = 0; l->rh = 0; release(lane(part, v), o); } }
 static void live_off(int p, int i) { held_t h = held[p][i]; for (int j = i + 1; j < nheld[p]; j++) held[p][j - 1] = held[p][j]; nheld[p]--; for (int j = 0; j < h.n; j++) send_off(p, h.sent[j], 0); }
 static void arp_off(int p, int o) { if (ar[p].on) { ar[p].on = 0; send_off(p, ar[p].cur, o); } }
-static void part_off(int part) { lanes_off(part, 0); if (part < 3) { while (nheld[part]) live_off(part, 0); arp_off(part, 0); } }
+static void part_off(int part) { lanes_off(part, 0); if (part < 3) { while (nheld[part]) live_off(part, 0); arp_off(part, 0); } else if (part == 4) loops_off(0xFFFF); }
 
 // ---------------------------------------------------------------- cells
 static seq_cell mk(int part, int note, f32 vel, int hits, int chance, bool acc, bool link, int chd) {
@@ -79,19 +85,23 @@ static f32 cell_vel(int part, seq_cell c) {
   f32 v = c.start ? (c.start - 1) * 0.005f : part < 3 ? 0.6f : 0.75f; if (c.trig & 2) v += 0.25f;
   return mx_clamp(v, 0.02f, 1);
 }
-static void write_cell(int part, int s, int v, seq_cell c) { // also cuts what is left of a longer note that was there
-  *cell(S, part, cur[part], s, v) = c;
-  while (++s < plen(part)) { seq_cell *h = cell(S, part, cur[part], s, v); if ((h->trig & 129) != 128) break; *h = (seq_cell){0}; }
+static void write_in(int part, int pat, int s, int v, seq_cell c) { // also cuts what is left of a longer note that was there
+  *cell(S, part, pat, s, v) = c;
+  while (++s < S->len[part][pat]) { seq_cell *h = cell(S, part, pat, s, v); if ((h->trig & 129) != 128) break; *h = (seq_cell){0}; }
 }
+static void write_cell(int part, int s, int v, seq_cell c) { write_in(part, cur[part], s, v, c); }
 static void clear_pat(int part, int pat) { memset(cell(S, part, pat, 0, 0), 0, (u32)(NSTEP * voices(part)) * sizeof(seq_cell)); }
 
 // ---------------------------------------------------------------- live recording
+static bool turns(int part, i32 k) { return want[part] != cur[part] && (!(k & 15) || k >> 4 != bar || (waited[part] >= 32 && !(k & 3))); } // new bar, or a loop that never reaches one
+static void rec_stop(int part) { for (int v = 0; v < voices(part); v++) La[lane(part, v)].rh = 0; }
 static void rec_note(int part, int v, int note, f32 vel, int chd, double b, int key) { // key < 0: length is not recorded
   if (!run || !rec || seat_req) return;
   i32 k = fl(b * 4); while (st(k) > b) k--; while (st(k + 1) <= b) k++;
   if (st(k + 1) - b < b - st(k)) k++;
   lane_t *l = &La[lane(part, v)];
-  write_cell(part, md(k - org[part], plen(part)), v, mk(part, note, vel, 1, 7, false, false, chd));
+  bool t = k >= next && turns(part, k); int pat = t ? want[part] : cur[part]; // a little early for the first step of the next pattern
+  write_in(part, pat, md(k - (t ? k & ~15 : org[part]), S->len[part][pat]), v, mk(part, note, vel, 1, 7, false, false, chd));
   if (k >= next) l->skip = k; // it sounds now, so not again when the step comes
   l->rk = k; l->rh = key >= 0; l->rkey = key;
 }
@@ -116,14 +126,15 @@ static void arp_tick(int p, double f, double b) {
     case 4: x = (mx_rand(&rng) >> 8) % L; if (L > 1 && x == a->last) x = (x + 1) % L; break; default: x %= L; }
   a->last = x; int n = q[x % h]->note + 12 * (x / h); while (n > 127) n -= 12;
   arp_off(p, o); a->cur = n; a->on = 1; send_on(p, n, q[x % h]->vel, o);
-  a->off = f + 0.6 * arp_rate[a->rate] / vbpf; a->age = 0; rec_note(p, 0, n, q[x % h]->vel, 0, b, -1);
+  a->off = f + 0.6 * arp_rate[a->rate] / vbpf; a->age = 0; if (moving) rec_note(p, 0, n, q[x % h]->vel, 0, b, -1);
 }
 
 void seq_live(int part, int note, f32 vel) {
   if (!S || part < 0 || part >= NTRK || note < 0 || note > 127) return;
+  if (!(vel > 0)) vel = 0; else if (vel > 1) vel = 1;
   if (part >= 3) {
     note &= 15; int li = lane(part, note);
-    if (vel > 0) { release(li, 0); La[li].left = 0; }
+    if (vel > 0) { release(li, 0); La[li].left = 0; if (part == 4) loops &= ~(1u << note); }
     if (part == 3) { if (vel > 0) out(3, note, vel, 0); else midi_note(3, note, 0, 0); } else smp_pad(note, vel > 0 ? vel : 0, 0);
     if (vel > 0) rec_note(part, note, 0, vel, 0, last_end, part == 4 ? note : -1); else rec_end(part, note, note);
     return;
@@ -141,7 +152,6 @@ void seq_live(int part, int note, f32 vel) {
 }
 
 // ---------------------------------------------------------------- steps
-static bool turns(int part, i32 k) { return want[part] != cur[part] && (!(k & 15) || k >> 4 != bar || (waited[part] >= 32 && !(k & 3))); } // new bar, or a loop that never reaches one
 static seq_cell cell_at(int part, int v, i32 k) { bool t = turns(part, k); int p = t ? want[part] : cur[part]; return *cell(S, part, p, md(k - (t ? k & ~15 : org[part]), S->len[part][p]), v); }
 static void step_lane(int part, int v, i32 k, double f, double df) { // df = frames until the next step
   int li = lane(part, v), o = frame(f); lane_t *l = &La[li]; seq_cell c = *cell(S, part, cur[part], md(k - org[part], plen(part)), v);
@@ -162,10 +172,10 @@ static void step_lane(int part, int v, i32 k, double f, double df) { // df = fra
 }
 static void step_all(i32 k, double f, double bpf) {
   if (!(k & 1)) sw = (double)sw_want; // swing changes only between pairs of steps
-  double df = (1 + (k & 1 ? -sw : sw)) * 0.25 / bpf;
+  double df = (1 + (k & 1 ? -sw : sw)) * 0.25 / (bpf > SLOW ? bpf : SLOW);
   for (int p = 0; p < NTRK; p++) {
     if (rec) for (int v = 0; v < voices(p); v++) if (La[lane(p, v)].rh) rec_hold(p, v, k - 1);
-    if (turns(p, k)) { cur[p] = want[p]; org[p] = k & ~15; for (int v = 0; v < voices(p); v++) La[lane(p, v)].rh = 0; }
+    if (turns(p, k)) { cur[p] = want[p]; org[p] = k & ~15; for (int v = 0; v < voices(p); v++) if (La[lane(p, v)].rk != k) La[lane(p, v)].rh = 0; }
     if (want[p] == cur[p]) waited[p] = 0; else if (waited[p] < 255) waited[p]++;
     for (int v = 0; v < voices(p); v++) step_lane(p, v, k, f, df);
   }
@@ -185,8 +195,9 @@ void seq_run(double b0, double bpf, int n) {
     if (seat_req || d > JUMP || d < -JUMP || b0 - st(next) > 0.26) { seat(b0, LATE); if (seat_req) bar = next >> 4; seat_req = false; }
     else if (st(next - 1) - b0 > 0.25) seat(b0, 0); // ran backwards for more than a step: play it again on the way forward
   }
-  double ab = fwd ? b0 : vend; if (fwd) vbpf = bpf; d = ab - vend; // the arpeggiator goes on at the last tempo when the clock stands
+  moving = bpf > SLOW; double ab = moving ? b0 : vend; if (moving) vbpf = bpf; d = ab - vend; // the arpeggiator goes on at the last tempo when the clock stands
   if (d > 0.02 || d < -0.02) for (int p = 0; p < 3; p++) { arp_t *a = &ar[p]; arp_seat(a, ab, LATE); if (at(a, a->m) - ab + a->age < 0.4 * arp_rate[a->rate]) a->m++; }
+  for (int p = 0; p < 3; p++) if (nheld[p]) { arp_t *a = &ar[p]; double w = at(a, a->m) - ab; if (w < -1 || w > 2.5) arp_seat(a, ab, LATE); } // the rate has changed under it (song loaded)
   for (;;) { // all events of this block in order; at the same time ends come first
     double t = n - 1 + 1e-3, x; int kind = 0, who = 0;
     #define EV(k, w, time) if ((x = (time)) <= t && (!kind || x < t)) { t = x; kind = k; who = w; }
@@ -216,7 +227,7 @@ void seq_run(double b0, double bpf, int n) {
 enum { KK, SN, RS, CP, CH, OH, LT, MT, HT, CR, RD, CB, CL, SH, CG, ZP }; // drum voices in the order of synth.c
 static f32 rnd01(u32 *r) { return (mx_rand(r) >> 8) * (1 / 16777216.0f); }
 static void euclid(int part, int v, int note, int hits, int rot) {
-  int len = plen(part); hits = mx_iclamp(hits, 0, len);
+  int len = plen(part); hits = mx_iclamp(hits, 0, len); if (!note) note = 60;
   for (int s = 0; s < NSTEP; s++) *cell(S, part, cur[part], s, v) = s < len && ((s + rot) * hits) % len < hits ? mk(part, note, s ? 0.7f : 0.85f, 1, 7, false, false, 0) : (seq_cell){ 0 };
 }
 static void rput(int part, int s, int v, int note, f32 vel, int hits, int chance, bool acc, bool link, int chd) { if (s < plen(part)) *cell(S, part, cur[part], s, v) = mk(part, note, vel, hits, chance, acc, link, chd); }
@@ -288,7 +299,7 @@ static const note_line fnote[] = {
   {11,0,2,"... ... A3. ... ... ... A3^ ... ... ... A3. A3. ... ... A3^ ... ... ... F3M ... ... ... F3M ... ... ... G3. G3. ... ... G3^ ... "}, {11,1,0,"A4. ... C5. ... E5. ~~~ ... D5. ... C5. ... ... A4. ... G4. ... "}, {11,2,0,"A1. ... A2. ... A1. ... A2. A1. A1. ... A2. ... G1. ... G2. ... F1. ... F2. ... F1. ... F2. F1. G1. ... G2. ... G1. ... a1. B1. "},
 };
 static void factory(int part, int src, int dst) { // src 0..11 -> pattern dst of the same part
-  if (src < 0 || src > 11) return;
+  if (src < 0 || src > 11 || part > 3) return; // pads have none: nobody knows what is on them
   clear_pat(part, dst); S->len[part][dst] = 16;
   if (part == 3) {
     const int nd = sizeof fdrum / sizeof *fdrum;
@@ -314,7 +325,7 @@ void seq_init(void) {
   memset(S, 0, sizeof *S); memset(La, 0, sizeof La); memset(cnt, 0, sizeof cnt); memset(nheld, 0, sizeof nheld); memset(ar, 0, sizeof ar); memset(waited, 0, sizeof waited);
   for (int i = 0; i < NLANE; i++) La[i].skip = INT32_MIN;
   for (int p = 0; p < NTRK; p++) { cur[p] = want[p] = 0; org[p] = 0; for (int i = 0; i < NPAT; i++) { S->len[p][i] = 16; if (i < 12) factory(p, i, i); } }
-  run = rec = false; seat_req = true; scale = root = 0; sw = 0; sw_want = 0; next = bar = 0; last_end = vend = 0; since = 100; vbpf = 2.0 / SR; rng = 0x1234567;
+  loops = 0; moving = false; run = rec = false; seat_req = true; scale = root = 0; sw = 0; sw_want = 0; next = bar = 0; last_end = vend = 0; since = 100; vbpf = 2.0 / SR; rng = 0x1234567;
   for (int p = 0; p < 3; p++) ar[p].age = 100;
 }
 void seq_cmd(int op, int a, int b, f32 f) {
@@ -329,7 +340,7 @@ void seq_cmd(int op, int a, int b, f32 f) {
         if (now != was) { arp_off(a, 0); while (nheld[a]) live_off(a, 0); } // keys that are still down do not change sides
         q->mode = s > 5 ? 0 : s; q->rate = mx_iclamp(b >> 8 & 255, 0, 6); q->oct = b >> 16 & 3; arp_seat(q, vend, 0); q->now = 0; } break;
     case C_SCALE: root = md(a, 12); scale = b & 7; break;
-    case C_SEQ_RUN: { bool r = b == 2 ? !run : b != 0; if (r == run) break; run = r; if (r) { seat_req = true; since = 100; for (int p = 0; p < NTRK; p++) { cur[p] = want[p]; org[p] = 0; } } else for (int p = 0; p < NTRK; p++) lanes_off(p, 0); } break;
+    case C_SEQ_RUN: { bool r = b == 2 ? !run : b != 0; if (r == run) break; run = r; if (r) { seat_req = true; since = 100; for (int p = 0; p < NTRK; p++) { cur[p] = want[p]; org[p] = 0; } } else { for (int p = 0; p < NTRK; p++) { lanes_off(p, 0); cur[p] = want[p]; } loops_off(loops); } } break;
     case C_SEQ_REC: rec = b == 2 ? !rec : b != 0; if (!rec) for (int i = 0; i < NLANE; i++) La[i].rh = 0; break;
     case C_SEQ_PAT: if (part && b >= 0 && b < NPAT) { want[a] = b; waited[a] = 0; if (!run) cur[a] = b; } break;
     case C_SEQ_LEN: if (part) S->len[a][cur[a]] = mx_iclamp(b, 1, NSTEP); break;
@@ -342,7 +353,7 @@ void seq_cmd(int op, int a, int b, f32 f) {
         *c = m; } break;
     case C_SEQ_CELL: if (part && s < NSTEP) { seq_cell *c = cell(S, a, cur[a], s, a < 3 ? 0 : b >> 8 & 15); int h = mx_iclamp(b >> 16 & 15, 1, 4);
         c->trig = (c->trig & 1) | (b >> 24 & 1) << 1 | (h - 1) << 2 | (b >> 20 & 7) << 4 | (b >> 25 & 1) << 7; } break;
-    case C_SEQ_CLEAR: if (part) { int x = b >> 8 & 255, v = b >> 16 & 127;
+    case C_SEQ_CLEAR: if (part) { rec_stop(a); int x = b >> 8 & 255, v = b >> 16 & 127;
         if (s == 0) clear_pat(a, cur[a]); else if (s == 1) euclid(a, a < 3 ? 0 : v & 15, v, x, b >> 24 & 31); else if (s == 2) random_pat(a, (u32)b >> 8 & 0xFFFF, f);
         else if (s == 3) factory(a, x, cur[a]); else if (s == 4 && x < NPAT && x != cur[a]) { memcpy(cell(S, a, cur[a], 0, 0), cell(S, a, x, 0, 0), (u32)(NSTEP * voices(a)) * sizeof(seq_cell)); S->len[a][cur[a]] = S->len[a][x]; } } break;
   }
@@ -411,6 +422,7 @@ int seq_load(const char *path) {
   if (s.bad || s.off != s.size || ~s.crc != h.crc || set[0] > 120 || set[1] > 7 || set[2] > 11) return -2;
   for (int i = 0; i < NTRK; i++) if (set[3 + i] >= NPAT) return -2;
   for (int i = 0; i < 9; i += 3) if (set[8 + i] > 5 || set[9 + i] > 6 || set[10 + i] > 3) return -2;
+  for (int i = 0; i < NLANE; i++) La[i].rh = 0;
   spare = S; hal_dmb(); S = g; // the audio thread sees either the old song or the new one, complete
   sw_want = set[0] * 0.005f; scale = set[1]; root = set[2];
   for (int p = 0; p < NTRK; p++) { want[p] = set[3 + p]; if (!run) cur[p] = want[p]; }

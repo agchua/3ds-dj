@@ -1,5 +1,6 @@
 // Test of core/mp3.c against ffmpeg.   python tools/cc.py mp3t.exe tests/test_mp3.c -- [path of ffmpeg]
 // 1 tables complete  2 LAME streams of generated sound  3 own random streams with everything LAME never writes (mixed blocks, intensity, odd tables, CRC)
+//   (-DDETAIL: only these, with a list of the wrong granules)
 // 4 damaged data in front of a guard page, under the undefined-behaviour checks.   Files go to build/mp3t.
 #define MP3_TAP
 #include "../core/mp3.c"
@@ -11,9 +12,6 @@
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, size_t, unsigned long, unsigned long);
 __declspec(dllimport) int __stdcall VirtualProtect(void *, size_t, unsigned long, unsigned long *);
 int _mkdir(const char *);
-#ifndef STUFF
-#define STUFF 40
-#endif
 static int bad; static u32 seed = 12345; static char ff[512];
 #define CHECK(c, ...) do { if (!(c)) { bad++; printf("  FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 static u32 rnd(u32 n) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed % n; }
@@ -74,7 +72,7 @@ static void compare(const char *name, const char *mp3) {
 }
 
 // ------------------------------------------------------------------ generated sound: tones, sweep, noise, drums
-static void lame(const char *name, int rate, int nch, const char *opt) {
+__attribute__((unused)) static void lame(const char *name, int rate, int nch, const char *opt) {
   int n = rate * 3, q = n / 4; f32 *x = calloc((size_t)(n * nch), 4); double ph = 0; f32 env = 0, thump = 0, lp = 0;
   for (int i = 0; i < n; i++) {
     double t = (double)i / rate; f32 l, r;
@@ -95,7 +93,7 @@ static void lame(const char *name, int rate, int nch, const char *opt) {
 typedef struct { u8 b[4096]; u32 n; } bw;
 static void put(bw *w, u32 v, int n) { while (n--) { if (v >> n & 1) w->b[w->n >> 3] |= (u8)(0x80 >> (w->n & 7)); w->n++; } }
 static void synth_stream(const char *path, int ver, int sr, int br, int mode, int ext, int crc, int features /*1 short 2 mixed 4 scfsi*/, int frames) {
-  FILE *f = fopen(path, "wb"); static mp3_t dummy; mp3_init(&dummy);
+  FILE *f = fopen(path, "wb"); static mp3_t dummy; int last[2] = {0, 0}; mp3_init(&dummy);
   for (int fr = 0; fr < frames; fr++) {
     bw o = {0}, md = {0}, sd = {0}; hdr h; int pad = (int)rnd(2);
     put(&o, 0x7FF, 11); put(&o, (u32)ver, 2); put(&o, 1, 2); put(&o, !crc, 1); put(&o, (u32)br, 4); put(&o, (u32)sr, 2); put(&o, (u32)pad, 1); put(&o, 0, 1); put(&o, (u32)mode, 2); put(&o, (u32)ext, 2); put(&o, 0, 4);
@@ -103,13 +101,18 @@ static void synth_stream(const char *path, int ver, int sr, int br, int mode, in
     int ng = h.lsf ? 1 : 2, budget = (h.bytes - 4 - 2 * crc - h.side) * 8 / (ng * h.nch); gran g[2][2]; memset(g, 0, sizeof g); u32 sc[2] = {0, 0}; h.mode_ext = mode == 1 ? ext : 0;
     for (int gr = 0; gr < ng; gr++) for (int c = 0; c < h.nch; c++) {
       gran *q = &g[gr][c]; u32 at = md.n, stop = at + (u32)budget;
-      if (features & 1 && rnd(3)) { q->wsf = 1; q->bt = (u8)(1 + rnd(3)); if (features & 2) q->mixed = (u8)rnd(2); for (int i = 0; i < 3; i++) q->sbg[i] = (u8)(rnd(3) ? rnd(3) : 0); }
+      // only the legal order long - start - short.. - stop, mixed or not all the way: ffmpeg drops overlap that would be zero in legal streams
+      int was = last[c] & 3; q->bt = !(features & 1) ? 0 : was == 1 || was == 2 ? (rnd(3) ? 2 : 3) : (u8)(rnd(3) != 0);
+      if (was == 1 && q->bt == 3) q->bt = 2;
+      if (q->bt) { q->wsf = 1; q->mixed = q->bt == 1 ? (features & 2 && rnd(2)) : last[c] >> 2; }
+      last[c] = q->bt | q->mixed << 2;
+      if (q->wsf) { for (int i = 0; i < 3; i++) q->sbg[i] = (u8)(rnd(3) ? rnd(3) : 0); }
       q->sfc = (u16)rnd(h.lsf ? 512 : 16); q->pre = !h.lsf && !rnd(4); q->scale = (u8)rnd(2); q->c1 = (u8)rnd(2); q->r0 = (u8)rnd(12); q->r1 = (u8)rnd(8); q->gg = 200;
       if (gr == 1 && features & 4 && q->bt != 2 && g[0][c].bt != 2) sc[c] = rnd(16);
       // scale factors are random bits; the decoder's own function tells how many are used
       u32 end = scale_factors(&dummy, &h, q, c, gr, sc[c], md.b, md.n); while (md.n < end) put(&md, rnd(2), 1);
-      if (h.lsf && c == 1 && h.mode_ext & 1) { // ffmpeg does not know "no position" of MPEG-2: use position 0 everywhere when it occurs
-        bool none = false; memset(dummy.pos, 0, sizeof dummy.pos); scale_factors(&dummy, &h, q, c, gr, sc[c], md.b, at); for (int i = 0; i < 40; i++) none |= dummy.pos[1][i] == 255;
+      if (h.lsf && c == 1 && h.mode_ext & 1) { // ffmpeg ignores positions above 15 and does not know "no position" of MPEG-2: use 0 everywhere when they occur
+        bool none = false; memset(dummy.pos, 0, sizeof dummy.pos); scale_factors(&dummy, &h, q, c, gr, sc[c], md.b, at); for (int i = 0; i < 40; i++) none |= dummy.pos[1][i] > 15;
         if (none) for (u32 z = at; z < end; z++) md.b[z >> 3] &= (u8)~(0x80 >> (z & 7));
       }
       if (h.lsf) q->pre = 0;
@@ -125,7 +128,7 @@ static void synth_stream(const char *path, int ver, int sr, int br, int mode, in
       }
       q->big = (u16)(i / 2);
       for (int k = (int)rnd(60); k > 0 && i <= 572 && md.n + 90 < stop; k--, i += 4) { u32 v = rnd(16); if (q->c1) put(&md, 15 - v, 4); else put(&md, quad_code[v], quad_len[v]); for (int b = 0; b < 4; b++) if (v >> b & 1) put(&md, rnd(2), 1); }
-      for (int k = STUFF ? (int)rnd(STUFF) : 0; k > 0; k--) put(&md, rnd(2), 1); // stuffing: read as more fours until the length is used up
+      for (int k = i + 4 * 40 <= 572 ? (int)rnd(40) : 0; k > 0; k--) put(&md, rnd(2), 1); // stuffing: read as more fours, the last one cut off (ffmpeg keeps a cut one at line 572, this decoder does not)
       q->part23 = (u16)(md.n - at); int gg = 210 - (int)(4 * 4 / 3. * log2(top)) - 18 - (int)rnd(10); q->gg = (u8)(gg < 0 ? 0 : gg);
     }
     put(&sd, 0, h.lsf ? 8 : 9); put(&sd, 0, h.lsf ? (h.nch == 1 ? 1 : 2) : (h.nch == 1 ? 5 : 3)); if (!h.lsf) for (int c = 0; c < h.nch; c++) put(&sd, sc[c], 4);

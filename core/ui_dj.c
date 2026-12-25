@@ -4,7 +4,7 @@
 #define PW (2 * PR + 1)
 static u16 disc[2][PW * PW];       // two pictures (one per deck colour), stored like the screen: columns, bottom up
 static struct { u32 gen, at, blocks; int col; u8 h[156], lo[156]; } ov[2]; // track overview, built a little per frame
-static f32 psp[2]; static u8 stuck[2]; static bool del[2]; static f32 lb[2] = { 4, 4 };
+static f32 psp[2]; static bool del[2]; static f32 lb[2] = { 4, 4 };
 static bool rdy(int d) { return U.v.d[d].loaded; }
 void ui_dj_init(void) { for (int d = 0; d < 2; d++) for (int i = 0; i < PW; i++) for (int j = 0; j < PW; j++) { f32 dx = (f32)(i - PR), dy = (f32)(PR - j), r = mx_sqrt(dx * dx + dy * dy); u16 c = BG;
       if (r < PR + 0.5f) { f32 a = mx_atan2(dy, dx), sh = mx_cos(2 * (a + 0.13f)); sh = sh > 0 ? sh * sh * sh : 0; int g = 22 + (((int)(r * 1.0f)) % 3 == 0 ? 0 : 9) + (int)(sh * 44); if (r > PR - 6) g = 40 + (int)(sh * 30); c = RGB(g, g, g + 5);
@@ -23,7 +23,7 @@ static void overview(int d, int x, int y, int w, int h) { const deck_view *v = &
   for (int i = 0; i < 8; i++) if (v->hot[i] != NO_CUE) { int q = x + (int)((f32)v->hot[i] * k); g_vline(U.s, q, y, y + h - 1, DCOL(d)); g_rect(U.s, q, y, 4, 4, DCOL(d)); }
   g_rect(U.s, x + ph, y, 2, h, 0xFFFF); if (sk >= 0) g_rect(U.s, x + sk, y, 2, h, DCOL(d)); }
 static void platter(int d, int x, int y) { const deck_view *v = &U.v.d[d]; int cx = x + PR, cy = y + PR; int e = hit(x, y, PW, PW);
-  if (e && rdy(d)) { bool jog = G.jog; if (e & EV_DOWN) { psp[d] = 0; stuck[d] = 1; if (!jog) { rel_set(0, C_TOUCH, d, 0, 0); eng_cmd(C_TOUCH, d, 1, 0); eng_cmd(C_SCRATCH, d, 0, 0); } else rel_set(0, C_BEND, d, 0, 0); }
+  if (e && rdy(d)) { bool jog = G.jog; if (e & EV_DOWN) { psp[d] = 0; if (!jog) { rel_set(0, C_TOUCH, d, 0, 0); eng_cmd(C_TOUCH, d, 1, 0); eng_cmd(C_SCRATCH, d, 0, 0); } else rel_set(0, C_BEND, d, 0, 0); }
     else if (e & EV_ON) { f32 rx = (f32)(U.px - cx), ry = (f32)(U.py - cy), q = rx * rx + ry * ry, da = (rx * (f32)(U.y - U.py) - ry * (f32)(U.x - U.px)) / (q < 260 ? 260 : q) * 0.1591549f, sp = da * 1.8f / U.dt; psp[d] += (mx_clamp(sp, -12, 12) - psp[d]) * 0.65f; if (psp[d] < 0.004f && psp[d] > -0.004f) psp[d] = 0; if (jog) eng_cmd(C_BEND, d, 0, mx_clamp(psp[d] * 0.06f, -0.12f, 0.12f)); else eng_cmd(C_SCRATCH, d, 0, psp[d]); } } // one turn = 1.8 s, as on a turntable
   if (!U.draw) return; bool ok = rdy(d); i32 beat = (i32)mx_floor(v->beat); int bn = (int)(((beat % 4) + 4) % 4) + 1; double tn = v->pos * (1 / (1.8 * SR)); f32 a = (f32)(tn - (double)(i64)tn); int ai = (int)(a * 256) & 255; if (!fresh(x, y, PW, PW, hi(hi(42, (u32)(ai | bn << 9 | ok << 13)), U.press + 2u * v->touched))) return;
   for (int i = 0; i < PW; i++) memcpy(U.s->px + (x + i) * U.s->h + U.s->h - y - PW, disc[d] + i * PW, PW * 2);
@@ -39,12 +39,12 @@ static void info(int d, int x, int y) { const deck_view *v = &U.v.d[d]; const tr
   if (ok) { sx_fix(b, v->bpm, 1); f32 sp = (pget(d, P_SPEED) - 1) * 100; char *q = p; if (sp > 0.049f) *q++ = '+'; if (sp < 100) sx_fix(q, sp > -0.05f && sp < 0 ? 0 : sp, 1); if (t->key < 24) { int kn = t->key < 12 ? t->key : t->key - 9; q = sx_int(k, (kn * 7 + 7) % 12 + 1); *q++ = t->key < 12 ? 'B' : 'A'; *q = 0; } i32 l = (i32)((double)t->frames - v->pos) / SR; sx_time(m, l > 599 ? l : -l); if (l == 0) sx_copy(m, "-0:00", 8); }
   int ld = t->state == TRK_LOADING ? (int)((u64)t->blocks_ready * 156 / (t->frames / BLK + 1)) : -1; if (ld > 156) ld = 156; if (!fresh(x, y, 156, 28, hs(hs(hs(hs(hs(hi(hi(44, U.press), (u32)ld), ti), b), k), p), m))) return;
   g_rect(U.s, x, y, 156, 28, U.press ? PAN2 : BG); tfit(x + 1, y + 1, 155, ti, tc, 0); if (!ok) { g_text(U.s, x + 1, y + 13, d ? "B" : "A", DCOL(d), 2); if (ld < 0) return; }
-  g_text(U.s, x + 1, y + 12, b, DCOL(d), 2); g_text(U.s, x + 63, y + 11, k, TXT, 1); g_text(U.s, x + 63, y + 20, p, DIM, 1); g_text(U.s, x + 157 - g_textw(m, 2), y + 12, m, TXT, 2); if (ld >= 0) g_rect(U.s, x, y + 27, ld, 1, DCOL(d)); }
+  g_text(U.s, x + 1, y + 12, b, DCOL(d), 2); g_text(U.s, x + 64, y + 11, k, TXT, 1); g_text(U.s, x + 64, y + 20, p, DIM, 1); g_text(U.s, x + 157 - g_textw(m, 2), y + 12, m, TXT, 2); if (ld >= 0) g_rect(U.s, x, y + 27, ld, 1, DCOL(d)); }
 void decks_page(void) { lay(0); if (fresh(159, 0, 1, 210, 1)) g_rect(U.s, 159, 0, 1, 209, PAN);
   for (int d = 0; d < 2; d++) { const deck_view *v = &U.v.d[d]; int x = d ? 162 : 1, px = d ? x + 156 - PW : x, fx = d ? x + 31 : x + PW + 4, bx = d ? x : x + 128; u16 c = DCOL(d); info(d, x, 0); if (U.page != PG_DECKS) return; overview(d, x, 30, 156, 28); platter(d, px, 65); pitch(d, fx, 60, 28, 103);
     for (int i = 0; i < 2; i++) if (btn(bx, 60 + i * 35, 28, 33, i ? "-" : "+", NULL, c, BIG) & EV_DOWN) { f32 f = i ? -0.03f : 0.03f; rel_set(0, C_BEND, d, 0, 0); eng_cmd(C_BEND, d, 0, f); }
     if (btn(bx, 130, 28, 33, G.jog ? "JOG" : "SCR", NULL, c, G.jog ? 0 : ON) & EV_TAP) { G.jog ^= 1; cfg_dirty(); toast(G.jog ? "platters nudge" : "platters scratch", NULL); }
-    int o = d ? 0 : 2; for (int i = 0; i < 3; i++) { int k = d ? i : 2 - i, bx2 = x + (d ? i : 2 - i) * 53 + (0 * o); (void)k; int w = i == 0 ? 50 : 50; // from the middle outwards: sync, cue, play
+    for (int i = 0; i < 3; i++) { int bx2 = x + (d ? i : 2 - i) * 53, w = 50; // from the middle outwards: sync, cue, play
       if (i == 0) { if (btn(bx2, 167, w, 42, "SYNC", v->is_master ? "master" : NULL, c, v->synced ? ON : 0) & EV_DOWN) eng_cmd(C_SYNC, d, 2, 0); }
       else if (i == 1) { if (btn(bx2, 167, w, 42, "CUE", NULL, c, v->at_cue && !v->playing ? ON : TINT) & EV_DOWN) { rel_set(0, C_CUE, d, 0, 0); eng_cmd(C_CUE, d, 1, 0); } }
       else if (btni(bx2, 167, w, 42, v->playing ? IC_PAUSE : IC_PLAY, NULL, c, v->playing ? ON : TINT) & EV_DOWN) eng_cmd(C_PLAY, d, 2, 0); } } }
@@ -52,7 +52,7 @@ void decks_page(void) { lay(0); if (fresh(159, 0, 1, 210, 1)) g_rect(U.s, 159, 0
 // ---- mixer
 void mixer_page(void) { lay(0); static const u8 CH[4] = { CH_A, CH_B, CH_SYNTH, CH_PADS }, P[5] = { P_GAIN, P_HIGH, P_MID, P_LOW, P_FILTER }; static const char *const NM[4] = { "A", "B", "SYN", "PAD" }, *const PN[5] = { "GAIN", "HIGH", "MID", "LOW", "FILT" };
   for (int i = 0; i < 4; i++) { int x = i * 64 + 1, ch = CH[i]; u16 c = i < 2 ? DCOL(i) : WHT; for (int k = 0; k < 5; k++) knob(x, 16 + k * 32, 30, 32, PN[k], ch, P[k], c, 0.5f); vfade(x + 31, 16, 23, 126, NM[i], ch, P_VOL, c, 0.8f); meter(x + 56, 17, 5, 124, U.v.level[ch], c); bool q = pget(ch, P_CUE) > 0.5f; if (btn(x + 31, 145, 30, 30, "CUE", NULL, c, q ? ON : 0) & EV_DOWN) pset(ch, P_CUE, q ? 0 : 1); }
-  int x = 257; knob(x, 16, 30, 32, "MIX", CH_MASTER, P_CUEMIX, WHT, 0.5f); knob(x, 48, 30, 32, "PHON", CH_MASTER, P_CUEVOL, WHT, 0.7f); vfade(x + 31, 16, 23, 126, "ALL", CH_MASTER, P_VOL, WHT, 0.8f); meter(x + 56, 17, 2, 124, U.v.peak_l, WHT); meter(x + 59, 17, 2, 124, U.v.peak_r, WHT);
+  int x = 257; knob(x, 16, 30, 32, "MIX", CH_MASTER, P_CUEMIX, WHT, 0.5f); knob(x, 48, 30, 32, "PHON", CH_MASTER, P_CUEVOL, WHT, 0.7f); vfade(x + 31, 16, 23, 126, "OUT", CH_MASTER, P_VOL, WHT, 0.8f); meter(x + 56, 17, 2, 124, U.v.peak_l, WHT); meter(x + 59, 17, 2, 124, U.v.peak_r, WHT);
   if (btn(x, 82, 30, 29, "TILT", G.tilt == 0 ? "off" : G.tilt == 1 ? "A" : G.tilt == 2 ? "B" : "A+B", WHT, G.tilt ? ON : 0) & EV_TAP) { G.tilt = (u8)((G.tilt + 1) & 3); cfg_dirty(); toast("tilt filter: hold level now", NULL); }
   if (btn(x, 113, 30, 29, "AUTO", "mix", WHT, U.v.autodj ? ON : 0) & EV_TAP) eng_cmd(C_AUTODJ, 0, !U.v.autodj, 0);
   char b[12]; sx_time(b, (i32)(U.v.rec_frames / SR)); if (btn(x, 145, 61, 30, U.v.recording ? "STOP" : "RECORD", U.v.recording ? b : NULL, RED, U.v.recording ? ON : TINT) & EV_TAP) eng_cmd(C_REC, 0, !U.v.recording, 0);
@@ -85,10 +85,10 @@ void tricks_page(void) { lay(0); static f32 shift[2]; static u32 g[2]; for (int 
 void fx_page(void) { lay(0); static int u; static f32 xx = 0.5f, yy = 0.5f; char b[12]; u16 c = WHT; int ch = CH_FX0 + u; bool on = U.v.fx_on[u];
   for (int i = 0; i < 2; i++) { int t = U.v.fx_type[i]; if (btn(1 + i * 52, 16, 50, 30, i ? "FX 2" : "FX 1", t < FX_COUNT ? fx_name[t] : "", c, i == u ? ON : U.v.fx_on[i] ? TINT : 0) & EV_TAP) u = i; } if (btn(105, 16, 51, 30, on ? "ON" : "OFF", NULL, RED, on ? ON : 0) & EV_DOWN) eng_cmd(C_FX_ON, u, !on, 0);
   for (int i = 0; i < FX_COUNT; i++) if (btn(1 + i % 3 * 52, 50 + i / 3 * 32, i % 3 == 2 ? 51 : 50, 30, fx_name[i], NULL, c, U.v.fx_type[u] == i ? ON : 0) & EV_TAP) eng_cmd(C_FX_TYPE, u, i, 0);
-  static const char *const A[5] = { "A", "B", "SY", "PD", "ALL" }; for (int i = 0; i < 5; i++) if (btn(1 + i * 31, 149, 30, 28, A[i], NULL, i < 2 ? DCOL(i) : c, U.v.fx_assign[u] >> i & 1 ? ON : 0) & EV_TAP) eng_cmd(C_FX_ASSIGN, u, U.v.fx_assign[u] ^ 1 << i, 0);
+  static const char *const A[5] = { "A", "B", "SYN", "PAD", "MIX" }; for (int i = 0; i < 5; i++) if (btn(1 + i * 31, 149, 30, 28, A[i], NULL, i < 2 ? DCOL(i) : c, U.v.fx_assign[u] >> i & 1 ? ON : 0) & EV_TAP) eng_cmd(C_FX_ASSIGN, u, U.v.fx_assign[u] ^ 1 << i, 0);
   f32 n = U.v.fx_beats[u]; if (!(n > 0.01f)) n = 1; beats(b, n); for (int i = 0; i < 2; i++) if (btn(1 + i * 116, 180, 39, 30, i ? ">" : "<", NULL, c, 0) & EV_TAP) eng_cmd(C_FX_BEATS, u, 0, mx_clamp(i ? n * 2 : n * 0.5f, 1 / 16.0f, 16)); lab(42, 180, 73, 14, b, TXT, 0, 1); lab(42, 196, 73, 10, n == 1 ? "beat" : "beats", DIM, 0, 1);
-  int e = xypad(163, 16, 156, 108, &xx, &yy, c, "X", "touch = effect on"); if (e & EV_DOWN) { if (!on) { rel_set(0, C_FX_ON, u, 0, 0); eng_cmd(C_FX_ON, u, 1, 0); } } if (e & (EV_DOWN | EV_MOVE)) eng_cmd(C_XY, 0, (int)(yy * 1000), xx);
-  phfade(163, 126, 156, 27, "WET", ch, P_WET, c, 0.5f); phfade(163, 155, 156, 27, "PARAM A", ch, P_FXA, c, 0.5f); phfade(163, 184, 156, 27, "PARAM B", ch, P_FXB, c, 0.5f); }
+  int e = xypad(163, 16, 156, 108, &xx, &yy, c, "character >", "amount: on while touched"); if (e & EV_ON) { if (!u) eng_cmd(C_XY, 0, (int)(yy * 1000), xx); else { if (e & EV_DOWN && !on) { rel_set(0, C_FX_ON, u, 0, 0); eng_cmd(C_FX_ON, u, 1, 0); } if (e & (EV_DOWN | EV_MOVE)) { pset(ch, P_FXA, xx); pset(ch, P_WET, yy); } } } // C_XY works on unit 1 and must be repeated while touched
+  phfade(163, 126, 156, 27, "AMOUNT", ch, P_WET, c, 0.501f); phfade(163, 155, 156, 27, "CHARACTER", ch, P_FXA, c, 0.501f); phfade(163, 184, 156, 27, "FEEDBACK / TONE", ch, P_FXB, c, 0.501f); }
 
 // ---- music browser
 #define MAXE 700

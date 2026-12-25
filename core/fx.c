@@ -55,7 +55,7 @@ static f32 pole(f32 hz) { return 1 - mx_exp2(hz * (-9.0647203f / SR)); }
 static f32 tan_w(f32 hz) { f32 x = hz * (0.5f / SR); return mx_sin(x) / mx_cos(x); }
 static double floord(double x) { i32 i = (i32)x; return i > x ? i - 1 : i; }
 static i64 fix(double x) { double f = floord(x); return (i64)(i32)f * 4294967296LL + (u32)((x - f) * 4294967295.0); }
-static f32 cycle(double b, f32 beats) { double x = b / beats; return (f32)(x - floord(x)); }
+static f32 cycle(double b, f32 beats) { double x = b / (double)beats; return (f32)(x - floord(x)); }
 static void tone(f32 b, f32 top, f32 *lp, f32 *hp) { // one knob: low pass below the middle, high pass above
   f32 x = 2 * b - 1;
   *lp = pole(x < 0 ? top * mx_exp2(x * 5.3f) : top); *hp = pole(x > 0 ? 25 * mx_exp2(x * 6.9f) : 25);
@@ -201,7 +201,7 @@ static const u8 slice_pat[6][16] = { // which earlier step is played: never a la
 static bool fx_gate(unit *u, inst *in, const ctx *c, bool on) { // u->hi already holds this block
   f32 step = u->beats * 0.25f; if (step < 0.0625f) step = 0.0625f;
   f32 sf = step * c->spb, len = 0.1f + 0.9f * in->b, edge = mx_clamp(sf * 0.05f, 16, 130), inc = c->db / step; if (len > 0.985f) len = 2;
-  edge = 1 / edge; double x = c->b / step, fl = floord(x); int st = (int)fl, pat = mx_iclamp((int)(u->p[1] * 16), 0, 15), base = u->hi.w - BLK; f32 ph = (f32)(x - fl), g = u->ga.g;
+  edge = 1 / edge; double x = c->b / (double)step, fl = floord(x); int st = (int)fl, pat = mx_iclamp((int)(u->p[1] * 16), 0, 15), base = u->hi.w - BLK; f32 ph = (f32)(x - fl), g = u->ga.g;
   const i16 *t = u->hi.mono ? NULL : u->hi.t;
   for (int i = 0; i < BLK; i++, ph += inc) {
     if (ph >= 1) { ph -= 1; st++; } else if (ph < 0) { ph += 1; st--; }
@@ -235,7 +235,7 @@ static inline void roll_step(const unit *u, loop_t *o, i64 xf, f32 rx, f32 *l, f
   if (o->q > -xf) { f32 a, b, x = (f32)(i32)((o->q + xf) >> 16) * rx; roll_rd(u, o->q - o->len, &a, &b); *l += (a - *l) * x; *r += (b - *r) * x; }
   o->q += o->inc; if (o->q >= 0) o->q -= o->len; else if (o->q < -o->len) o->q += o->len;
 }
-static f32 roll_need(f32 beats, double spb) { return (f32)(beats * spb) + XF + 8; }
+static f32 roll_need(f32 beats, double spb) { return (f32)((double)beats * spb) + XF + 8; }
 static f32 roll_size(const unit *u, f32 spb) { f32 s = mx_clamp(u->beats, 1 / 32.0f, 4); while (roll_need(s, spb) > RING * 2) s *= 0.5f; return s; }
 static bool roll_start(unit *u, const ctx *c) { // called before the block is recorded; true when the loop is in the box
   f32 s = roll_size(u, c->spb), need = roll_need(s, c->spb); bool mono = u->hi.mono ? need > RING * 0.96f : need > RING;
@@ -248,14 +248,14 @@ static bool roll_start(unit *u, const ctx *c) { // called before the block is re
 static bool fx_roll(unit *u, inst *in, const ctx *c, bool on) {
   if (!u->hi.rolling) return on;
   f32 s = roll_size(u, (f32)u->ro.spb), room = u->hi.valid; while (roll_need(s, u->ro.spb) > room && s > 0.01f) s *= 0.5f;
-  loop_t old = u->ro.lp, *o = &u->ro.lp; double x = (c->b - u->ro.at) / s, len = s * u->ro.spb; x -= floord(x);
+  loop_t old = u->ro.lp, *o = &u->ro.lp; double x = (c->b - u->ro.at) / (double)s, len = (double)s * u->ro.spb, olen = (double)old.beats * u->ro.spb; x -= floord(x);
   bool fade = old.beats != 0 && (old.beats != s || c->jump);                       // other size or the beat jumped: 5 ms from the old loop to the new
-  o->beats = s; o->len = fix(len); o->q = fix(x * len) - o->len; if (o->q >= 0) o->q -= o->len; o->inc = fix(c->db * u->ro.spb);
-  int xn = XF, xo = XF; if (xn > len * 0.25) xn = (int)(len * 0.25); if (fade && xo > old.beats * u->ro.spb * 0.25) xo = (int)(old.beats * u->ro.spb * 0.25);
+  o->beats = s; o->len = fix(len); o->q = fix(x * len) - o->len; if (o->q >= 0) o->q -= o->len; o->inc = fix((double)c->db * u->ro.spb);
+  int xn = XF, xo = XF; if (xn > len * 0.25) xn = (int)(len * 0.25); if (fade && xo > olen * 0.25) xo = (int)(olen * 0.25);
   i64 xf = (i64)xn << 32, xfo = (i64)xo << 32; f32 rx = 1 / (65536.0f * xn), rxo = 1 / (65536.0f * xo);
   f32 a = 2 * in->a - 1, kl, kh; tone(in->b, 30000, &kl, &kh); u->ro.el += (double)c->db * BLK;
   f32 ft = a < 0 ? mx_exp2(1.6f * a * (f32)u->ro.el) : 1, dg = (ft - u->ro.fade) * (1.0f / BLK), fg = u->ro.fade, g = u->ro.gate;
-  i64 shut = a > 0.02f ? fix(-len * (0.85 * a)) : 1; if (!on) shut = 1;             // chopped: the last part of each repeat is silent
+  i64 shut = a > 0.02f ? fix(-len * (double)(0.85f * a)) : 1; if (!on) shut = 1;             // chopped: the last part of each repeat is silent
   f32 ll = u->ro.lpl, lr = u->ro.lpr, hl = u->ro.hpl, hr = u->ro.hpr;
   for (int i = 0; i < BLK; i++) {
     f32 l, r; bool open = o->q < shut; roll_step(u, o, xf, rx, &l, &r);
@@ -302,7 +302,7 @@ static void fresh(unit *u, int t) { // a type starts from silence; delay lines t
   if (t == FX_FLANGER) { memset(u->fl.t, 0, FLN * 8); u->fl.lfl = u->fl.lfr = 0.5f; u->fl.dl = u->fl.dr = 51; }
   if (t == FX_PHASER) { memset(&u->ph, 0, sizeof u->ph); u->ph.lfl = u->ph.lfr = 0.5f; u->ph.c[0] = u->ph.c[1] = -0.8f; }
   if (t == FX_CRUSH) u->cr.cnt = 1;
-  if (t == FX_GATE) { u->ga.step = -1 << 30; u->ga.g = 1; u->ga.open = true; u->ga.d0 = u->ga.d1 = u->ga.x = 0; }
+  if (t == FX_GATE) { u->ga.step = -(1 << 30); u->ga.g = 1; u->ga.open = true; u->ga.d0 = u->ga.d1 = u->ga.x = 0; }
   if (t == FX_NOISE) memset(&u->no, 0, sizeof u->no);
   if (t == FX_RINGMOD) u->rm.f = 20 * mx_exp2(7.6f * u->p[1]) * (1.0f / SR);
   if (t == FX_ECHO) { u->ec.valid = u->ec.quiet = 0; u->ec.fb = 0; }
@@ -326,7 +326,7 @@ void fx_param(int u, int p, f32 v) { if ((u32)u < 2 && p >= P_WET && p <= P_FXB)
 void fx_beats(int u, f32 b) { if ((u32)u < 2) U[u].beats = b > 1 / 32.0f ? b < 32 ? b : 32 : 1 / 32.0f; }
 
 static bool clock_to(unit *u, f32 bpm, double beat, ctx *c) { // the own beat meets the given one at the end of each block, so there are no steps
-  double e = bpm * (BLK / (60.0 * SR)), dl = beat - u->last, end; bool jump = false;
+  double e = (double)bpm * (BLK / (60.0 * SR)), dl = beat - u->last, end; bool jump = false;
   if (!u->started) { u->b = beat; u->started = true; dl = e; }
   u->last = beat;
   if (dl == 0) end = u->b + e;                                                    // stopped clock: go on alone
@@ -355,8 +355,8 @@ void fx_run(int k, f32 *l, f32 *r, f32 bpm, double beat) {
   if (u->hi.t) {
     if (u->hi.rolling && !u->in[FX_ROLL].act) { u->hi.rolling = false; u->hi.valid = 0; } // roll over: listen again
     if (cur == FX_GATE && !u->hi.rolling && u->hi.mono) { u->hi.mono = false; u->hi.w = u->hi.valid = 0; }
-    if (cur == FX_ROLL && !u->hi.rolling) roll_start(u, &c);
-    if (hist && !u->hi.rolling) hist_write(u, l, r);
+    if (cur == FX_ROLL && !u->hi.rolling && !u->in[FX_GATE].act) roll_start(u, &c);
+    if ((hist || u->in[FX_GATE].act) && !u->hi.rolling) hist_write(u, l, r);
   }
   bool on = u->on && (cur != FX_ROLL || u->hi.rolling) && (cur != FX_ECHO || u->ec.t);
   // dry part

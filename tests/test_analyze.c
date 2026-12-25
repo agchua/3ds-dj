@@ -7,7 +7,7 @@
 #include <time.h>
 enum { HOUSE, BREAK, DNB, HIPHOP, TRANCE, ROCK, TWOSTEP, DEMBOW, HALFTIME, NSTYLE };
 static const char *const sname[NSTYLE] = { "house", "breakbeat", "dnb", "hiphop", "trance", "rock 8ths", "2-step", "dembow", "half-time" };
-typedef struct { int style; double bpm, start; f32 swing; int intro /*beats with hats only*/, brk /*beats of break in the middle, 0 none*/, key /*0..23, -1 = none*/, prog; f32 drums, detune, chords; double secs, human /*seconds of random timing, also uneven velocity*/; } spec;
+typedef struct { int style; double bpm, start; f32 swing; int intro /*beats with hats only*/, brk /*beats of break in the middle, 0 none*/, key /*0..23, -1 = none*/, prog, rot /*start inside the progression*/; f32 drums, detune, chords; double secs, human /*seconds of random timing, also uneven velocity*/; } spec;
 #define MAXF (SR * 400)
 static f32 *mixb; static i16 *pcm; static void *st; static u32 rng = 1;
 static f32 smp[6][SR]; // kick snare hat clap ghost ride
@@ -76,7 +76,7 @@ static int make(const spec *s) {
         if (q == 2) hit(0, AT(2), d * 0.8f, n);
     }
     if (s->key >= 0) {
-      const i8 *c = progs[s->key >= 12][s->prog][k / 4 & 3]; double root = 48 + s->key % 12 + c[0] + (double)s->detune;
+      const i8 *c = progs[s->key >= 12][s->prog][(k / 4 + s->rot) & 3]; double root = 48 + s->key % 12 + c[0] + (double)s->detune;
       if (q == 0) { tone(t, 4 * B * 0.97, root + 12, 0.07f * s->chords, 6, n); tone(t, 4 * B * 0.97, root + 12 + (c[1] ? 3 : 4), 0.06f * s->chords, 6, n); tone(t, 4 * B * 0.97, root + 19, 0.06f * s->chords, 6, n); }
       if (on) { if (s->style == HOUSE || s->style == TRANCE) tone(AT(2), B * 0.4, root - 12, 0.25f, 8, n); else tone(t, B * 0.9, root - 12, 0.25f, 8, n); }
     }
@@ -132,17 +132,19 @@ static void rhythm(int rounds, u32 seed) { rng = seed; // every style at its usu
 }
 static const char *kname(int k) { static char b[2][8]; static int i; static const char *const N[12] = { "C","Db","D","Eb","E","F","F#","G","Ab","A","Bb","B" }; if (k > 23) return "?"; i ^= 1; snprintf(b[i], 8, "%s%s", N[k % 12], k > 11 ? "m" : ""); return b[i]; }
 static void key(void) { // 24 keys x (chords alone, with drums and bass) x progressions; 30 s each
-  static const char *const pn[2][3] = { { "I V vi IV", "I IV V I", "I vi ii V" }, { "i VI III VII", "i iv V i", "i VII VI VII" } }; int hits = 0, rels = 0, fifth = 0, tot = 0;
-  for (int m = 0; m < 2; m++) for (int p = 0; p < 3; p++) for (int d = 0; d < 2; d++) {
+  static const char *const pn[2][3] = { { "I V vi IV", "I IV V I", "I vi ii V" }, { "i VI III VII", "i iv V i", "i VII VI VII" } }; int hits = 0, rels = 0, fifth = 0, tot = 0, cold = 0, cn = 0, crel = 0;
+  for (int m = 0; m < 2; m++) for (int p = 0; p < 3; p++) for (int d = 0; d < 3; d++) {
     int h = 0, rel = 0, f = 0, o = 0; char bad[160] = "";
     for (int k = 0; k < 12; k++) {
-      spec s = { .style = k % 2 ? HOUSE : BREAK, .bpm = 120 + k, .start = 0.1, .key = m * 12 + k, .prog = p, .drums = d ? 0.8f : 0, .chords = 1, .detune = k % 4 == 3 ? 0.3f : 0, .secs = 30 };
+      spec s = { .style = k % 2 ? HOUSE : BREAK, .bpm = 120 + k, .start = 0.1, .key = m * 12 + k, .prog = p, .rot = d == 2, .drums = d ? 0.8f : 0, .chords = 1, .detune = k % 4 == 3 ? 0.3f : 0, .secs = 30 };
       res r = run(make(&s)); int g = r.key, w = s.key; int rl = w < 12 ? (w + 9) % 12 + 12 : (w - 12 + 3) % 12;
       if (g == w) h++; else if (g == rl) rel++; else if (g < 24 && g / 12 == w / 12 && ((g - w + 24) % 12 == 7 || (g - w + 24) % 12 == 5)) f++; else o++;
       if (g != w && strlen(bad) < 140) { strcat(bad, " "); strcat(bad, kname(w)); strcat(bad, ">"); strcat(bad, kname(g)); }
     }
-    printf("%s %-13s %s: right %2d/12, relative key %d, a fifth away %d, other %d%s\n", m ? "minor" : "major", pn[m][p], d ? "+drums+bass" : "chords+bass", h, rel, f, o, bad); hits += h; rels += rel; fifth += f; tot += 12;
+    printf("%s %-13s %s: right %2d/12, relative key %d, a fifth away %d, other %d%s\n", m ? "minor" : "major", pn[m][p], d == 2 ? "starts on 2nd chord" : d ? "+drums+bass" : "chords+bass", h, rel, f, o, bad); if (d == 2) { cold += h; crel += rel; cn += 12; continue; }
+    hits += h; rels += rel; fifth += f; tot += 12;
   }
+  printf("KEY, music starting inside the progression (not a pass condition): right %d/%d, relative %d\n", cold, cn, crel);
   printf("KEY: right %d/%d, relative %d, fifth %d, other %d\n", hits, tot, rels, fifth, tot - hits - rels - fifth); need(hits >= tot * 7 / 10, "key hit rate"); need(hits + rels + fifth >= tot * 9 / 10, "key compatible rate");
 }
 static void misc(void) {

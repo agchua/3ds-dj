@@ -88,7 +88,7 @@ static void onset(ana *a, const f32 *e) { // e: energy sums of the three bands o
   for (int b = 0; b < 3; b++) {
     f32 v = e[b] * (1.0f / HOP) + 1e-6f, f = a->fol[b] * rel[b]; q[b] = 0;
     a->fol[b] = f = v > f ? v : f; f32 l = mx_log2(f), d = l - a->le[b]; a->le[b] = l; a->lmax[b] -= 0.0004f; if (l > a->lmax[b]) a->lmax[b] = l;
-    if (d > 0.15f) q[b] = minf(255, d * 24 * mx_exp2(0.25f * (l - a->lmax[b]))); // steps count less when the band is quiet for this track
+    if (d > 0.15f) q[b] = minf(255, d * 24 * mx_exp2((b ? 0.25f : 0.5f) * (l - a->lmax[b]))); // steps count less when the band is quiet for this track
     if (a->nhop < NENV) a->env[b][a->nhop] = (u8)q[b];
   }
   a->nhop++; f32 s = q[0] + q[1] + 0.6f * q[2]; a->flux += s; a->ac_v1 += s;
@@ -140,9 +140,11 @@ static f32 coarse_tempo(const ana *a, f32 *conf) { // comb over 1 2 3 4 beats, w
   f32 best = 0, bb = 0;
   for (f32 bpm = 69; bpm < 183; bpm *= 1.004f) {
     f32 L = 60 * FO * 0.5f / bpm, s = ac_at(a, L) + ac_at(a, 2 * L) + 0.5f * ac_at(a, 3 * L) + ac_at(a, 4 * L), o = mx_log2(bpm * (1 / 128.0f));
-    s *= mx_exp2(-1.6f * o * o); if (s > best) best = s, bb = bpm;
+    s *= mx_exp2(-o * o); if (s > best) best = s, bb = bpm;
   }
   *conf = a->ac[0] > 0 ? best / (3.5f * a->ac[0]) : 0; if (bb == 0) return 0;
+  // half or double: when notes half a beat apart resemble each other as much as beats do, the beat is the shorter one
+  f32 L = 60 * FO * 0.5f / bb; if (bb < 91 && ac_at(a, L * 0.5f) > 0.75f * ac_at(a, L)) bb *= 2; else if (bb > 138 && ac_at(a, L) < 0.42f * ac_at(a, 2 * L)) bb *= 0.5f;
   int c = (int)(4 * 60 * FO * 0.5f / bb + 0.5f), p = c; for (int i = c - 5; i <= c + 5; i++) if (i > 0 && i < NLAG - 1 && a->ac[i] > a->ac[p]) p = i;
   if (p < NLAG - 1 && a->ac[p] > a->ac[p - 1] && a->ac[p] >= a->ac[p + 1]) { f32 l = a->ac[p - 1], m = a->ac[p], r = a->ac[p + 1]; return 4 * 60 * FO * 0.5f / (p + 0.5f * (l - r) / (l - 2 * m + r)); }
   return bb;
@@ -218,7 +220,7 @@ static int downbeat(ana *a, int n, f32 t0, f32 P) { // which of 4 beats starts t
   return b;
 }
 
-static u8 find_key(const ana *a) {
+static u8 find_key(const ana *a, f32 t0, f32 P) { // the grid (P = 0: unknown) is used to find the chord on the first of every four bars: it separates relative major and minor
   static const f32 prof[2][12] = { { 5, 2, 3.5f, 2, 4.5f, 4, 2, 4.5f, 2, 3.5f, 1.5f, 4 }, { 5, 2, 3.5f, 4.5f, 2, 4, 2, 4.5f, 3.5f, 2, 3.2f, 3 } };
   f32 c[12], bs[12], best = -1, tot = 0, tb = 1e-6f, mean = 0, var = 0; int off = 0;
   for (int o = 0; o < 10; o++) { f32 s = 0; for (int i = 0; i < 12; i++) for (int d = -1; d <= 1; d++) s += a->hist[(i * 10 + o - 5 + d + PC) % PC]; if (s > best) best = s, off = o - 5; } // tuning
@@ -226,18 +228,24 @@ static u8 find_key(const ana *a) {
   if (tot < 1e-3f) return 255;
   for (int i = 0; i < 12; i++) c[i] = c[i] / tot + 0.3f * bs[i] / tb, mean += c[i] / 12;
   for (int i = 0; i < 12; i++) var += (c[i] - mean) * (c[i] - mean);
+  f32 q[12] = {0}, qs = 1e-6f;
+  if (P > 0) {
+    int j = 0; for (; j < (int)a->nchr; j++) { int m = 0; for (int i = 0; i < 12; i++) m |= a->chr[j][i]; if (m) break; }
+    f32 bar = 1 / (4 * P), first = mx_floor(((j + 1.5f) * (CHOP / HOP) - t0) * bar + 0.5f); // the bar in which the music starts
+    for (; j < (int)a->nchr; j++) { f32 x = ((j + 1) * (CHOP / HOP) - t0) * bar - first, b = mx_floor(x); x -= b; if (((int)b & 3) == 0 && x > 0.1f && x < 0.9f) for (int i = 0; i < 12; i++) q[i] += a->chr[j][i], qs += a->chr[j][i]; }
+  }
   f32 top = -9; int key = 255;
   for (int m = 0; m < 2; m++) {
     f32 pm = 0, pv = 0; for (int i = 0; i < 12; i++) pm += prof[m][i] / 12;
     for (int i = 0; i < 12; i++) pv += (prof[m][i] - pm) * (prof[m][i] - pm);
-    for (int k = 0; k < 12; k++) { f32 s = 0; for (int i = 0; i < 12; i++) s += (c[(i + k) % 12] - mean) * (prof[m][i] - pm); s /= mx_sqrt(pv * var) + 1e-9f; if (s > top) top = s, key = m * 12 + k; }
+    for (int k = 0; k < 12; k++) { f32 s = 0; for (int i = 0; i < 12; i++) s += (c[(i + k) % 12] - mean) * (prof[m][i] - pm); s /= mx_sqrt(pv * var) + 1e-9f; s += 0.25f / qs * (1.5f * q[k] + q[(k + (m ? 3 : 4)) % 12] + q[(k + 7) % 12]); if (s > top) top = s, key = m * 12 + k; }
   }
   return top > 0.25f ? (u8)key : 255;
 }
 
 void ana_finish(void *st, u32 frames, f32 *bpm, i32 *beat0, u8 *key, u8 *energy, f32 *gain) {
   ana *a = st; int n = mx_iclamp((int)a->nhop, 0, NENV); if (frames / HOP < (u32)n) n = frames / HOP;
-  *bpm = 0; *beat0 = 0; *key = find_key(a);
+  *bpm = 0; *beat0 = 0; f32 kt = 0, kp = 0;
   // loudness: mean power of the 0.25 s pieces that are not more than 10 dB under the plain mean
   f32 sum = 0, cnt = 0; for (int i = 3; i < 72; i++) sum += a->lu_sum[i], cnt += a->lu_n[i];
   f32 db = -70; if (cnt > 0) { int g = mx_iclamp((int)(3.0103f * mx_log2(sum / cnt + 1e-9f) + 60), 0, 71); sum = cnt = 0; for (int i = g; i < 72; i++) sum += a->lu_sum[i], cnt += a->lu_n[i]; if (cnt > 0) db = 3.0103f * mx_log2(sum / cnt + 1e-9f); }
@@ -248,9 +256,10 @@ void ana_finish(void *st, u32 frames, f32 *bpm, i32 *beat0, u8 *key, u8 *energy,
     while (t0 >= P - 2) t0 -= P;
     while (t0 < -2) t0 += P;
     t0 += P * downbeat(a, n, t0, P); while (t0 >= 4 * P - 2) t0 -= 4 * P;
-    t0 = (t0 - 0.5f) * HOP; *bpm = 60 * FO / P; *beat0 = (i32)mx_floor(t0 + 0.5f);
+    kt = t0; kp = P; t0 = (t0 - 0.5f) * HOP; *bpm = 60 * FO / P; *beat0 = (i32)mx_floor(t0 + 0.5f);
   }
-  // energy: how much hits per second, how dense compared with the peaks, how bright, how fast
+  *key = find_key(a, kt, kp);
+  // energy: how strong and frequent the hits are, how dense compared with the peaks, how bright, how fast
   f32 hit = a->nhop ? a->flux / a->nhop / 12 : 0, dense = (db - 6.0206f * mx_log2(a->peak * (1 / 32768.0f) + 1e-6f) + 22) / 16, bright = a->sum_all > 0 ? a->sum_high / a->sum_all * 5 : 0;
   f32 e = 0.5f * mx_clamp(hit, 0, 1) + 0.2f * mx_clamp(dense, 0, 1) + 0.15f * mx_clamp(bright, 0, 1) + 0.15f * mx_clamp((*bpm - 80) / 80, 0, 1);
   *energy = db <= -69 ? 1 : (u8)mx_iclamp((int)(1.5f + 9 * e), 1, 10);

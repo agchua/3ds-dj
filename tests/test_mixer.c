@@ -1,12 +1,8 @@
-// python tools/cc.py test_mixer.exe tests/test_mixer.c core/mixer.c -- ; with -DREAL_MATHX add core/mathx.c
+// python tools/cc.py test_mixer.exe tests/test_mixer.c core/mixer.c core/mathx.c --
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "dj.h"
-#ifndef REAL_MATHX
-f32 mx_sin(f32 t) { return (f32)sin(2 * M_PI * (double)t); } f32 mx_cos(f32 t) { return (f32)cos(2 * M_PI * (double)t); }
-f32 mx_exp2(f32 x) { return exp2f(x); } f32 mx_db(f32 d) { return powf(10, d / 20); }
-#endif
 static int bad; static double PI2 = 2 * M_PI;
 static void check(const char *what, double v, double lo, double hi) { bool ok = v >= lo && v <= hi; if (!ok) bad++; printf("%s %-58s %11.4f   [%g .. %g]\n", ok ? "ok  " : "FAIL", what, v, lo, hi); }
 static double db(double x) { return 20 * log10(x > 1e-12 ? x : 1e-12); }
@@ -41,7 +37,44 @@ static double click(int ch, int p, int kind) { // kind 0: knob jumps 0<->1 every
 }
 static void send(int ch) { mix_begin(); mix_add(ch, L, Rr); }
 
+// one block of the whole chain for a 200 Hz tone on deck A; returns the loudest click (above 5 kHz) on output side c, relative to the tone
+static double chain_click(int ch, int p, int out, int c) { // a parameter jumps end to end every 20 blocks, seen at the final 16 bit output
+  mix_init(); mix_param(CH_MASTER, P_XCURVE, 1); mix_param(CH_A, P_CUE, 1); mix_param(CH_MASTER, P_CUEVOL, 1); if (p == P_CUEVOL || p == P_CUE) mix_param(CH_MASTER, P_CUEMIX, 0); if (p == P_XCURVE) mix_param(CH_MASTER, P_XFADE, .9f);
+  hp6 h = { 0 }; double pk = 0;
+  for (int b = 0; b < 400; b++) {
+    mix_param(ch, p, (f32)((b / 20) & 1)); sine(200, .5, (long)b * BLK); mix_strip(CH_A, L, Rr); send(CH_A); mix_end(O, out, NULL, NULL);
+    for (int i = 0; i < BLK; i++) { double y = fabs(hpf(&h, O[2 * i + c] / 32768.)); if (b > 30 && y > pk) pk = y; }
+  }
+  return db(pk / .5);
+}
+static void noise(f32 *d, double amp) { for (int i = 0; i < BLK; i++) d[i] = (f32)(amp * rnd()); }
+static void wire_tests(void) { // things that only show when left, right and the strips carry different signals
+  static f32 a[2][BLK], b[2][BLK], c[2][BLK]; static const f32 knob[2][5] = { { .7f, .2f, .9f, .3f, .6f }, { .4f, .8f, .1f, .8f, .5f } }; // trim low mid high filter
+  static const int P[5] = { P_GAIN, P_LOW, P_MID, P_HIGH, P_FILTER };
+  mix_init(); for (int j = 0; j < 5; j++) mix_param(CH_A, P[j], knob[0][j]);
+  double cross = 0, swap = 0; u32 s0 = seed; // the same noise once on the left, once on the right: mirrored result, other side silent
+  static f32 keep[40][BLK];
+  for (int n = 0; n < 40; n++) { noise(a[0], .5); memset(a[1], 0, sizeof a[1]); mix_strip(CH_A, a[0], a[1]); memcpy(keep[n], a[0], sizeof a[0]); for (int i = 0; i < BLK; i++) cross = fmax(cross, fabs((double)a[1][i])); }
+  mix_init(); for (int j = 0; j < 5; j++) mix_param(CH_A, P[j], knob[0][j]);
+  seed = s0; for (int n = 0; n < 40; n++) { noise(a[1], .5); memset(a[0], 0, sizeof a[0]); mix_strip(CH_A, a[0], a[1]); for (int i = 0; i < BLK; i++) { cross = fmax(cross, fabs((double)a[0][i])); swap = fmax(swap, fabs((double)(a[1][i] - keep[n][i]))); } }
+  check("strip: crosstalk between left and right", cross, 0, 0); check("strip: right differs from left by", swap, 0, 0);
+  for (int run = 0; run < 2; run++) { // strip A alone, then with B and SYNTH working in between: must not notice
+    mix_init(); seed = 77; for (int k = 0; k < 2; k++) for (int j = 0; j < 5; j++) mix_param(CH_A + k, P[j], knob[k][j]);
+    swap = 0; for (int n = 0; n < 40; n++) { noise(a[0], .5); noise(a[1], .5); mix_strip(CH_A, a[0], a[1]); if (run) { memcpy(b, a, sizeof b); memcpy(c, a, sizeof c); mix_strip(CH_B, b[0], b[1]); mix_strip(CH_SYNTH, c[0], c[1]); for (int i = 0; i < BLK; i++) swap = fmax(swap, fabs((double)(a[0][i] - keep[n][i]))); } else memcpy(keep[n], a[0], sizeof a[0]); }
+  }
+  check("strip A with others running in between, difference", swap, 0, 0);
+  // a mono-sided signal for 4 s: the silent side must reach true zero, never creep through subnormal numbers (trapped = very slow on the ARM11 without flush to zero)
+  int sub = 0; mix_init(); mix_param(CH_A, P_FILTER, .3f);
+  for (int n = 0; n < 500; n++) { noise(a[0], .5); if (n < 20) noise(a[1], .5); else memset(a[1], 0, sizeof a[1]); mix_strip(CH_A, a[0], a[1]); if (n >= 24) for (int i = 0; i < BLK; i++) sub += a[1][i] != 0 && fabs((double)a[1][i]) < 1.2e-38; }
+  check("one side silent: subnormal samples after 30 ms", sub, 0, 0);
+  // stereo image of the master, and every output mode with different sides
+  int wrong = 0; for (int m = 0; m < OUT_COUNT; m++) { mix_init(); for (int n = 0; n < 8; n++) { for (int i = 0; i < BLK; i++) { a[0][i] = .5f; a[1][i] = -.25f; } mix_begin(); mix_add(CH_FX0, a[0], a[1]); mix_end(O, m, NULL, Ms); }
+    int wl = m == OUT_STEREO ? 16384 : 4096, wr = m == OUT_STEREO ? -8192 : 0; char t[60]; wrong = 0; for (int i = 0; i < BLK; i++) wrong += O[2 * i] != wl || O[2 * i + 1] != wr || Ms[2 * i] != 16384 || Ms[2 * i + 1] != -8192;
+    static const char *mn[] = { "stereo", "split cue", "sync", "MIDI" }; snprintf(t, 60, "output mode %s: wrong frames", mn[m]); check(t, wrong, 0, 0); }
+}
+
 int main(void) {
+  wire_tests();
   // ---- EQ
   mix_init(); double worst = 0;
   for (int i = 0; i <= 40; i++) { double e = db(strip_gain(20 * pow(750, i / 40.))); if (fabs(e) > fabs(worst)) worst = e; }
@@ -69,6 +102,9 @@ int main(void) {
   // ---- zipper noise: everything above 5 kHz while a 200 Hz tone plays, relative to the tone. A bare 0/1 step would be about -5 dB
   static const struct { const char *n; int ch, p; } K[] = { { "trim", CH_A, P_GAIN }, { "low", CH_A, P_LOW }, { "mid", CH_A, P_MID }, { "filter", CH_A, P_FILTER }, { "resonance", CH_A, P_RESO }, { "fader", CH_A, P_VOL }, { "crossfader", CH_MASTER, P_XFADE } };
   for (int i = 0; i < 7; i++) { char s[80]; snprintf(s, 80, "zipper %s: knob jumps end to end, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 0), -300, -40); snprintf(s, 80, "zipper %s: turning, 60 steps/s, dB", K[i].n); check(s, click(K[i].ch, K[i].p, 1), -300, -60); }
+  check("zipper high: knob jumps end to end, dB", click(CH_A, P_HIGH, 0), -300, -40);
+  check("zipper master volume, at the output, dB", chain_click(CH_MASTER, P_VOL, OUT_STEREO, 0), -300, -40); check("zipper crossfader with the cut curve, dB", chain_click(CH_MASTER, P_XFADE, OUT_STEREO, 1), -300, -40); check("zipper crossfader curve, dB", chain_click(CH_MASTER, P_XCURVE, OUT_STEREO, 0), -300, -40);
+  check("zipper cue button, headphones, dB", chain_click(CH_A, P_CUE, OUT_SPLIT_CUE, 1), -300, -40); check("zipper cue volume, dB", chain_click(CH_MASTER, P_CUEVOL, OUT_SPLIT_CUE, 1), -300, -40); check("zipper cue mix, dB", chain_click(CH_MASTER, P_CUEMIX, OUT_SPLIT_CUE, 1), -300, -40);
   mix_init(); set(P_FILTER, .1); int quiet = -1; // silence: the tail ends in exact zeros and a returning tone starts without a click
   for (int b = 0; b < 200; b++) { if (b < 20) sine(200, .5, b * BLK); else { memset(L, 0, sizeof L); memset(Rr, 0, sizeof Rr); } mix_strip(CH_A, L, Rr); int z = 1; for (int i = 0; i < BLK; i++) z &= L[i] == 0 && Rr[i] == 0; if (z && quiet < 0) quiet = b; if (!z) quiet = -1; }
   check("silence: blocks until output is exactly 0", quiet - 20, 1, 100);
@@ -131,7 +167,7 @@ int main(void) {
     check(held ? "sync, held flags: pulses in 2.35 s" : "sync, single flags: pulses in 2.35 s", n, 10, 10); check("  wrong starts (same 64 frame delay as the music)", poserr, 0, 0); check("  wrong lengths (164 frames = 5.01 ms)", lenerr, 0, 0); check("  wrong levels, pulse 32767 or left not mono music", wrong, 0, 0);
   }
   mix_init(); mix_param(CH_MASTER, P_XFADE, 1); int prev[2] = { 0 }, jump = 0; // constant signals: any step is caused by the change of mode
-  for (int b = 0; b < 60; b++) { FEED(b); mix_end(O, b < 10 ? OUT_STEREO : (b / 6) % 3, NULL, NULL); for (int i = 0; i < BLK * 2; i++) { if (b > 4 && abs(O[i] - prev[i & 1]) > jump) jump = abs(O[i] - prev[i & 1]); prev[i & 1] = O[i]; } }
+  for (int b = 0; b < 100; b++) { FEED(b); mix_end(O, b < 10 ? OUT_STEREO : (b / 6) % OUT_COUNT, NULL, NULL); for (int i = 0; i < BLK * 2; i++) { if (b > 4 && abs(O[i] - prev[i & 1]) > jump) jump = abs(O[i] - prev[i & 1]); prev[i & 1] = O[i]; } }
   check("largest step while changing the output mode, of 13107", jump, 0, 200);
   // ---- meters
   mix_init(); for (int b = 0; b < 8; b++) { sine(700, .5, b * BLK); send(CH_SYNTH); mix_end(O, OUT_STEREO, NULL, NULL); } check("meter synth", (double)mix_level(CH_SYNTH), .49, .505); check("meter master", (double)mix_level(CH_MASTER), .49, .505);

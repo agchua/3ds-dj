@@ -1,0 +1,235 @@
+// Loader and ADPCM test. Files live in memory, the clock is virtual, the engine's audio thread is imitated inside hal_us/hal_read.
+#include "dj.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+static int bad; 
+#define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
+
+// ---- stubs: mathx
+f32 mx_sin(f32 t) { return (f32)sin(6.283185307179586 * (double)t); }
+f32 mx_sqrt(f32 x) { return sqrtf(x); }
+int sx_copy(char *d, const char *s, int cap) { int i = 0; for (; i < cap - 1 && s[i]; i++) d[i] = s[i]; d[i] = 0; return i; }
+static int low(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+int sx_cmp_nocase(const char *a, const char *b) { while (*a && low((u8)*a) == low((u8)*b)) a++, b++; return low((u8)*a) - low((u8)*b); }
+bool sx_ends(const char *s, const char *e) { int n = (int)strlen(s), k = (int)strlen(e); return n >= k && !sx_cmp_nocase(s + n - k, e); }
+// arena with guard zones
+static struct { u8 *p; u32 n; } al[32]; static int nal;
+void *arena_alloc(u32 n, u32 a) { u8 *p = calloc(1, n + 256 + a); p += 128; p += (a - (uintptr_t)p % a) % a; memset(p - 64, 0xA5, 64); memset(p + n, 0xA5, 64); al[nal].p = p; al[nal++].n = n; return p; }
+static bool guards(void) { for (int i = 0; i < nal; i++) for (int k = 0; k < 64; k++) if (al[i].p[k - 64] != 0xA5 || al[i].p[al[i].n + (u32)k] != 0xA5) return false; return true; }
+// ---- stubs: analysis (records what the resampler made, before ADPCM)
+static i16 *cap; static u32 capn, capmax, fin_calls, fin_frames;
+u32 ana_state_size(void) { return 64; }
+void ana_init(void *st) { memset(st, 1, 64); capn = 0; fin_calls = 0; }
+void ana_block(void *st, const i16 *lr, wave_pt *o) { (void)st; if (cap && capn + BLK <= capmax) { memcpy(cap + capn * 2, lr, BLK * 4); capn += BLK; } o->peak = 7; o->low = o->mid = o->high = 1; }
+void ana_finish(void *st, u32 fr, f32 *bpm, i32 *b0, u8 *key, u8 *en, f32 *g) { (void)st; fin_calls++; fin_frames = fr; *bpm = 128; *b0 = 77; *key = 5; *en = 9; *g = 1.5f; }
+// ---- stubs: mp3. A frame is a real MPEG-1 Layer III 128 kbit/s 44.1 kHz header, 0xDA, then its number; the "decoder" plays a sine whose time 0 is after the encoder and decoder delay
+#define FB 417
+#define ENC 576
+static bool isf(const u8 *p) { return p[0] == 0xFF && p[1] == 0xFB && p[2] == 0x90 && p[3] == 0x00; }
+u32 mp3_state_size(void) { return 32; } void mp3_init(void *st) { memset(st, 0, 32); }
+int mp3_sync(const u8 *p, int n) { for (int i = 0; i + FB + 4 <= n; i++) if (isf(p + i) && isf(p + i + FB)) return i; return -1; }
+static double src(double n) { return 10000 * sin(n * 2 * M_PI * 1000 / 44100); }
+int mp3_decode(void *st, const u8 *p, int n, i16 *pcm, mp3_info *f) {
+  (void)st; if (n < 4) return 0; if (!isf(p)) return -1; if (n < FB) return 0;
+  if (p[4] != 0xDA) return -1;
+  int k = p[5] | p[6] << 8; *f = (mp3_info){ 44100, 2, FB, 1152 };
+  for (int i = 0; i < 1152; i++) pcm[i * 2] = pcm[i * 2 + 1] = (i16)lrint(src(k * 1152.0 + i - ENC - 529));
+  return FB;
+}
+// ---- stubs: hal
+static struct { char name[300]; u8 *d; u32 n; } fs[64]; static int nfs; static u64 now_us; static int open_fds;
+static int look(const char *p) { for (int i = 0; i < nfs; i++) if (!strcmp(fs[i].name, p)) return i; return -1; }
+static void put(const char *name, const u8 *d, u32 n) { int i = look(name); if (i < 0) { i = nfs++; sx_copy(fs[i].name, name, 300); } fs[i].d = realloc(fs[i].d, n + 1); memcpy(fs[i].d, d, n); fs[i].n = n; }
+int hal_open(const char *p, int w) { int i = look(p); if (w == 1) { put(p, (const u8 *)"", 0); i = look(p); } if (i >= 0) open_fds++; return i; }
+static void audio_thread(void);
+i32 hal_read(int f, u32 o, void *b, u32 n) { audio_thread(); now_us += n / 4; if (o >= fs[f].n) return 0; if (n > fs[f].n - o) n = fs[f].n - o; memcpy(b, fs[f].d + o, n); return (i32)n; }
+i32 hal_write(int f, u32 o, const void *b, u32 n) { if (o + n > fs[f].n) { fs[f].d = realloc(fs[f].d, o + n); fs[f].n = o + n; } memcpy(fs[f].d + o, b, n); return (i32)n; }
+u32 hal_size(int f) { return fs[f].n; } void hal_close(int f) { (void)f; open_fds--; }
+void hal_dmb(void) {}
+u64 hal_us(void) { now_us += 200; audio_thread(); return now_us; }
+static const char *const names[] = { "b.MP3", "Zed", "a.wav", "c.txt", ".hid.mp3", "alpha", "C.djt", "._x.mp3", "caf\xC3\xA9.mp3" };
+int hal_list(const char *dir, void (*cb)(void *, const char *, bool, u32), void *ctx) { (void)dir; for (int i = 0; i < 9; i++) cb(ctx, names[i], i == 1 || i == 5, 1); return 9; }
+
+// The imitated audio thread: one engine block every 7.8 ms. It takes generation and blocks_ready at the start of a block and copies from the
+// buffer only at the end of it: the slowest reader the design allows. Every test track for it has all bytes of a block equal to its own mark.
+static bool watch; static u64 tick; static u32 w_ready; static u8 w_mark; static int w_reads, w_torn; static u32 rng = 1;
+static u8 mark_of(const char *path) { return (u8)path[0]; }
+static void audio_thread(void) {
+  if (!watch || now_us < tick) return;
+  track_t *t = loader_track(0);
+  if (w_ready) for (int i = 0; i < 20; i++) { u32 b = mx_rand(&rng) % w_ready, o = 4 + mx_rand(&rng) % 100; w_reads++; if (t->audio[b * ADPCM_BLOCK + o] != w_mark) w_torn++; }
+  w_ready = t->blocks_ready; w_mark = mark_of(t->path); tick = now_us + 7800;
+}
+u32 mx_rand(u32 *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
+
+// ---- file builders
+static u8 F[40 << 20]; static u32 Fn;
+static void b1(u32 v) { F[Fn++] = (u8)v; } static void b2(u32 v) { b1(v); b1(v >> 8); } static void b4(u32 v) { b2(v); b2(v >> 16); }
+static void bs(const char *s) { while (*s) b1((u8)*s++); } static void bn(const void *p, u32 n) { memcpy(F + Fn, p, n); Fn += n; }
+typedef double (*sig)(double sec, int ch);
+static double fA = 1000, amp = .5;
+static double tone(double t, int c) { return amp * sin(2 * M_PI * fA * t + (c ? .5 : 0)); }
+static void wav(u32 rate, int ch, int bits, bool flt, bool ext, bool odd, u32 frames, sig g) {
+  Fn = 0; bs("RIFF"); b4(0); bs("WAVE"); if (odd) { bs("junk"); b4(3); b1(1); b1(2); b1(3); b1(0); bs("nopd"); b4(5); bs("ab"); b1(1); b1(2); b1(3); } // the second has no pad byte
+  bs("fmt "); b4(ext ? 40 : 16); b2(ext ? 0xFFFE : flt ? 3 : 1); b2((u32)ch); b4(rate); b4(rate * (u32)(ch * bits / 8)); b2((u32)(ch * bits / 8)); b2((u32)bits);
+  if (ext) { b2(22); b2((u32)bits); b4(3); b2(flt ? 3 : 1); for (int i = 0; i < 14; i++) b1(9); }
+  if (odd) { bs("LIST"); b4(4 + 8 + 6 + 8 + 4); bs("INFO"); bs("INAM"); b4(5); bs("Tune"); b1(0); b1(0); bs("IART"); b4(4); bs("Band"); }
+  bs("data"); b4(frames * (u32)(ch * bits / 8));
+  for (u32 i = 0; i < frames; i++) for (int c = 0; c < ch; c++) {
+    double v = g((double)i / rate, c); f32 f = (f32)v;
+    if (flt) bn(&f, 4); else if (bits == 8) b1((u32)lrint(v * 127) + 128); else if (bits == 16) b2((u32)lrint(v * 32767)); else if (bits == 24) { i32 x = (i32)lrint(v * 8388607); b1((u32)x); b1((u32)x >> 8); b1((u32)x >> 16); } else b4((u32)llrint(v * 2147483647));
+  }
+}
+static void djt(u32 blocks, u8 mark) {
+  djt_header h; memset(&h, 0, sizeof h); h.magic = DJT_MAGIC; h.version = 1; h.header_bytes = 512; h.rate = SR; h.blocks = blocks; h.frames = blocks * BLK - 100; h.wave_off = 512; h.audio_off = 512 + blocks * 4;
+  h.bpm = 124; h.beat0 = -50; h.key = 14; h.energy = 200; h.gain = .8f; for (int i = 0; i < 8; i++) h.cue[i] = NO_CUE; h.cue[2] = 5000; sx_copy(h.title, "T", 64); sx_copy(h.artist, "A", 64);
+  Fn = 0; bn(&h, 512); memset(F + Fn, mark, blocks * (4 + ADPCM_BLOCK)); Fn += blocks * (4 + ADPCM_BLOCK);
+}
+static void frame_id(const char *id, const char *txt, u32 n) { bs(id); b1(0); b1(0); b1(0); b1(n + 1); b2(0); b1(0); (void)txt; }
+static void mp3(int frames, int tag /*0 none, 1 v2.3 UTF-16, 2 v2.4 UTF-8, 3 v1*/, bool lame, bool junk) {
+  Fn = 0;
+  if (tag == 1) { static const u8 u[] = { 0xFF, 0xFE, 'c', 0, 0xE9, 0, 0x3D, 0xD8, 0x00, 0xDE }; bs("ID3"); b1(3); b2(0); b1(0); b1(0); b1(1); b1(0x20); u32 s = Fn; frame_id("APIC", 0, 40); for (int i = 0; i < 41; i++) b1(0xFF); frame_id("TIT2", 0, sizeof u); b1(1); bn(u, sizeof u); frame_id("TPE1", 0, 3); b1(0); b1(0xD6); b1('l'); b1('f'); while (Fn < s + 160) b1(0); }
+  if (tag == 2) { bs("ID3"); b1(4); b2(0); b1(0); b1(0); b1(0); b1(64); u32 s = Fn; frame_id("TIT2", 0, 5); b1(3); bs("caf\xC3\xA9"); frame_id("TPE1", 0, 2); b1(3); bs("X"); b1(0); while (Fn < s + 64) b1(0); }
+  if (lame) { u32 s = Fn; b1(0xFF); b1(0xFB); b1(0x90); b1(0); for (int i = 0; i < 32; i++) b1(0); bs("Info"); b1(0); b1(0); b1(0); b1(1); b1(0); b1(0); b1((u32)frames >> 8); b1((u32)frames); bs("LAME3.100"); for (int i = 0; i < 12; i++) b1(0); b1(ENC >> 4); b1((ENC & 15) << 4 | 1200 >> 8); b1(1200 & 255); while (Fn < s + FB) b1(0); }
+  for (int k = 0; k < frames; k++) { if (junk && k == 10) for (int i = 0; i < 1000; i++) b1((u32)i * 7); b1(0xFF); b1(0xFB); b1(0x90); b1(0); b1(0xDA); b2((u32)k); for (int i = 7; i < FB; i++) b1(0x55); }
+  if (tag == 3) { u32 s = Fn; bs("TAG"); bs("Old title"); while (Fn < s + 33) b1(0); bs("Old artist"); while (Fn < s + 128) b1(' '); }
+}
+static track_t *load(int d, const char *path) {
+  put(path, F, Fn); loader_request(d, path); u32 g = loader_track(d)->generation; int n = 0;
+  while (loader_poll() && n < 2000000) n++;
+  CHECK(n < 2000000, "loader hangs on %s", path); CHECK(loader_track(d)->generation != g, "generation did not change"); CHECK(open_fds == 0, "%d files left open", open_fds); return loader_track(d);
+}
+// least squares fit of a sine on one channel: amplitude, and noise relative to it
+static void fit(const i16 *x, u32 from, u32 n, double f, double *a, double *noise) {
+  double w = 2 * M_PI * f / SR, ss = 0, cc = 0, sc = 0, xs = 0, xc = 0, e = 0;
+  for (u32 i = 0; i < n; i++) { double s = sin(w * i), c = cos(w * i), v = x[(from + i) * 2]; ss += s * s; cc += c * c; sc += s * c; xs += v * s; xc += v * c; }
+  double D = ss * cc - sc * sc, p = (xs * cc - xc * sc) / D, q = (xc * ss - xs * sc) / D;
+  for (u32 i = 0; i < n; i++) { double r = x[(from + i) * 2] - p * sin(w * i) - q * cos(w * i); e += r * r; }
+  *a = sqrt(p * p + q * q); *noise = sqrt(e / n);
+}
+static double db(double x) { return 20 * log10(x + 1e-12); }
+static double secs(void) { return (double)clock() / CLOCKS_PER_SEC; }
+
+static void t_adpcm(void) {
+  enum { N = 400 }; static i16 a[N * BLK * 2], b[N * BLK * 2]; static u8 z[N * ADPCM_BLOCK]; u32 r = 5; double lp = 0, lp2 = 0;
+  for (int mode = 0; mode < 4; mode++) {
+    static const char *nm[4] = { "sine 1 kHz -6 dB", "sine 8 kHz -6 dB", "music-like mix", "white noise -12 dB" };
+    for (int i = 0; i < N * BLK; i++) for (int c = 0; c < 2; c++) {
+      double t = (double)i / SR, w = (double)(i32)mx_rand(&r) / 2147483648.0, beat = fmod(t, .5), v;
+      if (c == 0) { lp += (w - lp) * .15; lp2 += (lp - lp2) * .15; }
+      v = mode == 0 ? .5 * sin(2 * M_PI * 1000 * t + c) : mode == 1 ? .5 * sin(2 * M_PI * 8000 * t + c) : mode == 3 ? .25 * w
+        : .5 * exp(-beat * 9) * sin(2 * M_PI * (50 * beat + 12 * (1 - exp(-beat * 30)))) + .12 * sin(2 * M_PI * 110 * t) + .08 * sin(2 * M_PI * 440 * t + c) + .05 * sin(2 * M_PI * 1318 * t) + .5 * lp2 + .1 * w * exp(-fmod(t, .125) * 60);
+      a[i * 2 + c] = (i16)lrint(v * 32767);
+    }
+    adpcm_state st[2] = { { 0, 0 }, { 0, 0 } };
+    double t0 = secs(); for (int k = 0; k < N; k++) adpcm_encode(st, a + k * BLK * 2, z + k * ADPCM_BLOCK);
+    double t1 = secs(); for (int q = 0; q < 10; q++) for (int k = 0; k < N; k++) adpcm_decode(z + k * ADPCM_BLOCK, b + k * BLK * 2);
+    double t2 = secs(), s = 0, e = 0; for (int i = 0; i < N * BLK * 2; i++) { double d = a[i] - b[i]; s += (double)a[i] * a[i]; e += d * d; }
+    printf("ADPCM %-20s signal-to-noise %.1f dB  (this PC: encode %.0f, decode %.0f ns/frame)\n", nm[mode], 10 * log10(s / e), (t1 - t0) * 1e9 / N / BLK, (t2 - t1) * 1e8 / N / BLK);
+    CHECK(10 * log10(s / e) > (mode == 3 ? 12 : mode == 1 ? 15 : 25), "ADPCM quality");
+    // the encoder's idea of the decoder must be the decoder: next block's header = last decoded sample
+    for (int k = 1; k < N; k++) { i16 p = (i16)(z[k * ADPCM_BLOCK] | z[k * ADPCM_BLOCK + 1] << 8); if (p != b[k * BLK * 2 - 2]) { CHECK(0, "encoder and decoder differ at block %d", k); break; } }
+  }
+}
+static void t_fetch(void) {
+  fA = 700; wav(SR, 2, 16, false, false, false, 50 * BLK + 77, tone); track_t *t = load(0, "f.wav");
+  static trk_cache c; static i16 all[60 * BLK * 2], x[700 * 2]; i16 blk[BLK * 2]; u32 r = 9; int e = 0; CHECK(t->state == TRK_READY && t->frames == 50 * BLK + 77, "state %d frames %u", t->state, t->frames);
+  for (u32 b = 0; b < t->blocks_ready; b++) { adpcm_decode(t->audio + b * ADPCM_BLOCK, blk); memcpy(all + b * BLK * 2, blk, sizeof blk); }
+  for (int i = 0; i < 20000; i++) { i32 f = (i32)(mx_rand(&r) % (53 * BLK)) - 300; int n = 1 + (int)(mx_rand(&r) % 700); trk_fetch(t, &c, f, n, x); for (int k = 0; k < n; k++) for (int q = 0; q < 2; q++) { i32 at = f + k; i16 w = at < 0 || at >= (i32)t->frames ? 0 : all[at * 2 + q]; e += x[k * 2 + q] != w; } }
+  trk_fetch(t, &c, INT32_MAX - 5, 700, x); e += x[699] != 0; trk_fetch(t, &c, INT32_MIN, 700, x); e += x[0] != 0;
+  CHECK(!e, "trk_fetch: %d wrong samples", e); printf("trk_fetch: 20000 random reads, %d wrong samples\n", e);
+}
+static void t_resample(void) {
+  static const u32 rates[] = { 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000 }; capmax = 200000; cap = malloc(capmax * 4);
+  for (int k = 0; k < 10; k++) {
+    u32 R = rates[k]; double nyq = (R < SR ? R : SR) / 2.0, a, no, worst = -200, wf = 0, w0 = 0; char line[200]; int o = 0;
+    static const double pass[] = { .06, .3, .6, .8, .85, .9 };
+    for (int i = 0; i < 6; i++) { fA = pass[i] * nyq; amp = .5; wav(R, 2, 32, true, false, false, R / 2, tone); load(0, "r.wav"); fit(cap, 2000, 10000, fA, &a, &no); if (i < 4 && no > w0) w0 = no; o += snprintf(line + o, 200 - (size_t)o, " %.2f:%+.2f", pass[i], db(a / 16383.5)); if (i < 4) CHECK(fabs(db(a / 16383.5)) < .1, "%u Hz: pass band %.2f dB at %.0f", R, db(a / 16383.5), fA); }
+    if (R > SR) for (double f = nyq * 1.06; f < R / 2.0 * .995; f += (R / 2.0 - nyq) / 23) { fA = f; wav(R, 2, 32, true, false, false, R / 2, tone); load(0, "r.wav"); double e = 0; for (u32 i = 2000; i < 12000; i++) e += (double)cap[i * 2] * cap[i * 2]; double l = db(sqrt(e / 10000 * 2) / 16383.5); if (l > worst) worst = l, wf = f; }
+    printf("resample %5u Hz: gain dB at share of Nyquist%s; error+images below 0.8: %.1f dB", R, line, db(w0 * sqrt(2) / 16383.5));
+    if (R > SR) printf("; worst alias %.1f dB (from %.0f Hz)", worst, wf); puts("");
+    CHECK(db(w0 * sqrt(2) / 16383.5) < -65, "resampler noise"); CHECK(R <= SR || worst < -55, "alias rejection");
+  }
+  fA = 1000; wav(44100, 2, 16, false, false, false, 1200, tone); track_t *t = load(0, "s.wav"); CHECK(t->frames == 1200u * SR / 44100, "length %u", t->frames);
+  double e = 0; for (int i = 30; i < 800; i++) { double d = cap[i * 2] - 16383.5 * sin(2 * M_PI * 1000 * i / SR); e = fmax(e, fabs(d)); } CHECK(e < 40, "time shift, error %.0f", e); printf("resampler alignment: largest difference to the exact 1 kHz sine %.1f of 16384\n", e);
+  free(cap); cap = NULL; amp = .5;
+  wav(44100, 2, 16, false, false, false, 44100 * 60, tone); double t0 = secs(); load(0, "s.wav"); printf("44.1 kHz wav, 60 s: whole loader without analysis %.0f ns per output frame on this PC\n", (secs() - t0) * 1e9 / 60 / SR);
+}
+static void t_formats(void) {
+  static const struct { int ch, bits; bool f, x, odd; } v[] = { { 1, 8, 0, 0, 0 }, { 2, 8, 0, 0, 1 }, { 1, 16, 0, 0, 1 }, { 2, 16, 0, 1, 0 }, { 1, 24, 0, 0, 0 }, { 2, 24, 0, 1, 1 }, { 2, 32, 0, 0, 0 }, { 1, 32, 1, 0, 1 }, { 2, 32, 1, 1, 0 }, { 6, 16, 0, 1, 0 } };
+  capmax = 40000; cap = malloc(capmax * 4); fA = 1000;
+  for (int i = 0; i < 10; i++) {
+    wav(SR, v[i].ch, v[i].bits, v[i].f, v[i].x, v[i].odd, 20000, tone); track_t *t = load(1, "dir/My song.wav"); double a, no; fit(cap, 100, 15000, 1000, &a, &no);
+    CHECK(t->state == TRK_READY && t->frames == 20000 && t->wave_ready == t->blocks_ready && fabs(a - 16383.5) < 140 && db(no / a) < (v[i].bits == 8 ? -40 : -75), "wav %d: state %d %s frames %u amp %.0f noise %.0f", i, t->state, t->error, t->frames, a, no);
+    CHECK(!strcmp(t->title, v[i].odd ? "Tune" : "My song") && !strcmp(t->artist, v[i].odd ? "Band" : ""), "wav %d title '%s' artist '%s'", i, t->title, t->artist);
+    CHECK(t->bpm == 128 && t->beat0 == 77 && t->key == 5 && t->gain == 1.5f, "analysis result");
+  }
+  static const char *want[4][2] = { { "x", "" }, { "c\xC3\xA9\xF0\x9F\x98\x80", "\xC3\x96lf" }, { "caf\xC3\xA9", "X" }, { "Old title", "Old artist" } };
+  for (int tag = 0; tag < 4; tag++) for (int lame = 0; lame < 2; lame++) {
+    mp3(60, tag, lame, false); track_t *t = load(1, "x.mp3"); u32 in = lame ? 60 * 1152 - ENC - 1200 : 60 * 1152, len = (u32)((u64)in * SR / 44100);
+    if (lame && len > (u32)((u64)(60 * 1152 - ENC - 529) * SR / 44100)) len = 0;
+    double e = 0; if (lame) for (int i = 40; i < 30000; i++) e = fmax(e, fabs(cap[i * 2] - src(i * 44100.0 / SR)));
+    CHECK(t->state == TRK_READY && t->frames == len && e < 30, "mp3 tag %d lame %d: state %d '%s' frames %u want %u, gapless error %.0f", tag, lame, t->state, t->error, t->frames, len, e);
+    CHECK(!strcmp(t->title, want[tag][0]) && !strcmp(t->artist, want[tag][1]), "tag %d: '%s' '%s'", tag, t->title, t->artist);
+  }
+  mp3(60, 0, false, true); track_t *t = load(1, "x.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)60 * 1152 * SR / 44100), "mp3 with junk inside: %u frames", t->frames);
+  mp3(3000, 0, false, false); load(1, "long.mp3"); CHECK(fin_calls == 4, "early guesses: %u calls", fin_calls - 1); printf("early analysis guesses in a 78 s track: %u\n", fin_calls - 1);
+  free(cap); cap = NULL;
+}
+static void t_cues(void) {
+  djt(100, 3); track_t *t = load(0, "q.djt"); CHECK(t->state == TRK_READY && t->frames == 25500 && t->bpm == 124 && t->beat0 == -50 && t->key == 14 && t->cue[2] == 5000 && t->cue[0] == NO_CUE && t->blocks_ready == 100, "djt fields");
+  t->cue[0] = 1234; t->cue[1] = 999999; t->cue[2] = NO_CUE; t->beat0 = 40; loader_save_cues(0); wav(SR, 2, 16, false, false, false, 5000, tone); t = load(0, "other.wav"); // save, then at once another track
+  CHECK(t->cue[0] == NO_CUE, "cues of the old track stay"); CHECK(look("q.djt.cue3") >= 0 && look("other.wav.cue3") < 0, "cue file name");
+  djt(100, 3); t = load(0, "q.djt"); CHECK(t->cue[0] == 1234 && t->cue[1] == NO_CUE && t->cue[2] == NO_CUE && t->beat0 == 40, "cues not read back: %u %u %u %d", t->cue[0], t->cue[1], t->cue[2], t->beat0);
+  loader_eject(0); while (loader_poll()) {} CHECK(t->state == TRK_EMPTY && !t->blocks_ready && !t->title[0], "eject");
+}
+static void t_cancel(void) {
+  char n[] = "A.djt"; u32 r = 77; int done = 0; for (int i = 0; i < 8; i++) { n[0] = (char)('A' + i); djt(900 + (u32)i * 40, (u8)n[0]); put(n, F, Fn); }
+  watch = true; tick = now_us; w_ready = 0; double worst = 0;
+  for (int i = 0; i < 3000; i++) {
+    n[0] = (char)('A' + mx_rand(&r) % 8); loader_request(0, n); if (mx_rand(&r) % 4 == 0) { n[0] = (char)('A' + mx_rand(&r) % 8); loader_request(0, n); }
+    if (mx_rand(&r) % 9 == 0) loader_request(1, "x.mp3");
+    int k = (int)(mx_rand(&r) % 60); bool more = true; while (k-- && more) { u64 t0 = now_us; more = loader_poll(); worst = fmax(worst, (double)(now_us - t0)); }
+    if (!more) { done++; CHECK(loader_track(0)->state == TRK_READY && !strcmp(loader_track(0)->path, n), "newest request did not win"); }
+  }
+  while (loader_poll()) {} watch = false; CHECK(!strcmp(loader_track(0)->path, n) && loader_track(0)->state == TRK_READY, "newest request did not win at the end");
+  printf("cancellation: 3000 requests, %d finished loads, %d reads by the audio side, %d torn; longest poll %.1f ms (virtual clock)\n", done, w_reads, w_torn, worst / 1000); CHECK(!w_torn && w_reads > 10000, "torn audio");
+}
+static int runs, st_ready, st_err; static trk_cache fc;
+static void one(const char *name) {
+  track_t *t = load(0, name); static i16 x[600]; runs++; if (t->state == TRK_READY) st_ready++; else st_err++;
+  bool ok = (t->state == TRK_READY && t->frames && t->frames <= t->cap_blocks * BLK && t->blocks_ready >= (t->frames + BLK - 1) / BLK) || (t->state == TRK_ERROR && t->error[0] && !t->blocks_ready);
+  CHECK(ok && !t->title[63] && !t->artist[63] && !t->error[47], "fuzz %s: state %d '%s' frames %u blocks %u", name, t->state, t->error, t->frames, t->blocks_ready); CHECK(t->title[0], "no title");
+  for (int i = 0; i < 4; i++) trk_fetch(t, &fc, (i32)(mx_rand(&rng) % (t->frames + 500)) - 100, 300, x);
+}
+static void t_fuzz(void) {
+  static u8 base[8][80000]; u32 len[8]; const char *nm[8]; u32 r = 4242;
+#define KEEP_AS(i, s) do { len[i] = Fn; memcpy(base[i], F, Fn); nm[i] = s; } while (0)
+  fA = 500; wav(44100, 2, 16, false, true, true, 3000, tone); KEEP_AS(0, "z0.wav"); wav(48000, 1, 24, false, false, true, 3000, tone); KEEP_AS(1, "z1.wav"); wav(96000, 2, 32, true, true, true, 3000, tone); KEEP_AS(2, "z2.wav");
+  djt(60, 0x5A); KEEP_AS(3, "z3.djt"); mp3(30, 1, true, false); KEEP_AS(4, "z4.mp3"); mp3(30, 2, true, true); KEEP_AS(5, "z5.mp3"); mp3(30, 3, false, false); KEEP_AS(6, "z6.mp3"); wav(8000, 2, 8, false, false, false, 900, tone); KEEP_AS(7, "z7.wav");
+  for (int f = 0; f < 8 && bad < 20; f++) {
+    for (u32 n = 0; n < len[f]; n += n < 700 ? 1 : 1 + mx_rand(&r) % (len[f] / 40)) { memcpy(F, base[f], n); Fn = n; one(nm[f]); }                                           // truncated
+    for (int i = 0; i < 1500 && bad < 20; i++) { memcpy(F, base[f], len[f]); Fn = len[f]; int k = 1 + (int)(mx_rand(&r) % 6); u32 span = i % 3 ? 300 : Fn; while (k--) { static const u8 nasty[] = { 0, 1, 0x7F, 0x80, 0xFF, 0xFE }; u32 at = mx_rand(&r) % span; F[at] = i & 1 ? nasty[mx_rand(&r) % 6] : (u8)mx_rand(&r); } one(nm[f]); } // changed bytes
+  }
+  for (int i = 0; i < 300; i++) { Fn = mx_rand(&r) % 5000; for (u32 k = 0; k < Fn; k++) F[k] = (u8)mx_rand(&r); one(i & 1 ? "n.mp3" : "n.wav"); }                                 // noise
+  CHECK(guards(), "write outside a buffer"); loader_request(0, "nothing.wav"); while (loader_poll()) {} CHECK(loader_track(0)->state == TRK_ERROR, "missing file");
+  printf("fuzz: %d damaged files, %d played, %d refused, guard zones %s\n", runs, st_ready, st_err, guards() ? "intact" : "BROKEN");
+}
+static void t_long(void) { // longer than the deck buffer
+  track_t *t = loader_track(0); u32 capf = t->cap_blocks * BLK; fA = 300; wav(SR, 1, 8, false, false, false, capf + 5000, tone); load(0, "long.wav"); CHECK(t->state == TRK_READY && t->frames == capf && t->error[0], "too long: %d %u", t->state, t->frames);
+  wav(SR * 2, 1, 8, false, false, false, capf * 2 + 9000, tone); load(0, "long2.wav"); CHECK(t->state == TRK_READY && t->frames == capf && t->error[0], "too long, resampled: %d %u", t->state, t->frames); CHECK(guards(), "write outside a buffer"); printf("too long track: cut at the buffer's end, note '%s'\n", t->error);
+}
+static void t_lib(void) {
+  static lib_entry e[20]; int n = lib_scan("sdmc:/", e, 20); static const char *w[] = { "alpha", "Zed", "a.wav", "b.MP3", "C.djt", "caf\xC3\xA9.mp3" };
+  CHECK(n == 6, "root: %d entries", n); for (int i = 0; i < 6 && i < n; i++) CHECK(!strcmp(e[i].name, w[i]) && e[i].is_dir == (i < 2), "entry %d is %s", i, e[i].name); CHECK(!strcmp(e[2].path, "sdmc:/a.wav"), "path %s", e[2].path);
+  n = lib_scan("sdmc:/music/x/", e, 20); CHECK(n == 7 && !strcmp(e[0].name, "..") && !strcmp(e[0].path, "sdmc:/music") && !strcmp(e[3].path, "sdmc:/music/x/a.wav"), "folder: %s %s", e[0].path, e[3].path);
+  lib_scan("sdmc:/music", e, 20); CHECK(!strcmp(e[0].path, "sdmc:/"), "up: %s", e[0].path); n = lib_scan("sdmc:/music", e, 3); CHECK(n == 3, "max"); n = lib_scan("sdmc:/", e, 0); CHECK(n == 0, "max 0"); puts("library scan ok");
+}
+int main(void) {
+  loader_init(4 << 20); track_t *t = loader_track(0); CHECK(t->state == TRK_EMPTY && !loader_poll(), "start"); double t0 = secs();
+  t_adpcm(); t_fetch(); t_formats(); t_cues(); t_lib(); t_long(); t_cancel(); t_resample(); t_fuzz();
+  printf("%s, %d failures, %.1f s\n", bad ? "FAILED" : "PASSED", bad, secs() - t0); return bad != 0;
+}

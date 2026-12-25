@@ -1,4 +1,5 @@
 // Sampler test: python tools/cc.py test_sampler.exe tests/test_sampler.c core/mathx.c -- [kit.wav]
+#pragma clang diagnostic ignored "-Wdouble-promotion"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -21,6 +22,7 @@ static int bad; static f32 L[BLK], R[BLK]; static u32 rs = 5;
 #define OK(c, ...) do { bool ok_ = (c); printf("%s ", ok_ ? "ok  " : "FAIL"); printf(__VA_ARGS__); printf("\n"); if (!ok_) bad++; } while (0)
 static f32 out[400 * BLK], outr[400 * BLK];
 static void run_blocks(int n) { for (int b = 0; b < n; b++) { smp_render(out + b * BLK, outr + b * BLK); } }
+static int used(void) { int n = 0; for (int i = 0; i < NVOICE; i++) n += vs[i].buf >= 0; return n; }
 static void settle(void) { for (int i = 0; i < 400; i++) { smp_render(L, R); smp_background(); } }
 static void fresh(void) { smp_init(); nfs = 0; }
 static f32 step_max(const f32 *x, int n) { f32 m = 0; for (int i = 1; i < n; i++) { f32 d = fabsf(x[i] - x[i - 1]); if (d > m) m = d; } return m; }
@@ -67,7 +69,7 @@ static void t_wav(void) {
     fresh(); int n = c[k].rate; for (int i = 0; i < n; i++) sig[i] = 0.5 * sin(2 * M_PI * c[k].hz * i / n);
     fs_put("sdmc:/s/03.WAV", wavbuf, mk_wav(wavbuf, c[k].tag, c[k].ch, c[k].rate, c[k].bits, sig, n)); int got = smp_load_dir("sdmc:/s");
     pad_t *p = &pads[2]; if (got != 1 || p->buf < 0) { OK(false, "wav %d did not load", k); continue; }
-    const i16 *x = pool + bufs[p->buf].off; double rest, a = tone(x + 1000 * p->ch, p->ch, SR - 3000, c[k].hz, &rest), inv = 0; if (p->ch == 2) for (int i = 0; i < SR; i++) inv = fmax(inv, abs(x[2 * i] + x[2 * i + 1]));
+    const i16 *x = pool + bufs[p->buf].off; double rest, a = tone(x + 1000 * p->ch, p->ch, 4091 * 7 /* whole periods of any multiple of 8 Hz */, c[k].hz, &rest), inv = 0; if (p->ch == 2) for (int i = 0; i < SR; i++) inv = fmax(inv, abs(x[2 * i] + x[2 * i + 1]));
     OK(abs((int)p->len - SR) <= 1 && fabs(20 * log10(a / 0.5)) < 0.5 && 20 * log10(a / rest) > c[k].snr && inv <= 2, "wav %d Hz %d bit %d ch: length %u, level %+.2f dB, tone/rest %.1f dB", c[k].rate, c[k].bits, c[k].ch, p->len, 20 * log10(a / 0.5), 20 * log10(a / rest));
   }
   fresh(); for (int i = 0; i < 48000; i++) sig[i] = 0.5 * sin(2 * M_PI * 20000 * i / 48000.0);
@@ -91,7 +93,7 @@ static void t_wav(void) {
 }
 static void t_modes(void) {
   fresh(); i16 *x = give(0, 5000, 1); for (int i = 0; i < 5000; i++) x[i] = 16384;
-  int worst = 0; for (int off = 0; off < BLK; off += 51) { smp_pad(0, 1, off); run_blocks(24); int first = 0, last = 0; for (int i = 0; i < 24 * BLK; i++) if (out[i] != 0) { if (!last) first = i; last = i; } int e = abs(first - off - 1) + abs(last - off - 4998); if (e > worst) worst = e; if (vs[0].buf >= 0) worst = 999; }
+  int worst = 0; for (int off = 0; off < BLK; off += 51) { smp_pad(0, 1, off); run_blocks(24); int first = 0, last = 0; for (int i = 0; i < 24 * BLK; i++) if (out[i] != 0) { if (!last) first = i; last = i; } int e = abs(first - off - 1) + abs(last - off - 4998); if (e > worst) worst = e; if (used()) worst = 999; }
   OK(worst <= 6, "one shot: start and end within %d frames of the asked offset", worst);
   smp_cmd(C_PAD_MODE, 0, GATE, 0); smp_pad(0, 1, 0); smp_render(L, R); smp_pad(0, 0, 100); run_blocks(3); int last = 0; for (int i = 0; i < 3 * BLK; i++) if (out[i] != 0) last = i;
   OK(last >= 250 && last <= 265, "gate: released at frame 100, silent after frame %d", last);
@@ -99,13 +101,13 @@ static void t_modes(void) {
   smp_cmd(C_PAD_MODE, 0, REVERSE, 0); smp_pad(0, 1, 0); run_blocks(24); f32 err = 0; for (int i = 40; i < 4800; i++) err = fmaxf(err, fabsf(out[i] * 32768 - x[4999 - i])); OK(err < 0.1f, "reverse: largest error %.3f of 32768", err);
   for (int i = 0; i < 5000; i++) x[i] = (i16)(10000 * sin(2 * M_PI * i / 50)); // whole periods: a perfect loop
   smp_cmd(C_PAD_MODE, 0, LOOP, 0); smp_pad(0, 1, 0); run_blocks(390); err = 0; for (int i = 40; i < 390 * BLK; i++) err = fmaxf(err, fabsf(out[i] * 32768 - x[i % 5000])); OK(err < 200, "loop: 99840 frames follow the exact period, largest error %.1f of 10000", err);
-  smp_pad(0, 0, 0); smp_render(L, R); bool held = live(&vs[0]); smp_pad(0, 1, 0); run_blocks(2); OK(held && vs[0].buf < 0, "loop: release keeps it, second press stops it");
+  smp_pad(0, 0, 0); smp_render(L, R); bool held = used() == 1; smp_pad(0, 1, 0); run_blocks(2); OK(held && !used(), "loop: release keeps it, second press stops it");
   give(1, 9000, 1); smp_cmd(C_PAD_MODE, 1, LOOP, 0); smp_pad(0, 1, 0); run_blocks(4); smp_pad(1, 1, 0); run_blocks(2); eng_view v = {0}; smp_view(&v); OK(v.pad_on == 2 && v.voices == 1 && v.pad_full == 3 && v.pad_mode[1] == LOOP, "choke: a new loop stops the other one");
   // pitch, level, pan
   fresh(); x = give(0, 60000, 1); for (int i = 0; i < 60000; i++) x[i] = (i16)(16384 * sin(2 * M_PI * 500.0 * i / SR));
   smp_cmd(C_PAD_MODE, 0, SMP_PITCH, 12); smp_cmd(C_PAD_MODE, 0, SMP_LEVEL, 0.5f); smp_cmd(C_PAD_MODE, 0, SMP_PAN, 0.5f); smp_pad(0, 1, 0); run_blocks(60);
   static i16 t[2][60 * BLK]; for (int i = 0; i < 60 * BLK; i++) t[0][i] = (i16)(out[i] * 32768), t[1][i] = (i16)(outr[i] * 32768);
-  double rest, al = tone(t[0] + 512, 1, 14000, 1000, &rest), ar = tone(t[1] + 512, 1, 14000, 1000, &rest); OK(fabs(al - 0.125) < 0.002 && fabs(ar - 0.25) < 0.003 && 20 * log10(ar / rest) > 45, "pitch +12: 1000 Hz, left %.3f right %.3f, tone/rest %.1f dB", al, ar, 20 * log10(ar / rest));
+  double rest, al = tone(t[0] + 512, 1, 4091 * 3, 1000, &rest), ar = tone(t[1] + 512, 1, 4091 * 3, 1000, &rest); OK(fabs(al - 0.125) < 0.002 && fabs(ar - 0.25) < 0.003 && 20 * log10(ar / rest) > 45, "pitch +12: 1000 Hz, left %.3f right %.3f, tone/rest %.1f dB", al, ar, 20 * log10(ar / rest));
 }
 static void t_click(void) { // a slow loud wave: any jump in the output shows up as a large step
   fresh(); f32 worst = 0; int hits = 0;
@@ -119,7 +121,7 @@ static void t_click(void) { // a slow loud wave: any jump in the output shows up
   OK(worst < 0.25f, "click search: %d hits, 12 voices at full level, largest step between frames %.3f (one hard cut would give up to 0.9)", hits, worst);
   // the attack alone
   smp_cmd(C_PANIC, 0, 0, 0); run_blocks(3); smp_cmd(C_PAD_MODE, 0, SMP_LEVEL, 1); smp_cmd(C_PAD_MODE, 0, SMP_PAN, 0); smp_cmd(C_PAD_MODE, 0, SMP_PITCH, 0); smp_cmd(C_PAD_MODE, 0, LOOP, 0); smp_pad(0, 1, 7); run_blocks(200); f32 s = step_max(out, 200 * BLK); smp_pad(0, 1, 9); run_blocks(3); f32 e = step_max(out, 3 * BLK);
-  OK(s < 0.09f && e < 0.02f && vs[0].buf < 0, "one voice: largest step %.4f during start and mismatched loop ends, %.4f at the stop", s, e);
+  OK(s < 0.09f && e < 0.02f && !used(), "one voice: largest step %.4f during start and mismatched loop ends, %.4f at the stop", s, e);
 }
 static void t_slice(void) {
   fresh(); int n = 4 * SR; i16 *x = give(3, n, 2); static const int at[8] = { 0, 13000, 25111, 40007, 60000, 71234, 90001, 110500 }; memset(x, 0, n * 4);
@@ -145,7 +147,7 @@ static void t_record(void) {
   fail_io = 1; smp_cmd(C_PAD_GRAB, 6, 0, 1); settle(); fail_io = 0; OK(save.state == 0 && pads[6].len == 15000, "a full SD card does not disturb the pad");
 }
 static void t_stress(void) {
-  fresh(); smp_load_dir("sdmc:/s"); static i16 m[2 * BLK]; f32 top = 0; int live_max = 0, i, fin = 1; u32 low = pool_n; clock_t t0 = 0; double audio = 0;
+  fresh(); smp_load_dir("sdmc:/s"); static i16 m[2 * BLK]; f32 top = 0; int live_max = 0, i, fin = 1; u32 low = pool_n; 
   for (i = 0; i < 60000; i++) {
     int k = mx_rand(&rs) % 3; while (k--) {
       static const u16 ops[] = { C_PAD, C_PAD, C_PAD, C_PAD_MODE, C_PAD_MODE, C_PAD_SLICE, C_PAD_GRAB, C_PAD_CLEAR, C_MIC_REC, C_RESAMPLE, C_PANIC, C_ALLOFF, C_NONE };
@@ -155,10 +157,10 @@ static void t_stress(void) {
       if (op == C_PAD_SLICE && (mx_rand(&rs) & 1)) b |= SMP_TRANSIENT;
       if (op == C_PAD_GRAB || op == C_MIC_REC || op == C_RESAMPLE) b &= 1, f *= 4;
       if (mx_rand(&rs) % 200 == 0) f = NAN; else if (mx_rand(&rs) % 200 == 0) f = INFINITY; else if (mx_rand(&rs) % 200 == 0) b = (int)mx_rand(&rs);
-      if (op == C_PAD) smp_pad(a, f, b * 13); else smp_cmd(op, a, b, f);
+      if (op == C_PAD) smp_pad(a, f, (int)(b * 13u)); else smp_cmd(op, a, b, f);
     }
     for (int j = 0; j < 2 * BLK; j++) m[j] = (i16)(mx_rand(&rs) >> 17);
-    smp_mic(m, BLK); smp_master(m, BLK); t0 = clock(); smp_render(L, R); audio += clock() - t0; if (mx_rand(&rs) & 1) smp_background();
+    smp_mic(m, BLK); smp_master(m, BLK); smp_render(L, R); if (mx_rand(&rs) & 1) smp_background();
     int nl = 0; for (int j = 0; j < NVOICE; j++) nl += live(&vs[j]);
     if (nl > live_max) live_max = nl;
     for (int j = 0; j < BLK; j++) { if (!isfinite(L[j]) || !isfinite(R[j])) fin = 0; f32 a = fmaxf(fabsf(L[j]), fabsf(R[j])); if (a > top) top = a; }

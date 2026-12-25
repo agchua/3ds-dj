@@ -439,7 +439,7 @@ static bool kit_make(int pad) {
   const kit_t *q = &kit[pad]; const u32 n = (u32)(q->len * SR) & ~1u, E = (u32)(q->echo * SR); u32 seed = 77 + pad, next = q->reps ? (u32)(SR / q->rate) : n; int reps = q->reps;
   int b = buf_alloc(n, n); if (b < 0) return false;
   i16 *o = pool + bufs[b].off; f32 ph[8] = {0}, dp[8] = {0}, ratio[8], dz = 1, kz = q->dt > 0 ? mx_exp2(-16 * 1.442695f / (q->dt * SR)) : 0;
-  int no = q->n * (q->det > 0 ? 2 : 1); f32 ic1 = 0, ic2 = 0, a1 = 0, a2 = 0, a3 = 0, env = 0, amp = 1, kd = 1, mixn = q->noise, mixt = q->n ? (1 - mixn) / q->n : 0; i32 hold = 0, peak = 1; bool up = true;
+  int no = q->n * (q->det > 0 ? 2 : 1); f32 ic1 = 0, ic2 = 0, low = 0, a1 = 0, a2 = 0, a3 = 0, env = 0, amp = 1, kd = 1, mixn = q->noise, mixt = q->n ? (1 - mixn) / q->n : 0; i32 hold = 0, peak = 1; bool up = true;
   for (int i = 0; i < no; i++) ratio[i] = mx_exp2(q->note[i % q->n] * (1 / 12.0f)) * (1 + (i < q->n ? -q->det : q->det)), ph[i] = i * 0.37f - mx_floor(i * 0.37f);
   if (q->sine) ph[0] = 0;
   if (q->det > 0) mixt *= 0.6f;
@@ -462,7 +462,8 @@ static bool kit_make(int pad) {
     x = t * mixt + (mixn > 0 ? mx_randf(&seed) * mixn : 0);
     f32 v3 = x - ic2, v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3; ic1 = 2 * v1 - ic1; ic2 = 2 * v2 - ic2;
     x = q->ft == 0 ? v2 : q->ft == 1 ? v1 : x - q->k * v1 - v2;
-    x = mx_tanh(x * q->drive) * env * amp * 14000;
+    x = mx_tanh(x * q->drive); low += (x - low) * 0.0015f;                         // the drive makes some DC: high pass at 8 Hz
+    x = (x - low) * env * amp * 14000;
     if (E && i >= E) x += o[i - E] * q->fb;
     if (n - i < 400) x *= (n - i) * (1 / 400.0f);
     i32 y = mx_iclamp((i32)x, -32768, 32767); o[i] = (i16)y; y = y < 0 ? -y : y; if (y > peak) peak = y;
@@ -488,10 +489,10 @@ static bool load_one(const char *dir, const char *name, int pad, bool own) {
 }
 int smp_load_dir(const char *dir) {                                                // returns the number of files loaded; 0 = built-in kit
   int count = 0, k = 0, n; if (!pool) return 0;
-  n = sx_copy(dir_rec, dir, 190); while (n && dir_rec[n - 1] == '/') n--;
-  memset(&found, 0, sizeof found); hal_list(dir, on_file, NULL);
-  for (int i = 0; i < NPAD; i++) if (found.num[i][0]) count += load_one(dir, found.num[i], i, false);
-  for (int i = 0; i < NPAD; i++) while (pads[i].buf < 0 && k < found.n) count += load_one(dir, found.other[k++], i, false);
+  n = sx_copy(dir_rec, dir, 190); while (n && dir_rec[n - 1] == '/') dir_rec[--n] = 0;
+  memset(&found, 0, sizeof found); hal_list(dir_rec, on_file, NULL);
+  for (int i = 0; i < NPAD; i++) if (found.num[i][0]) count += load_one(dir_rec, found.num[i], i, false);
+  for (int i = 0; i < NPAD; i++) while (pads[i].buf < 0 && k < found.n) count += load_one(dir_rec, found.other[k++], i, false);
   if (!count) for (int i = 0; i < NPAD; i++) kit_make(i);
   sx_copy(dir_rec + n, "/rec", 5);
   for (int i = 0; i < NPAD; i++) { char p[220]; rec_name(p, i); count += wav_load(p, i, true); }

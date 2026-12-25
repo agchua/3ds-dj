@@ -1,0 +1,6 @@
+build/
+out/*.wav
+out/frames/
+*.o
+*.elf
+__pycache__/

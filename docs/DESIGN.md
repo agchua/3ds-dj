@@ -1,0 +1,11 @@
+# DJ, synth and visualizer for the Nintendo 3DS: design
+Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`.
+- Own code only, C11 with GNU extensions, freestanding: in `core/` include nothing but `dj.h`/`viz.h`; no libc, no libm, no malloc, no printf. Float, never double, in inner loops (the CPU has scalar VFPv2, no NEON). Division and square root are slow (19 cycles): keep them out of per-sample loops.
+- Do not copy code from GPL or unlicensed projects. Read documentation (3dbrew, GBATEK) and learn facts from sources, then write your own.
+- Memory: big buffers from `arena_alloc` in the module's init; small state static.
+- Threads: loader thread (SD card, decoding, analysis), audio thread (`eng_render`), main thread (input, drawing). Only the ring in engine.c and the volatile fields in track_t cross threads.
+- Target: Old 3DS, one ARM11 core at 268 MHz = 8190 cycles per audio frame at 32728 Hz. Audio may use half. Budget in cycles per frame: each deck 600 with keylock, each mixer strip 200, both effects 500, synth 1000, sampler 400, master 150. Visuals: about 4 million cycles per picture at 30 pictures a second, for 400x240 (twice that area in 3D).
+- No clicks: every gain, filter and jump is smoothed or crossfaded (about 5 ms).
+- Tests: `tests/test_<module>.c`, host program that exits non-zero on failure and prints the measured numbers. Build and run ONLY with `python tools/cc.py` (it holds a lock so that this PC runs one job at a time; the PC loses power under load). Keep every run under 60 s. Also compile-check with `python tools/cc.py --arm core/<file>.c`, no warnings.
+- No personal music, names or paths of the owner in the repository. Test sounds are generated.
+- Only edit the files you own. If an interface cannot work, say so in your result instead of changing dj.h.

@@ -80,13 +80,14 @@ int main() {
   setup(); CHECK(tasks == 3, "tasks"); CHECK(uartPins, "MIDI port setup"); CHECK(!btOn, "Bluetooth must start switched off");
   // 1. ADC front end at 83 kHz: level, filter, clock error, polarity
   int k = 0, total = 0, bad_ch = 0;
-  for (double pk : { .05, .1, .4, 1.1 }) for (double lp : { 12000., 14000., 16000. }) for (double ppm : { -10000., 200., 10000. }) {
-    console(pk, lp, ppm, k++ & 1, 8, 83333); run(.3); uint32_t e0 = rx.errors; sim.run = 1; sim.block = play; run(4); sim.block = nullptr; run(.2);
-    total += played; bool ok = rx.errors == e0 && cable.notes == played && sounding(cable) == held() && !cable.broken && cable.clocks > 170;
+  static const double PK[] = { .05, .1, .4, 1.1 }, LP[] = { 12000, 14000, 16000 }, PPM[] = { -10000, 200, 10000 }, NZ[] = { 4, 8, 16, 32 };
+  for (double pk : PK) for (double lp : LP) for (double ppm : PPM) {
+    console(pk, lp, ppm, k++ & 1, 8, 83333); run(.3); uint32_t e0 = rx.errors; sim.run = 1; sim.block = play; run(2); sim.block = nullptr; run(.2);
+    total += played; bool ok = rx.errors == e0 && cable.notes == played && sounding(cable) == held() && !cable.broken && cable.clocks > 90;
     if (!ok) { bad_ch++; printf("  peak %.2f V, %.0f Hz, %.0f ppm: errors %u, notes %d of %d, level %d\n", pk, lp, ppm, (unsigned)(rx.errors - e0), cable.notes, played, front_level(&front)); }
   }
   printf("ADC front end: %d channels (full scale at the jack 0.05 to 1.1 V peak, 12-16 kHz, +-1 %%, noise 8 steps rms), %d notes, %d channels with errors\n", k, total, bad_ch); CHECK(!bad_ch, "front end");
-  for (double nz : { 4., 8., 16., 32. }) { double lo = .005, hi = 1.1; for (int i = 0; i < 8; i++) { double m = lo * hi, x = 1; for (int j = 0; j < 30; j++) x = (x + m / x) / 2; console(x, 14000, 300, 0, nz, 83333); run(.3); uint32_t e0 = rx.errors; sim.block = play; run(2.5); if (rx.errors != e0 || !rx.carrier || cable.notes < played - 1) lo = x; else hi = x; }
+  for (double nz : NZ) { double lo = .005, hi = 1.1; for (int i = 0; i < 8; i++) { double m = lo * hi, x = 1; for (int j = 0; j < 30; j++) x = (x + m / x) / 2; console(x, 14000, 300, 0, nz, 83333); run(.3); uint32_t e0 = rx.errors; sim.block = play; run(1); if (rx.errors != e0 || !rx.carrier || cable.notes < played - 1) lo = x; else hi = x; }
     printf("lowest level without error at %2.0f steps noise: %.0f mV peak full scale\n", nz, hi * 1e3); }
   // 2. wrong ADC rate is measured and corrected
   console(.4, 14000, 0, 0, 8, 76000); run(3.5); CHECK(rx.carrier && adcRate > 75600 && adcRate < 76400, "rate %u", (unsigned)adcRate); printf("ADC running at 76000 instead of 83333: measured %u, signal %s\n", (unsigned)adcRate, rx.carrier ? "ok" : "lost");

@@ -206,7 +206,7 @@ static int walk(const char *p, u32 *dir, const char **leaf, u32 *len) {
   for (;;) {
     while (*p == '/') p++;
     if (!*p) return 0;
-    if (*len) { int e = lookup(*dir, *leaf, *len); if (e) return e; if (!(E.attr & 0x10)) return FE_NOENT; if (E.first && !isclus(E.first)) return FE_IO; *dir = E.first; if (V.fat32 && *dir == V.rootclus) *dir = 0; }
+    if (*len) { int e = lookup(*dir, *leaf, *len); if (e) return e; if (!(E.attr & 0x10)) return FE_NOENT; if (!isclus(E.first) || (V.fat32 && E.first == V.rootclus)) return FE_IO; *dir = E.first; } // a folder that claims to be the root would lead writes out of our folder
     u32 n = 0; while (p[n] && p[n] != '/') n++;
     if (p[0] == '.' && (n == 1 || (n == 2 && p[1] == '.'))) return FE_ARG;
     *leaf = p; *len = n; p += n;
@@ -426,7 +426,7 @@ int fat_mkdir(const char *path) {
 static bool too_long(const char *s) { for (int i = 0; i < 256; i++) if (!s[i]) return false; return true; } // the mailbox record holds 255 bytes
 int fat_list(const char *path, u32 skip, bool (*cb)(void *, const char *, bool, u32), void *ctx, bool *more) {
   u32 dir, n; const char *leaf; *more = false; int e = walk(path, &dir, &leaf, &n); if (e) return e;
-  if (n) { if ((e = lookup(dir, leaf, n))) return e; if (!(E.attr & 0x10)) return FE_NOENT; dir = E.first; if (dir && !isclus(dir)) return FE_IO; }
+  if (n) { if ((e = lookup(dir, leaf, n))) return e; if (!(E.attr & 0x10)) return FE_NOENT; dir = E.first; if (!isclus(dir)) return FE_IO; }
   dpos d; bool done = false; dopen(&d, dir); int r, count = 0;
   while ((r = dread(&d, &done)) > 0) {
     if (E.shortn[0] == '.') continue;                        // "." and ".."

@@ -87,7 +87,7 @@ static void t_tails(void) {
   for (int u = 0; u < 2; u++) { set(u, FX_ECHO, 1, 1, 0.5f, 0.5f); fx_on(u, true); }
   for (int k = 0; k < 128 * 6; k++) { double b = beat; if (k == 128) for (int u = 0; u < 2; u++) { fx_on(u, false); set(u, FX_ROLL, 1, 0.5f, 0.5f, 0.5f); } if (k == 400) { fx_on(0, true); fx_on(1, true); }
     for (int u = 0; u < 2; u++) { for (int i = 0; i < BLK; i++) L[i] = R[i] = k < 128 || k >= 400 ? (k < 128 ? 0.5f * sinf((k * BLK + i) * 0.03f) : 0) : 0.4f; beat = b; run(u, 120); if (k > 700) for (int i = 0; i < BLK; i++) { if (u) e1 += L[i]; else e0 += L[i], n++; } } }
-  CHECK(fabsf(e0 / n - 0.38f) < 0.04f && fabsf(e1 / n - 0.38f) < 0.04f, "both units change from echo to roll: both rolls play (%.3f %.3f of 0.4)", e0 / n, e1 / n);
+  CHECK(fabsf(e0 / n - 0.343f) < 0.02f && fabsf(e1 / n - 0.343f) < 0.02f, "both units change from echo to roll: both rolls play (%.3f %.3f, expected 0.343 = 0.4 after 2.4 s of the 0.01 Hz high pass)", e0 / n, e1 / n);
   fresh(); set(0, FX_NOISE, 1, 0.8f, 0.3f, 1); fx_on(0, true); int zc[4] = {0}; f32 rm[4] = {0}, pv = 0; // riser: one bar at 120
   for (int k = 0; k < 256; k++) { zero(); run(0, 120); for (int i = 0; i < BLK; i++) { zc[k / 64] += (L[i] > 0) != (pv > 0); rm[k / 64] += L[i] * L[i]; pv = L[i]; } }
   CHECK(zc[0] < zc[1] && zc[1] < zc[2] && zc[2] < zc[3] && rm[3] > rm[0], "noise riser, quarter bars: %d %d %d %d Hz, RMS %.3f %.3f %.3f %.3f", zc[0], zc[1], zc[2], zc[3], sqrtf(rm[0] / 16384), sqrtf(rm[1] / 16384), sqrtf(rm[2] / 16384), sqrtf(rm[3] / 16384));

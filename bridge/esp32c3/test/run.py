@@ -14,6 +14,7 @@ objs = []
 for name, args in (('sim', [str(H / 'sim.c')]), ('midi', [str(R / 'core/midi.c')]), ('mathx', [str(R / 'core/mathx.c')]), ('decode', [str(D / 'decode.c')]), ('front', [str(D / 'front.c')]),
                    ('test', ['-x', 'c++', '-std=gnu++20', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics', '-Wno-unused-function', '-I', str(H / 'mock'), '-I', str(D), str(B / 'dongle_test.cpp')])):
     o = str(B / f'dongle_{name}.o'); objs.append(o)
+    if name != 'test' and pathlib.Path(o).exists() and pathlib.Path(o).stat().st_mtime > max(f.stat().st_mtime for f in (pathlib.Path(args[-1]), R / 'core/dj.h', H / 'sim.h', D / 'decode.h', D / 'front.h')): continue
     if subprocess.run([*cc, *Z, *w, '-c', *args, '-o', o]).returncode: sys.exit(1)
 if subprocess.run([*cc, *Z, *w, *objs, '-o', out]).returncode: sys.exit(1)
 sys.exit(subprocess.run([*cc, out]).returncode)

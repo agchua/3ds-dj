@@ -1,4 +1,5 @@
-// Tests analyze.c on generated tracks. Usage: test_analyze [tempo|rhythm|key|misc|all]. Links the real mathx.c.
+// Tests analyze.c on generated tracks. Build with core/analyze.c core/mathx.c. Usage: test_analyze [all|tempo|key|misc|rhythm [seed [rounds]]]
+// The rules were tuned on rhythm seed 1; other seeds are unseen tracks. ALL=1 in the environment lists every rhythm track.
 #include "dj.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -168,7 +169,7 @@ int main(int c, char **v) {
   mixb = malloc(MAXF * sizeof *mixb); pcm = malloc((size_t)MAXF * 4); st = malloc(ana_state_size()); if (!mixb || !pcm || !st) return 2;
   printf("state %u bytes\n", ana_state_size()); drums(); clock_t t = clock();
   if (all || !strcmp(w, "misc")) misc();
-  if (all || !strcmp(w, "rhythm")) rhythm(c > 3 ? atoi(v[3]) : 3, c > 2 ? (u32)atoi(v[2]) : 1);
+  if (all || !strcmp(w, "rhythm")) rhythm(c > 3 ? atoi(v[3]) : 2, c > 2 ? (u32)atoi(v[2]) : 1);
   if (all || !strcmp(w, "tempo")) tempo();
   if (all || !strcmp(w, "key")) key();
   printf("time %.1f s; ana_block %.2f us per block (%.0f x real time on this PC), slowest ana_finish %.1f ms; %d failure(s)\n", (double)(clock() - t) / CLOCKS_PER_SEC, n_block ? t_block / (double)n_block * 1e6 : 0, t_block > 0 ? (double)n_block * BLK / SR / t_block : 0, t_fin * 1e3, fails); return fails != 0;

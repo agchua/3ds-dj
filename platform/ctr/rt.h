@@ -45,7 +45,7 @@ int gsp_vblanks(void); bool gsp_wait(int ms); void gsp_black(int on); extern u32
 // ---- hid.c
 i32 hid_init(bool n3ds); void hid_exit(void); void hid_read(input_t *in); void hid_accel(bool on);
 // ---- fs.c
-i32 fs_init(void); void fs_exit(void); i32 fs_title_name(u64 tid, u32 media, char *out, int cap);
+i32 fs_init(void); void fs_exit(void); void fs_sync(int fd); i32 fs_title_name(u64 tid, u32 media, char *out, int cap);
 // ---- csnd.c : audio thread and ring buffer
 i32 snd_init(void *linear /*SND_LINEAR bytes*/, bool n3ds); void snd_exit(void); void snd_pause(bool on); extern void (*volatile snd_source)(i16 *lr, int frames);
 #define SND_RING 8192u
@@ -55,10 +55,12 @@ void snd_probe(void);                    // asks the sound module for the state 
 // ---- mic.c
 void mic_memory(void *page_aligned, u32 bytes); u32 mic_total(void); extern i32 mic_err; void mic_exit(void);
 // ---- apt.c
-i32 apt_init(void); bool apt_step(void); bool apt_homebrew(void); i32 apt_cpu_limit(u32 percent); bool apt_is_n3ds(void); bool apt_menu_there(void); void apt_leave(int kind, u64 title) __attribute__((noreturn)); extern bool (*apt_busy)(void); extern void (*apt_pause)(bool);
+i32 apt_init(void); bool apt_step(void); bool apt_homebrew(void); i32 apt_cpu_limit(u32 percent); bool apt_is_n3ds(void); bool apt_menu_there(void); void apt_leave(int kind, u64 title) __attribute__((noreturn)); extern volatile bool apt_busy; // music is playing: refuse sleep when the lid closes
 // ---- ptm.c
 void ptm_init(void); void ptm_speed(void); i32 ptm_power(bool off); int ptm_battery(void); i32 am_list(u32 media, u64 *ids, u32 max, u32 *n); void ptm_exit(void); extern i32 mcu_err;
 // ---- selftest.c
-void selftest(void (*frame)(void)); 
-typedef struct { surf_t top, topr, bot; bool stereo; input_t in; u32 back, vb; } video_t; extern video_t vid;  // main_ctr.c: surfaces of the picture being drawn
-void vid_begin(void); void vid_end(int vblanks);
+void selftest(void);   // returns when START is pressed
+// ---- main_ctr.c
+typedef struct { surf_t top, topr, bot; bool stereo, n3ds; input_t in; u32 back, draw_us, linear, heap, heap_bytes, free_bytes; int behind; i32 loader_core; } video_t; extern video_t vid;  // surfaces of the picture being drawn
+void vid_begin(void); void vid_end(int vblanks); // read the input and choose the hidden buffers; show them after at least that many vertical blanks
+bool error_page(const char *what, i32 r, bool can_go_on); // true = go on

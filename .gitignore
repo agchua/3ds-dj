@@ -5,3 +5,9 @@ out/frames/
 *.elf
 __pycache__/
 .tools/
+out/*.mp4
+out/*.png
+out/*.ppm
+out/*.raw
+out/*.html
+out/tour.txt

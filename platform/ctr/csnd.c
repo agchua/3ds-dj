@@ -21,7 +21,7 @@ static i32 take(void) { u32 rep[16]; i32 r = CALL0(cs, 0x00050000, rep); if (r <
 static void drop(void) { if (acquired) { play(false); CALL0(cs, 0x00060000, NULL); acquired = false; } }
 void snd_probe(void) { probe = true; }
 static void audio(void *arg) { (void)arg;
-  static i16 lr[BLK * 2]; u64 t0 = 0; u32 w = 0; bool on = false; snd.lead = 4;                    // lead: blocks between playing and writing (31 ms); grows when we are late
+  static i16 lr[BLK * 2]; u64 t0 = 0; u32 w = 0; int row = 0; bool on = false; snd.lead = 4;                    // lead: blocks between playing and writing (31 ms); grows when we are late
   while (!quit) {
     if (want_pause) { if (on) { drop(); on = false; } paused = true; svc_sleep(MS(10)); continue; }
     paused = false;
@@ -33,7 +33,8 @@ static void audio(void *arg) { (void)arg;
       void (*src)(i16 *, int) = snd_source; if (src) src(lr, BLK); else memset(lr, 0, sizeof lr);
       u32 a = w & (SND_RING - 1); i16 *l = ring[0] + a, *r = ring[1] + a; for (int i = 0; i < BLK; i++) { l[i] = lr[i * 2]; r[i] = lr[i * 2 + 1]; } flush(l, BLK * 2); flush(r, BLK * 2);
       a = (w + SND_RING / 2) & (SND_RING - 1); memset(ring[0] + a, 0, BLK * 2); memset(ring[1] + a, 0, BLK * 2); flush(ring[0] + a, BLK * 2); flush(ring[1] + a, BLK * 2); // played long ago: silence, so that a stall is a gap and not a stutter
-      w += BLK; snd.blocks++; continue; }
+      w += BLK; snd.blocks++; if (++row < 8) continue; row = 0; svc_sleep(MS(2)); continue; } // row: never keep the core without a pause, or buttons and pictures would stop when the engine is overloaded
+    row = 0;
     if (probe) { u32 k = next2(); cmd(k, 0x300, 0xFFFF); if (run(k) >= 0) { u32 n = (u32)__builtin_popcount(snd.mask & ((1u << snd.chl) - 1)); for (int i = 0; i < 3; i++) snd.info[i] = *(volatile u32 *)(SHARED + 0x2008 + n * 12 + (u32)i * 4); } probe = false; continue; }
     svc_sleep(2000000); }
   if (on) drop(); }

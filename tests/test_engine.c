@@ -23,17 +23,18 @@ static bool mic_open; static i16 mic_v; int hal_mic_start(void) { mic_open = tru
 int hal_mic_read(i16 *o, int m) { if (m > 300) m = 300; for (int i = 0; i < m; i++) o[i] = mic_v++; return m; }
 
 // ------------------------------------------------------------------ decks: ideal players that follow the clock like a real one
-typedef struct { double pos; f32 set, speed, level; bool play, sync; } sdeck; static sdeck D[2]; static track_t T[2]; static f32 cbpm; static double cbeat; static int cmaster;
+typedef struct { double pos; f32 set, speed, level; bool play, sync; u32 gen; } sdeck; static sdeck D[2]; static track_t T[2]; static f32 cbpm; static double cbeat; static int cmaster;
 static int log_op[2048], log_a[2048], nlog;
 void deck_init(void) { memset(D, 0, sizeof D); for (int i = 0; i < 2; i++) D[i].set = 1, D[i].level = .5f; }
-void deck_cmd(int d, int op, int b, f32 f) { if (nlog < 2048) log_op[nlog] = op, log_a[nlog++] = b; if (op == C_PLAY) D[d].play = b == 2 ? !D[d].play : b; if (op == C_SEEK) D[d].pos = (double)f; if (op == C_SYNC) D[d].sync = b; }
+static void dsync(int d) { if (D[d].gen != T[d].generation) { D[d].gen = T[d].generation; D[d].play = false; D[d].pos = 0; } } // like the real deck: a new track is noticed by the next command or block
+void deck_cmd(int d, int op, int b, f32 f) { dsync(d); if (nlog < 2048) log_op[nlog] = op, log_a[nlog++] = b; if (op == C_PLAY) D[d].play = b == 2 ? !D[d].play : b; if (op == C_SEEK) D[d].pos = (double)f; if (op == C_SYNC) D[d].sync = b; }
 void deck_param_speed(int d, f32 s) { D[d].set = s; }
 void deck_sync_clock(f32 b, double t, int m) { cbpm = b; cbeat = t; cmaster = m; }
 static double dbeat(int d) { return (D[d].pos - T[d].beat0) * (double)T[d].bpm / (60.0 * SR); }
 static f32 val[4] = { .25f, .125f, .0625f, .03125f };
 static void fill(f32 *l, f32 *r, f32 v) { for (int i = 0; i < BLK; i++) l[i] = v, r[i] = -v; }
 void deck_render(int d, f32 *l, f32 *r) {
-  sdeck *x = &D[d]; x->speed = x->set; if (x->sync && cmaster != d && T[d].bpm > 0) { double e = cbeat - dbeat(d); e -= nearest(e); x->speed = cbpm / T[d].bpm * (1 + mx_clamp((f32)e, -.05f, .05f)); } else if (x->sync) x->speed = cbpm / T[d].bpm;
+  dsync(d); sdeck *x = &D[d]; x->speed = x->set; if (x->sync && cmaster != d && T[d].bpm > 0) { double e = cbeat - dbeat(d); e -= nearest(e); x->speed = cbpm / T[d].bpm * (1 + mx_clamp((f32)e, -.05f, .05f)); } else if (x->sync) x->speed = cbpm / T[d].bpm;
   bool on = x->play && T[d].state == TRK_READY; if (on) x->pos += (double)x->speed * BLK; if (x->pos >= T[d].frames) x->play = on = false; fill(l, r, on ? val[d] : 0);
 }
 void deck_get(int d, deck_view *v) { memset(v, 0, sizeof *v); v->pos = D[d].pos; v->playing = D[d].play; v->synced = D[d].sync; v->loaded = T[d].state == TRK_READY; v->speed = D[d].play ? D[d].speed : 0; v->bpm = T[d].bpm * (D[d].play && D[d].sync ? cbpm / T[d].bpm : D[d].set); v->beat = T[d].bpm > 0 ? (f32)dbeat(d) : 0; v->level = D[d].play ? D[d].level : 0; }
@@ -48,8 +49,8 @@ void mix_add(int c, const f32 *l, const f32 *r) { f32 g = fnow[c], to = mix_fade
 void mix_bus(f32 **l, f32 **r) { *l = ML; *r = MR; }
 void mix_end(i16 *lr, int m, const u8 *p, i16 *ms) { for (int i = 0; i < BLK; i++) { if (p[i] && !pulse_was) pulses++; pulse_was = p[i]; lr[i * 2] = ms[i * 2] = count_mode ? (i16)counter : (i16)nearest((double)ML[i] * 32767); lr[i * 2 + 1] = ms[i * 2 + 1] = count_mode ? (i16)(counter >> 16) : (i16)nearest((double)MR[i] * 32767); counter++; } (void)m; }
 f32 mix_level(int c) { return c; } void mix_peaks(f32 *l, f32 *r, f32 *g) { *l = *r = 0; *g = 1; }
-static bool fon[2]; void fx_init(void) { } void fx_type(int u, int t) { (void)u; (void)t; } void fx_on(int u, bool o) { fon[u] = o; } void fx_param(int u, int p, f32 v) { (void)u; (void)p; (void)v; } void fx_beats(int u, f32 b) { (void)u; (void)b; }
-void fx_run(int u, f32 *l, f32 *r, f32 bpm, double beat) { (void)bpm; (void)beat; if (fon[u]) for (int i = 0; i < BLK; i++) l[i] *= .5f, r[i] *= .5f; }
+static bool fon[2]; static int late_echo, echo_in[2]; void fx_init(void) { } void fx_type(int u, int t) { (void)u; (void)t; } void fx_on(int u, bool o) { fon[u] = o; } void fx_param(int u, int p, f32 v) { (void)u; (void)p; (void)v; } void fx_beats(int u, f32 b) { (void)u; (void)b; }
+void fx_run(int u, f32 *l, f32 *r, f32 bpm, double beat) { (void)bpm; (void)beat; if (late_echo) { if (fon[u]) echo_in[u] = late_echo; else if (echo_in[u] && !--echo_in[u]) l[5] += .1f; return; } if (fon[u]) for (int i = 0; i < BLK; i++) l[i] *= .5f, r[i] *= .5f; }
 static f32 synth_v = 0, pad_v = 0; static int notes, offs, midis, midi_runs, midi_starts; static f32 synp[4][P_COUNT];
 void syn_init(void) { } void syn_note(int p, int n, f32 v, int o) { (void)p; (void)n; (void)v; (void)o; } void syn_alloff(int p) { (void)p; offs++; } void syn_patch(int p, int n) { (void)p; (void)n; } void syn_param(int p, int q, f32 v) { synp[p][q] = v; } void syn_render(f32 *l, f32 *r) { fill(l, r, synth_v); } int syn_voices(void) { return 3; } f32 syn_level(int p) { return p; }
 static i16 mic_next; static int mic_got, mic_gaps; static u32 vtick;
@@ -61,15 +62,17 @@ void seq_run(double b, double k, int n) { if (sseen && fab(b - send) > sjump) sj
 void midi_init(void) { } void midi_route(int p, int b) { (void)p; (void)b; midis++; } void midi_run(double b, double k, int n, bool r) { static bool was; (void)b; (void)k; (void)n; midi_runs++; if (r && !was) midi_starts++; was = r; } void midi_panic(void) { offs++; } void midi_render(i16 *l, int n) { for (int i = 0; i < n; i++) l[i * 2 + 1] = 777; }
 
 // ------------------------------------------------------------------ loader: tracks from .djt headers in the memory file system, wave made up
-static struct { char path[256]; int wait; } L[2]; static int load_ms = 1500, nloads; static char order[32][256]; static u32 init_bytes; static u32 seq_no, t_loader, t_viz, t_eng, t_ui;
+static struct { char path[256]; int wait, open; } L[2]; static int load_ms = 1500, nloads; static char order[32][256]; static u32 init_bytes; static u32 seq_no, t_loader, t_viz, t_eng, t_ui;
 static wave_pt wv[2][80000]; static u32 outro_at;
 void loader_init(u32 b) { init_bytes = b; t_loader = ++seq_no; arena_alloc(b, 32); arena_alloc(b, 32); } track_t *loader_track(int d) { return &T[d]; } void loader_eject(int d) { T[d].state = TRK_EMPTY; }
-void loader_request(int d, const char *p) { sx_copy(L[d].path, p, 256); L[d].wait = load_ms * SR / BLK / 1000 + 1; if (nloads < 32) sx_copy(order[nloads++], p, 256); }
+void loader_request(int d, const char *p) { sx_copy(L[d].path, p, 256); L[d].wait = load_ms * SR / BLK / 1000 + 3; L[d].open = 2; if (nloads < 32) sx_copy(order[nloads++], p, 256); }
 bool loader_poll(void) { return false; } void loader_save_cues(int d) { (void)d; }
 static void loader_tick(void) {
-  for (int d = 0; d < 2; d++) if (L[d].wait && !--L[d].wait) {
-    djt_header h; int f = hal_open(L[d].path, 0); track_t *t = &T[d]; t->generation++; sx_copy(t->path, L[d].path, 256); if (f < 0 || hal_read(f, 0, &h, sizeof h) != sizeof h) { t->state = TRK_ERROR; continue; }
-    t->frames = h.frames; t->bpm = h.bpm; t->beat0 = h.beat0; t->key = h.key; t->energy = h.energy; t->wave = wv[d]; t->wave_ready = h.blocks; D[d].pos = 0; D[d].play = false;
+  for (int d = 0; d < 2; d++) if (L[d].wait) {
+    L[d].wait--; track_t *t = &T[d]; if (L[d].open && !--L[d].open) { t->generation++; t->state = TRK_LOADING; sx_copy(t->path, L[d].path, 256); if (!t->path[0]) { t->state = TRK_EMPTY; L[d].wait = 0; } }
+    if (L[d].wait || !t->path[0]) continue;
+    djt_header h; int f = hal_open(L[d].path, 0); if (f < 0 || hal_read(f, 0, &h, sizeof h) != sizeof h) { t->state = TRK_ERROR; continue; }
+    t->frames = h.frames; t->bpm = h.bpm; t->beat0 = h.beat0; t->key = h.key; t->energy = h.energy; t->wave = wv[d]; t->wave_ready = h.blocks;
     double fpb = 60.0 * SR / (double)h.bpm; for (u32 i = 0; i < h.blocks; i++) { double b = ((double)i * BLK - h.beat0) / fpb; u8 q = b < 32 || b >= outro_at ? 60 : 200; if (b >= 128 && b < 160) q = 50; wv[d][i] = (wave_pt){ q, q, q, q }; }
     t->state = TRK_READY;
   }
@@ -80,7 +83,7 @@ void ui_init(void) { t_ui = ++seq_no; } void viz_init(void) { t_viz = ++seq_no; 
 // ------------------------------------------------------------------ helpers
 static i16 out[BLK * 2]; static eng_view v;
 static void run(int blocks) { while (blocks--) { loader_tick(); eng_render(out, BLK); now_us += 1000; } eng_read(&v); }
-static void set_track(int d, f32 bpm, i32 beat0, f32 sec) { T[d].bpm = bpm; T[d].beat0 = beat0; T[d].frames = (u32)(sec * SR); T[d].state = TRK_READY; T[d].generation++; D[d].pos = 0; }
+static void set_track(int d, f32 bpm, i32 beat0, f32 sec) { T[d].bpm = bpm; T[d].beat0 = beat0; T[d].frames = (u32)(sec * SR); T[d].state = TRK_READY; D[d].gen = ++T[d].generation; D[d].pos = 0; }
 static void reset(void) { static u8 *mem; if (!mem) mem = malloc(4 << 20); arena_init(mem, 4 << 20); eng_init(); sseen = false; sjump = 0; synth_v = pad_v = 0; nlog = 0; }
 #define P(c, p, f) eng_cmd(C_PARAM, c, p, f)
 
@@ -171,7 +174,43 @@ static void t_autodj(void) {
   load_ms = 1500; memset(L, 0, sizeof L); reset(); memset(T, 0, sizeof T); nloads = 0; loader_request(0, "sdmc:/m/a.djt"); P(CH_MASTER, P_XFADE, 0); run(400); eng_cmd(C_SEEK, 0, 0, 230 * 60.0f * SR / 124); eng_cmd(C_PLAY, 0, 1, 0); eng_cmd(C_AUTODJ, 0, 1, 0);
   for (t = 0; t < 4000 && !v.d[1].playing; t++) { run(1); eng_background(); } CHECK(v.d[1].playing, "late start"); double at = (double)v.d[0].beat; run(400); eng_cmd(C_AUTODJ, 0, 0, 0); run(2); CHECK(!v.autodj && v.param[1][P_LOW] == .5f && v.param[1][P_VOL] > .5f && v.param[0][P_FILTER] == .5f, "not back to normal after switching off"); printf("  switched on after the outro began: mix starts at beat %.2f\n", at);
 }
+// Found in review: each of these failed before the fix.
+static void t_edges(void) {
+  reset(); late_echo = 30; synth_v = 0; eng_cmd(C_FX_ON, 0, 1, 0); run(5); eng_cmd(C_FX_ON, 0, 0, 0); int pk = 0; for (int i = 0; i < 40; i++) { run(1); for (int k = 0; k < BLK; k++) if (out[k * 2] > pk) pk = out[k * 2]; } late_echo = 0;
+  CHECK(pk > 3000, "an echo that returns after a silent gap is lost (peak %d)", pk);
+  reset(); eng_render(out, 0); run(1); CHECK(v.cpu == v.cpu && v.cpu < 1e6f, "cpu meter %f after a call for 0 frames", (double)v.cpu);
+  eng_cmd(C_NUDGE, 0, 0, 1e9f); run(4000); double b = v.beat; run(100); double k = (v.beat - b) / (100 * 120.0 * BLK / (60.0 * SR)); CHECK(fab(k - 1) < 1e-4, "clock runs at %f after a nonsense nudge", k);
+  volatile f32 zero = 0; eng_cmd(C_NUDGE, 0, 0, zero / zero); eng_cmd(C_TEMPO, 0, 0, zero / zero); eng_cmd(C_FX_BEATS, 0, 0, zero / zero); run(10); CHECK(v.beat == v.beat && v.bpm == 120 && v.fx_beats[0] > 0, "NaN gets into the clock: beat %f bpm %f fx beats %f", v.beat, (double)v.bpm, (double)v.fx_beats[0]);
+  reset(); eng_cmd(C_XY, 0, 500, .5f); run(2); CHECK(v.fx_on[0], "xy on"); eng_cmd(C_FX_TYPE, 1, FX_FLANGER, 0); run(100); CHECK(!v.fx_on[0] && !v.fx_on[1], "the unit that C_XY switched on stays on");
+  for (int m = OUT_SYNC; m <= OUT_MIDI; m++) { // with a synth or drum machine on the cable the clock must not race to the deck's bar
+    reset(); set_track(0, 128, 12345, 900); eng_cmd(C_OUTMODE, 0, m, 0); eng_cmd(C_TEMPO, 0, 0, 128); run(77); eng_cmd(C_PLAY, 0, 1, 0); run(60); f32 w = 0; double p = v.beat;
+    for (int i = 0; i < 1500; i++) { run(1); f32 q = (f32)((v.beat - p) / ((double)v.bpm * BLK / (60.0 * SR))) - 1; if (q < 0) q = -q; if (q > w) w = q; p = v.beat; } CHECK(w < .045f, "output mode %d: clock bends by %f", m, (double)w); }
+}
+static void adj_go(f32 beat, int cached) { // a.djt playing on deck A from this beat, auto DJ on. cached: loader time in ms
+  load_ms = 100; memset(L, 0, sizeof L); reset(); memset(T, 0, sizeof T); nloads = 0; loader_request(0, "sdmc:/m/a.djt"); P(CH_MASTER, P_XFADE, 0); run(100); load_ms = cached;
+  while (eng_background()) { } eng_cmd(C_SEEK, 0, 0, 5000 + beat * 60 * SR / 124); eng_cmd(C_PLAY, 0, 1, 0); run(2); eng_cmd(C_AUTODJ, 0, 1, 0);
+}
+static int adj_wait(int max) { int t = 0; while (t < max && !v.d[1].playing) { run(1); eng_background(); t++; } return t; }
+static f32 apart(int blocks) { f32 w = 0; for (int i = 0; i < blocks; i++) { run(1); eng_background(); f32 e = v.d[0].beat - v.d[1].beat; e -= (f32)nearest((double)e); if (e < 0) e = -e; if (v.d[0].playing && v.d[1].playing && i > 60 && e > w) w = e; } return w; }
+static void t_autodj_user(void) { // the user does something at every stage
+  nfs = 0; outro_at = 224; add("a.djt", 124, 21, 288); add("b.djt", 126, 0, 288); add("mine.djt", 125, 6, 288);
+  for (int m = -2; m < 2; m++) { adj_go(180, 1500); eng_cmd(C_MASTER, m, 0, 0); eng_cmd(C_TEMPO, 0, 0, 100); P(CH_B, P_MID, 0); adj_wait(6000); CHECK(v.d[1].playing, "no mix with clock mode %d", m); f32 w = apart(800); CHECK(w < .02f, "clock mode %d: decks apart by %f beats", m, (double)w); CHECK(v.param[CH_B][P_MID] == .5f, "mid band of the new track stays closed"); }
+  // searching, the audio thread has asked: switched off, then on again while the user plays deck B
+  adj_go(200, 1500); run(3); eng_cmd(C_AUTODJ, 0, 0, 0); run(1); loader_request(1, "sdmc:/m/mine.djt"); run(300); eng_cmd(C_PLAY, 1, 1, 0); run(5); int n = nloads; eng_cmd(C_AUTODJ, 0, 1, 0); for (int i = 0; i < 300; i++) { run(1); eng_background(); } CHECK(nloads == n && v.d[1].playing, "an old search replaced the deck that the user plays (%s)", order[nloads - 1]);
+  // searching: the user starts deck B
+  adj_go(10, 1500); loader_request(1, "sdmc:/m/mine.djt"); run(300); eng_cmd(C_PLAY, 1, 1, 0); run(5); eng_cmd(C_PLAY, 1, 0, 0); run(5); eng_cmd(C_SEEK, 0, 0, 200 * 60.0f * SR / 124); run(3); n = nloads; eng_cmd(C_PLAY, 1, 1, 0); run(2); for (int i = 0; i < 300; i++) { run(1); eng_background(); } CHECK(nloads == n && v.d[1].playing, "search result replaced a playing deck (%s)", order[nloads - 1]);
+  // searching: the user loads another track by hand
+  adj_go(200, 1500); run(2); loader_request(1, "sdmc:/m/mine.djt"); run(6); adj_wait(8000); CHECK(v.d[1].playing && !sx_cmp_nocase(T[1].path, "sdmc:/m/mine.djt"), "the user's choice was replaced by %s", T[1].path);
+  // loading: the user ejects the deck
+  adj_go(196, 1500); for (int i = 0; i < 100; i++) { run(1); eng_background(); } loader_request(1, ""); int t = adj_wait(12000); CHECK(v.d[1].playing, "auto DJ hangs after an eject (%d blocks)", t);
+  // waiting for the outro: the user starts the next deck himself
+  adj_go(196, 1500); for (int i = 0; i < 400; i++) { run(1); eng_background(); } eng_cmd(C_PLAY, 1, 1, 0); run(20); CHECK(v.param[CH_B][P_VOL] > .5f && v.param[CH_B][P_LOW] == .5f, "deck B stays mute when the user starts it"); f32 q = v.d[1].beat; while (v.d[0].playing && v.d[0].beat < 230) { run(1); eng_background(); if (v.d[1].beat < q - .5f) break; q = v.d[1].beat; } CHECK(v.d[1].beat >= q - .5f, "the deck started by the user jumps back to its start");
+  // the user loads onto the playing deck: that track comes next, not another one
+  adj_go(50, 1500); loader_request(0, "sdmc:/m/mine.djt"); run(5); for (t = 0; t < 3000 && !v.d[0].playing && !v.d[1].playing; t++) { run(1); eng_background(); } CHECK(v.d[0].playing && !sx_cmp_nocase(T[0].path, "sdmc:/m/mine.djt"), "after loading over the playing track %s plays on deck %d", T[v.d[1].playing].path, v.d[1].playing);
+  // the playing track is replaced and started while the next one loads: its own outro counts, not the old one
+  add("long.djt", 124, 21, 900); outro_at = 800; adj_go(100, 1500); eng_cmd(C_SEEK, 0, 0, 790 * 60.0f * SR / 124); (void)t; load_ms = 1500; outro_at = 224;
+}
 static void t_app(void) {
   u32 mb[] = { 64, 40, 30, 16 }; for (int i = 0; i < 4; i++) { u8 *m = malloc((size_t)mb[i] << 20); arena_init(m, mb[i] << 20); seq_no = 0; app_init(); t_eng = arena_left(); printf("app_init with %u MB: %.2f MB per deck, %.2f MB left for effects, synth, sampler, decoder\n", mb[i], init_bytes / 1048576.0, t_eng / 1048576.0); if (mb[i] >= 40) CHECK(init_bytes == 16 << 20, "deck size"); CHECK(t_eng > (u32)(mb[i] >> 3) << 20 && t_viz < t_loader && t_loader < t_ui, "order or memory"); free(m); }
 }
-int main(void) { setvbuf(stdout, 0, _IONBF, 0); static u8 m[1 << 16]; arena_init(m, sizeof m); t_ring(); t_fx(); t_clock(); t_threads(); t_rec(); t_misc(); t_autodj(); t_app(); printf(fails ? "%d FAILED\n" : "all passed\n", fails); return fails != 0; }
+int main(void) { setvbuf(stdout, 0, _IONBF, 0); static u8 m[1 << 16]; arena_init(m, sizeof m); t_ring(); t_fx(); t_clock(); t_threads(); t_rec(); t_misc(); t_autodj(); t_edges(); t_autodj_user(); t_app(); printf(fails ? "%d FAILED\n" : "all passed\n", fails); return fails != 0; }

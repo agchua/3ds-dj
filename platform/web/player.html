@@ -34,7 +34,7 @@ canvas{display:block;image-rendering:pixelated;background:#000}
 const B64="@@WASM@@",$=i=>document.getElementById(i),SR=32728,N=512;
 WebAssembly.compile(Uint8Array.from(atob(B64),c=>c.charCodeAt(0))).then(mod=>{
  const x=new WebAssembly.Instance(mod,{env:{now:()=>performance.now()*1000}}).exports;x.init();
- const T=$('top').getContext('2d'),B=$('bot').getContext('2d'),say=t=>$('msg').textContent=t;let held=0,cx=0,cy=0,tp=null,ac=null,gain,on=false,next=0,due=performance.now(),dead=false;
+ const T=$('top').getContext('2d'),B=$('bot').getContext('2d'),say=t=>$('msg').textContent=t;let was=performance.now(),held=0,cx=0,cy=0,tp=null,ac=null,gain,on=false,next=0,due=performance.now(),dead=false;
  const press=(k,v)=>{held=v?held|k:held&~k;document.querySelectorAll('[data-k]').forEach(b=>b.classList.toggle('on',!!(held&b.dataset.k)))};
  document.querySelectorAll('[data-k]').forEach(b=>{const k=+b.dataset.k;b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);press(k,1)};b.onpointerup=b.onpointercancel=()=>press(k,0);b.onkeydown=e=>{if(e.key===' '&&!e.repeat)press(k,1)};b.onkeyup=e=>{if(e.key===' ')press(k,0)}});
  const KEY={ArrowUp:64,ArrowDown:128,ArrowLeft:32,ArrowRight:16,x:1,s:2,d:1024,c:2048,q:512,w:256,1:16384,2:32768,Enter:8,Backspace:4};
@@ -48,7 +48,7 @@ WebAssembly.compile(Uint8Array.from(atob(B64),c=>c.charCodeAt(0))).then(mod=>{
  const file=(d,i)=>i.onchange=async()=>{const f=i.files[0];if(!f)return;if(f.size>60e6){say('That file is over 60 MB. Pick a smaller one.');return}say('Reading '+f.name);const u=new Uint8Array(await f.arrayBuffer()),nm=f.name.normalize('NFD').replace(/[^\x20-\x7e]/g,'').slice(-90)||'song.mp3',buf=x.buf();let m=new Uint8Array(x.memory.buffer);m.set([...nm].map(c=>c.charCodeAt(0)),buf);m[buf+nm.length]=0;if(x.add(0,0,1)<0){say('The music folder is full.');return}for(let o=0;o<u.length;o+=65536){const c=u.subarray(o,o+65536);m=new Uint8Array(x.memory.buffer);m.set(c,buf);if(x.add(o,c.length,0)<0){say('There is not enough memory for this file.');return}}x.open?.(d,0);say(nm+' is loading into deck '+(d?'B':'A'));i.value=''};
  file(0,$('fa'));file(1,$('fb'));
  const put=(c,p,w)=>c.putImageData(new ImageData(new Uint8ClampedArray(x.memory.buffer,p,w*960).slice(),w,240),0,0);
- function tick(now){if(dead)return;requestAnimationFrame(tick);try{sound(now);const e=performance.now()+10;while(performance.now()<e&&x.work());x.key(held,cx,cy,tp?1:0,tp?tp[0]:0,tp?tp[1]:0);if(fresh)fresh--;x.frame();if(lift&&!fresh){tp=null;lift=false}put(T,x.top(),400);put(B,x.bottom(),320)}catch(err){dead=true;say('The player stopped: '+err.message+'. Reload the page to start again.')}}
+ function tick(now){if(dead)return;requestAnimationFrame(tick);try{sound(now);const e=performance.now()+Math.min(300,Math.max(10,(now-was)*.5));was=now;while(performance.now()<e&&x.work());x.key(held,cx,cy,tp?1:0,tp?tp[0]:0,tp?tp[1]:0);if(fresh)fresh--;x.frame();if(lift&&!fresh){tp=null;lift=false}put(T,x.top(),400);put(B,x.bottom(),320)}catch(err){dead=true;say('The player stopped: '+err.message+'. Reload the page to start again.')}}
  x.load(0,0);x.load(1,1);say('Two songs are loading. Turn the sound on, then tap DJ.');requestAnimationFrame(tick);window.dj={x,press,get tp(){return tp}};
 }).catch(e=>{$('msg').textContent='The player could not start: '+e.message});
 }

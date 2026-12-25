@@ -14,8 +14,9 @@ static void console_sample(void) {
 }
 unsigned short sim_adc(void) {
   while (out_t >= in_t) console_sample();
-  double fr = out_t - (in_t - 1), a = 2 * sim.lp / SR, v = 0; // band-limited output of the console, cut at lp
-  for (int i = 0; i < TAPS; i++) { double x = TAPS / 2 - 1 - i + fr, w = .5 + .5 * cos(M_PI * x / (TAPS / 2 + 1)); v += hist[(hp + i) % TAPS] * w * (fabs(x) < 1e-9 ? a : sin(M_PI * a * x) / (M_PI * x)); }
+  double a = 2 * sim.lp / SR, v = 0; static double kern_lp; static float kern[256][TAPS]; // band-limited output of the console, cut at lp
+  if (kern_lp != sim.lp) { kern_lp = sim.lp; for (int p = 0; p < 256; p++) for (int i = 0; i < TAPS; i++) { double x = TAPS / 2 - 1 - i + (p + .5) / 256, w = .5 + .5 * cos(M_PI * x / (TAPS / 2 + 1)); kern[p][i] = (float)(w * sin(M_PI * a * x) / (M_PI * x)); } }
+  const float *k = kern[(int)((out_t - (in_t - 1)) * 256) & 255]; for (int i = 0; i < TAPS; i++) v += (double)(hist[(hp + i) % TAPS] * k[i]);
   out_t += (double)SR / sim.rate * (1 + sim.ppm * 1e-6); sim.samples++;
   v *= sim.peak * (sim.invert ? -1 : 1);
   h1 = (1 - 2 * M_PI * 20 / sim.rate) * (h1 + v - x1); x1 = v;       // the console's own output capacitor

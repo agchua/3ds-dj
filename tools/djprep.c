@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <io.h>
 #endif
+void hal_dmb(void) {} // wanted by the track cache in adpcm.c, not used here
 static int die(const char *msg) { fprintf(stderr, "djprep: %s\n", msg); return 1; }
 static void tag(FILE *f, char *dst, int cap) { // one line, cut at a whole UTF-8 character
   char b[1024] = ""; if (!f || !fgets(b, sizeof b, f)) return;

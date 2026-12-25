@@ -4,7 +4,7 @@
 #define DEAD 0xFFFFFFFFu                       // a touch that belongs to nothing any more
 static cfg_t cfg = { 0x55493333u, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, { 0 }, 0, 1, 0, { 0 } };
 ui_t U = { .g = &cfg };
-typedef struct { u32 key, h[190]; const u16 *px; } cache_t; // what is on each of the two frame buffers
+typedef struct { u32 key, h[190]; const u16 *px; int used; } cache_t; // what is on each of the two frame buffers
 static cache_t cache[2], *cc = cache; static int last_c;
 static struct { int op, a, b; f32 f; } rel[17]; static struct { int ch, p, ttl; f32 v; } echo[8];
 static struct { char t[54]; u64 end; } note; static u64 cfg_at; static bool started, want_exit; static u32 gen[2];
@@ -29,7 +29,8 @@ void go(int p) { let_go(); if (p == PG_HOME && U.page != PG_HOME) U.back = U.pag
 void open_modal(void (*fn)(void)) { let_go(); U.modal = fn; }
 void lay(int var) { U.key = (u32)U.page | (u32)var << 5; if (U.draw && cc->key != U.key) { cc->key = U.key; memset(cc->h, 0, sizeof cc->h); g_clear(U.s, BG); U.npx += 76800; } }
 static void header(void) { // 14 px status line: both decks, or a message
-  bool msg = U.us < note.end; if (msg) { if (fresh(0, 0, 320, 14, hs(1, note.t))) { g_rect(U.s, 0, 0, 320, 14, WHT); g_text(U.s, 6, 3, note.t, BG, 1); } for (int i = 0; i < 3; i++) fresh(0, 0, 1, 1, 0); return; }
+  bool msg = U.us < note.end; if (msg) { if (fresh(0, 0, 320, 14, hs(1, note.t))) { g_rect(U.s, 0, 0, 320, 14, WHT); g_text(U.s, 6, 3, note.t, BG, 1); } for (int i = 0; i < 4; i++) fresh(0, 0, 1, 1, 0); return; }
+  if (fresh(0, 0, 320, 14, 9)) g_rect(U.s, 0, 0, 320, 14, BG);
   for (int d = 0; d < 2; d++) { const deck_view *v = &U.v.d[d]; const track_t *t = loader_track(d); char b[12]; int x = d * 160 + 1; b[0] = 0; i32 left = v->loaded ? (i32)((double)t->frames - v->pos) / SR : 0; if (v->loaded) sx_time(b, left); int lv = (int)(mx_clamp(v->level, 0, 1) * 154);
     if (fresh(x, 12, 158, 1, hi(3, (u32)lv))) { g_rect(U.s, x, 12, 158, 1, BG); g_rect(U.s, x, 12, lv, 1, DCOL(d)); }
     if (fresh(x, 0, 158, 12, hs(hs(hi(3, v->playing + 2u * v->loaded), v->loaded ? t->title : ""), b))) { g_rect(U.s, x, 0, 158, 12, BG); g_rect(U.s, x, 1, 11, 10, v->loaded ? DCOL(d) : PAN2); g_text(U.s, x + 3, 2, d ? "B" : "A", BG, 1); int w = g_textw(b, 1); if (v->playing) ic(IC_PLAY, x + 151 - w - 7, 6, DCOL(d), BG); g_text(U.s, x + 153 - w, 2, b, TXT, 1); tfit(x + 16, 2, 153 - 30 - w, v->loaded ? t->title : "no track", v->loaded ? TXT : FAINT, 0); } } }
@@ -101,7 +102,7 @@ void ui_input(const input_t *in) { static u32 prev; static u64 rep; static int l
   if (U.act && (U.tu || (!U.seen && U.act != DEAD))) let_go(); if (U.tu) U.act = 0; // its widget has gone: end what it was holding
   if (cfg_at && U.us >= cfg_at) { cfg_at = 0; hal_mkdir("sdmc:/3ds"); hal_mkdir("sdmc:/3ds/dj3"); int fd = hal_open(CFG_PATH, 1); if (fd >= 0) { hal_write(fd, 0, &cfg, sizeof cfg); hal_close(fd); } } }
 void ui_draw(surf_t *s) { cc = NULL; for (int i = 0; i < 2; i++) if (cache[i].px == s->px) { cc = &cache[i]; last_c = i; } if (!cc) { last_c ^= 1; cc = &cache[last_c]; cc->px = s->px; cc->key = DEAD; }
-  U.draw = true; U.s = s; U.npx = U.nw = 0; frame(); U.draw = false; }
+  U.draw = true; U.s = s; U.npx = U.nw = 0; frame(); for (int i = U.wi; i < cc->used; i++) cc->h[i] = 0; cc->used = U.wi < 190 ? U.wi : 190; U.draw = false; }
 void ui_init(void) { cfg_t c; int fd = hal_open(CFG_PATH, 0); if (fd >= 0) { if (hal_read(fd, 0, &c, sizeof c) == (i32)sizeof c && c.magic == cfg.magic) { cfg = c; if (cfg.outmode >= OUT_COUNT) cfg.outmode = 0; if (cfg.range > 3) cfg.range = 0; if (cfg.vauto > 3) cfg.vauto = 0; cfg.tilt &= 3; cfg.curve = cfg.curve >= 0 && cfg.curve <= 1 ? cfg.curve : 0; cfg.depth = cfg.depth >= 0 && cfg.depth <= 1 ? cfg.depth : 1; } hal_close(fd); }
   cache[0].px = cache[1].px = NULL; U.back = PG_DECKS; ui_dj_init(); }
 void ui_exit(void) { want_exit = true; }

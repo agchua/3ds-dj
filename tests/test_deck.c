@@ -1,13 +1,15 @@
-// python tools/cc.py test_deck.exe tests/test_deck.c core/deck.c -- [part]
+// python tools/cc.py test_deck.exe tests/test_deck.c core/deck.c -- [part 1..10]     with the real maths: add core/mathx.c -DREAL_MATH
 #include "dj.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 // ---- other modules, small versions
+#ifndef REAL_MATH
 f32 mx_sin(f32 t) { return (f32)sin((double)t * 2 * M_PI); }
 f32 mx_exp2(f32 x) { return (f32)exp2((double)x); }
 void *arena_alloc(u32 n, u32 a) { (void)a; return calloc(1, n); }
+#endif
 #define N (SR * 150)
 static i16 *pcm[2]; static track_t T[2]; static int frames_bad;
 track_t *loader_track(int d) { return &T[d]; }
@@ -21,7 +23,11 @@ static int fails; static f32 L[2][BLK], R[2][BLK]; static f32 *rec; static int r
 #define CHECK(c, ...) do { bool ok_ = (c); printf("%s ", ok_ ? "  ok " : " FAIL"); printf(__VA_ARGS__); puts(""); if (!ok_) fails++; } while (0)
 static double mb, mbpm; static int mdeck = -1;
 static void ready(int d, f32 bpm, i32 beat0) { track_t *t = &T[d]; t->frames = N; t->blocks_ready = N / BLK; t->bpm = bpm; t->beat0 = beat0; t->gain = 1; t->state = TRK_READY; t->generation++; for (int i = 0; i < 8; i++) t->cue[i] = NO_CUE; }
-static void fresh(f32 bpm, i32 beat0) { deck_init(); mb = mbpm = 0; mdeck = -1; ready(0, bpm, beat0); ready(1, bpm, beat0); rn = 0; }
+static void fresh(f32 bpm, i32 beat0) {
+#ifdef REAL_MATH
+  static u64 heap[40000]; arena_init(heap, sizeof heap);
+#endif
+  deck_init(); mb = mbpm = 0; mdeck = -1; ready(0, bpm, beat0); ready(1, bpm, beat0); rn = 0; }
 static void run(int blocks) { // records deck 0 left
   while (blocks--) {
     deck_sync_clock((f32)mbpm, mb, mdeck); deck_render(0, L[0], R[0]); deck_render(1, L[1], R[1]); mb += mbpm / 60 * BLK / SR;

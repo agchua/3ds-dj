@@ -1,0 +1,32 @@
+// node tools/film.mjs [stills]   Demo film of the real player (build/device.wasm): taps on the touch screen, its own sound, then a run through the visuals. out/demo.mp4, 1920x1080, 30 fps. "stills": only pictures out/still_*.png, no film.
+import fs from 'fs';import os from 'os';import {spawn,spawnSync} from 'child_process';
+const FF=process.env.FFMPEG||os.homedir()+'/.stacher/ffmpeg.exe',STILL=process.argv[2]==='stills',FPS=30,SR=32728,BAR=4*60/124;
+let us=1e6;const x=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('build/device.wasm')),{env:{now:()=>us}}).exports;x.init();
+const mem=()=>new Uint8Array(x.memory.buffer),str=p=>{const u=mem();let s='';while(u[p])s+=String.fromCharCode(u[p++]);return s},text=(t,X,Y,size,col=0xFFFF,right=0)=>{const b=x.buf();mem().set([...t].map(c=>c.charCodeAt(0)),b);mem()[b+t.length]=0;x.film_text(X,Y,size,col,right)};
+const pcm=[];let owed=0,rec=false;const audio=()=>{owed+=SR/FPS;while(owed>=256){const p=x.audio(256);if(rec)pcm.push(Buffer.from(mem().slice(p,p+1024)));owed-=256}};
+const frame=(h,tx,ty)=>{us+=1e6/FPS;audio();for(let i=0;i<40&&x.work();i++);x.key(h,0,0,tx>=0?1:0,Math.max(0,tx|0),Math.max(0,ty|0));x.frame()};
+x.load(0,0);x.load(1,1);for(let i=0;i<2e6&&(x.state(0)!==2||x.state(1)!==2);i++){x.work();if(i%50===0){us+=1000;x.audio(256)}}for(let i=0;i<30;i++)frame(0,-1,0);
+const beat=[SR*60/124,SR*60/126];x.cmd(3,0,0,beat[0]*4*8);x.cmd(3,1,0,beat[1]*4*8);for(let i=0;i<20;i++)frame(0,-1,0);
+// ---- the script: seconds, what the finger does, what the caption says
+const ev=[],cap=[],tap=(t,a,b,d=.12)=>ev.push({t,e:t+d,p:()=>[a,b]}),drag=(t,e,p)=>ev.push({t,e,p}),key=(t,k)=>ev.push({t,e:t+.1,k}),say=(t,h,...l)=>cap.push({t,h,l});
+const tab=i=>67+i*46,lin=(a,b)=>u=>[a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u];
+say(0,'DJ3','A DJ player, synth and','light show for the','Nintendo 3DS.');
+tap(1.4,41,68);say(2.2,'Two decks','Tempo, key and beats','are found by itself.');tap(2.6,26,188);
+tap(5.4,187,188);say(5.2,'Beat sync','One tap matches','the second deck.');tap(6.4,293,188);
+tap(10.4,tab(1),226);say(10.6,'Mixer','Three band EQ, filters,','headphone cue, limiter.');drag(11.4,13.6,lin([160,194],[290,194]));drag(14,16,lin([290,194],[160,194]));
+tap(16.8,tab(4),226);say(17,'Effects','Nine kinds, played','with a finger.');drag(17.8,21.6,u=>[240+60*Math.cos(u*12.6),68+40*Math.sin(u*12.6)]);
+key(22.4,8);tap(23,120,68);say(23.2,'Synth','Poly, FM, acid bass','and drums. Scales','and arpeggios.');[[24,12],[24.5,58],[25,104],[25.5,150],[26,104],[26.5,58],[27,196],[27.5,150]].forEach(([t,a])=>tap(t,a,190,.35));
+tap(28.6,tab(5),226);say(28.8,'Sequencer','Follows the decks. Sends','clock, or MIDI to a synth','through a small bridge.');tap(29.6,228,30);tap(30.6,60,157);[[31.2,180,93],[31.8,180,133],[32.4,300,133]].forEach(a=>tap(...a));
+key(33.4,8);tap(34,41,155);say(34.2,x.viz_total()+' visuals','All drawn live and','moved by the music.');tap(35,100,45);tap(36,100,73);tap(37,100,101);
+const DEV=38.7,all=[...Array(x.viz_total()).keys()].map(i=>({i,n:str(x.viz_name(i)),s:str(x.viz_set(i))}));
+const WANT=['Halo','Canyon','Two Records','White Saeta on Ochre','Raked Garden','Escorial','Orilla','Genesis','Dancing Mutants','Vortex','Visual Melody','White Ink Moon','Red Moon, Gold Earth','Moon over the River','Mitosis','Fibres and Vortices','Low Tide','Night Bouquet','Ink Thicket','Baklad','Imaginary Flower','Hex Alarm','Sync Ratio','Three Judges','Countdown','Launch Shaft','Dusk Patrol','Frame 07','Burner Test','Lock-On','Damage Control','Debris Field','Two Spools','Side A','Vector Beam','Test Card','Picture Start','Redline','Corniche','Lights Out','Laps','Pit Wall','Warp Bloom','Ink Currents','Three Mirrors','Four Seasons'];
+const pick=WANT.map(n=>all.find(a=>a.n===n)).filter(Boolean),miss=WANT.filter(n=>!all.some(a=>a.n===n));if(miss.length)console.log('not found:',miss.join(', '));
+const FULL={Zobel:'after Fernando Zobel',Ocampo:'after H.R. Ocampo',Saguil:'after Nena Saguil',Sanso:'after Juvenal Sanso'};
+const total=DEV+pick.length*BAR+3,N=Math.round(total*FPS);console.log('film',total.toFixed(1),'s',pick.length,'visuals');
+const ff=STILL?null:spawn(FF,['-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s','960x540','-r',''+FPS,'-i','-','-vf','scale=1920:1080:flags=neighbor,format=yuv420p','-c:v','libx264','-preset','veryfast','-crf','23','-threads','3','out/film_v.mp4'],{stdio:['pipe','inherit','inherit']});
+rec=true;let was=-1;const T0=Date.now(),still=new Set(STILL?[1,4,8,12,19,25,32,36.5,45,60,75,90,105,total-1].map(s=>Math.round(s*FPS)):[]);let sn=0;
+for(let f=0;f<N;f++){const t=f/FPS;x.film_begin();if(t<DEV){const e=ev.find(e=>t>=e.t&&t<e.e),p=e&&e.p?e.p((t-e.t)/(e.e-e.t)):null;frame(e&&e.k||0,p?p[0]:-1,p?p[1]:0);x.film_device(96,p?p[0]|0:-1,p?p[1]|0:0);const c=cap.filter(c=>c.t<=t).pop();text(c.h,560,170,4>c.h.length?6:4);c.l.forEach((l,i)=>text(l,560,240+i*28,2,0xBDD7))}
+ else{us+=1e6/FPS;audio();for(let i=0;i<40&&x.work();i++);const k=Math.floor((t-DEV)/BAR);if(k<pick.length){const v=pick[k];if(k!==was){x.film_viz(v.i,75);was=k}x.film_big((t-DEV)/(pick.length*BAR));text(v.n,80,508,2);text(FULL[v.s]||v.s,880,508,2,0xA514,1)}else{text('DJ3',96,190,6);text('Everything here was drawn and played by the program itself.',96,270,2,0xBDD7);text('Tested in simulation. Not yet run on a real console.',96,300,2,0xBDD7)}}
+ const p=x.film_out(),b=Buffer.from(mem().slice(p,p+960*540*3));if(ff&&!ff.stdin.write(b))await new Promise(r=>ff.stdin.once('drain',r));if(still.has(f))spawnSync(FF,['-v','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s','960x540','-i','-','-frames:v','1',`out/still_${String(sn++).padStart(2,'0')}.png`],{input:b})}
+const raw=Buffer.concat(pcm);let pk=0;const s16=new Int16Array(raw.buffer,raw.byteOffset,raw.length>>1);for(const v of s16)if(Math.abs(v)>pk)pk=Math.abs(v);console.log('sound peak',pk,'drawn in',((Date.now()-T0)/1000)|0,'s');
+if(ff){ff.stdin.end();await new Promise(r=>ff.on('close',r));fs.writeFileSync('out/film.raw',raw);const r=spawnSync(FF,['-v','error','-y','-i','out/film_v.mp4','-f','s16le','-ar',''+SR,'-ac','2','-i','out/film.raw','-c:v','copy','-af',`afade=t=out:st=${total-3}:d=3`,'-ar','48000','-c:a','aac','-b:a','192k','-shortest','-movflags','+faststart','out/demo.mp4'],{stdio:'inherit'});fs.rmSync('out/film.raw');fs.rmSync('out/film_v.mp4');console.log('exit',r.status,'bytes',fs.statSync('out/demo.mp4').size,'total',((Date.now()-T0)/1000)|0,'s')}

@@ -274,7 +274,7 @@ void smp_render(f32 *l, f32 *r) {
   for (int i = 0; i < NVOICE; i++) if (vs[i].buf >= 0) voice_run(&vs[i], l, r);
 }
 void smp_view(eng_view *v) {
-  v->pad_on = v->pad_full = 0; v->voices = 0;                                       // the engine adds the synth's voices after this call v->mic_rec = rec[0].state == 1; v->armed_pad = rec[0].state ? rec[0].pad : rec[1].state ? rec[1].pad : -1;
+  v->pad_on = v->pad_full = 0; v->voices = 0; v->mic_rec = rec[0].state == 1; v->armed_pad = rec[0].state ? rec[0].pad : rec[1].state ? rec[1].pad : -1; // the engine adds the synth's voices after this call
   for (int i = 0; i < NPAD; i++) { v->pad_mode[i] = pads[i].mode; if (pads[i].buf >= 0) v->pad_full |= 1 << i; }
   for (int i = 0; i < NVOICE; i++) if (vs[i].buf >= 0) { v->voices++; if (live(&vs[i])) v->pad_on |= 1 << vs[i].pad; }
 }

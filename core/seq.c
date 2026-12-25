@@ -197,7 +197,7 @@ void seq_run(double b0, double bpf, int n) {
   }
   moving = bpf > SLOW; double ab = moving ? b0 : vend; if (moving) vbpf = bpf; d = ab - vend; // the arpeggiator goes on at the last tempo when the clock stands
   if (d > 0.02 || d < -0.02) for (int p = 0; p < 3; p++) { arp_t *a = &ar[p]; arp_seat(a, ab, LATE); if (at(a, a->m) - ab + a->age < 0.4 * arp_rate[a->rate]) a->m++; }
-  for (int p = 0; p < 3; p++) if (nheld[p]) { arp_t *a = &ar[p]; double w = at(a, a->m) - ab; if (w < -1 || w > 2.5) arp_seat(a, ab, LATE); } // the rate has changed under it (song loaded)
+  for (int p = 0; p < 3; p++) if (nheld[p]) { arp_t *a = &ar[p]; double w = at(a, a->m) - ab; if (w < -0.2 - 0.5 * arp_rate[a->rate] || w > 2.5) arp_seat(a, ab, LATE); } // the rate has changed under it (song loaded)
   for (;;) { // all events of this block in order; at the same time ends come first
     double t = n - 1 + 1e-3, x; int kind = 0, who = 0;
     #define EV(k, w, time) if ((x = (time)) <= t && (!kind || x < t)) { t = x; kind = k; who = w; }

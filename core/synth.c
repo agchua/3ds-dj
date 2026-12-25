@@ -131,12 +131,12 @@ enum { D_PITCH, D_CUT, D_PW, D_AMP };
 static const va_t VA[] = { // cut res env | amp a d s r | filter a d s | wave det iv o2 sub noise | lfo hz dest | glide drive penv mono chorus gain
   { "Warm Brass",    .40f,.10f,.42f, .03f,.9f,.75f,.25f,  .06f,.7f,.45f, .34f,.22f,  0, 1,.15f,0,   .06f,5.0f,D_PITCH, 0,.20f,0,0, .35f,.85f },
   { "Super Saw",     .78f,.05f,.15f, .004f,1.0f,.9f,.30f, .01f,.5f,.4f,  .36f,.55f,  0, 1,.20f,0,   .03f,5.5f,D_PITCH, 0,.10f,0,0, .5f,.8f },
-  { "Juno Strings",  .56f,.05f,.10f, .35f,1.0f,.9f,.90f,  .4f,1.0f,.7f,  .38f,.30f, 12,.6f,.10f,.01f,.12f,.45f,D_CUT, 0,.05f,0,0, 1,.95f },
+  { "Soft Strings",  .56f,.05f,.10f, .35f,1.0f,.9f,.90f,  .4f,1.0f,.7f,  .38f,.30f, 12,.6f,.10f,.01f,.12f,.45f,D_CUT, 0,.05f,0,0, 1,.95f },
   { "Glass Pad",     .42f,.35f,.30f, .7f,2.0f,.8f,1.6f,   1.2f,2.0f,.5f, .70f,.25f, 12,.5f,.20f,.02f,.35f,.22f,D_PW, 0,0,0,0, 1,.95f },
   { "Solid Bass",    .26f,.25f,.42f, .002f,.5f,.6f,.08f,  .002f,.22f,.1f,.50f,.10f,-12,.7f,.55f,0,   0,5,D_CUT, .02f,.40f,0,1, 0,1.4f },
   { "Reese Bass",    .34f,.15f,.12f, .005f,1,.95f,.12f,   .01f,.5f,.6f,  .38f,.75f,-12,.9f,.35f,0,   .15f,.35f,D_CUT, .05f,.45f,0,1, .25f,1.2f },
   { "Square Lead",   .60f,.22f,.25f, .004f,.6f,.75f,.12f, .004f,.3f,.4f, .62f,.12f,  0,.6f,0,0,      .14f,5.2f,D_PITCH, .05f,.25f,0,1, .3f,1.7f },
-  { "Sync Pluck",    .34f,.30f,.60f, .002f,.32f,0,.25f,   .001f,.16f,0,  .45f,.20f, 12,.5f,.10f,0,   0,5,D_PITCH, 0,.15f,0,0, .35f,1.15f },
+  { "Snap Pluck",    .34f,.30f,.60f, .002f,.32f,0,.25f,   .001f,.16f,0,  .45f,.20f, 12,.5f,.10f,0,   0,5,D_PITCH, 0,.15f,0,0, .35f,1.15f },
   { "Drawbar Organ", .72f,.02f,.05f, .004f,.5f,1,.05f,    .001f,.05f,.2f,.0f,.02f,  19,.55f,.75f,0,  .12f,6.4f,D_AMP, 0,.20f,0,0, .7f,.6f },
   { "House Stab",    .40f,.28f,.50f, .002f,.28f,.0f,.16f, .001f,.20f,0,  .40f,.35f,  7,.8f,.25f,.02f,0,5,D_PITCH, 0,.35f,0,0, .4f,1.15f },
   { "Poly Keys",     .46f,.12f,.35f, .003f,1.1f,.25f,.30f,.002f,.6f,.1f, .66f,.12f,  0,.7f,.20f,0,   .10f,1.2f,D_PW, 0,.12f,0,0, .6f,1.0f },
@@ -257,7 +257,7 @@ static const ac_t AC[] = {
   { "Squelch",        .22f,.93f,.72f, .22f,.50f,.80f,0,   .25f,.06f,.50f,.02f, 0,3,   1 },
   { "Long Wow",       .18f,.86f,.70f,1.40f,.50f,.60f,0,   .20f,.08f,.80f,.03f, 0,3,   1 },
   { "Rubber",         .24f,.55f,.42f, .16f,.60f,.50f,.4f, .10f,.05f,.40f,.03f, 0,3,   1 },
-  { "Distorted 303",  .34f,.85f,.60f, .30f,.50f,.70f,0,   .85f,.06f,.70f,.02f, 0,3,   .8f },
+  { "Dirty Acid",     .34f,.85f,.60f, .30f,.50f,.70f,0,   .85f,.06f,.70f,.02f, 0,3,   .8f },
   { "Hollow",         .32f,.60f,.35f, .50f,.80f,.50f,.2f, .10f,.07f,.70f,.04f, .2f,.4f,1 },
   { "Sub Acid",       .20f,.45f,.40f, .25f,.60f,.50f,.9f, .20f,.05f,.70f,.04f, 0,3,   .9f },
   { "Tiny Blip",      .36f,.88f,.45f, .06f,.60f,.80f,0,   .10f,.03f,.12f,.02f, 0,3,   1.1f },
@@ -442,9 +442,9 @@ static void note_ev(int part, int note, f32 vel) {
 
 // ------------------------------------------------------------------ interface
 const char *const synth_patch_name[NPART][16] = {
-  { "Warm Brass", "Super Saw", "Juno Strings", "Glass Pad", "Solid Bass", "Reese Bass", "Square Lead", "Sync Pluck", "Drawbar Organ", "House Stab", "Poly Keys", "Pulse Clav", "Dark Drone", "Riser", "Dub Chord" },
+  { "Warm Brass", "Super Saw", "Soft Strings", "Glass Pad", "Solid Bass", "Reese Bass", "Square Lead", "Snap Pluck", "Drawbar Organ", "House Stab", "Poly Keys", "Pulse Clav", "Dark Drone", "Riser", "Dub Chord" },
   { "E-Piano", "Tubular Bell", "Solid FM Bass", "Slap Bass", "FM Brass", "Glass Pad", "Marimba", "Percussive Organ", "Log Drum", "Metal Stab", "Solid Lead", "FM Strings", "Koto Pluck", "Crystal Bells", "Riser FM" },
-  { "Classic Saw", "Classic Square", "Squelch", "Long Wow", "Rubber", "Distorted 303", "Hollow", "Sub Acid", "Tiny Blip", "Screamer", "Slow Burner", "Twin Saw", "Wobble", "Deep Pulse" },
+  { "Classic Saw", "Classic Square", "Squelch", "Long Wow", "Rubber", "Dirty Acid", "Hollow", "Sub Acid", "Tiny Blip", "Screamer", "Slow Burner", "Twin Saw", "Wobble", "Deep Pulse" },
   { "Deep", "Techno", "Electro", "Hip Hop", "Lo-Fi", "Industrial", "Jungle", "Minimal", "House", "Trap", "Glitch", "Dub", "Garage" } };
 _Static_assert(NVA < 16 && NFM < 16 && NAC < 16 && NKIT < 16, "a NULL must end each list");
 

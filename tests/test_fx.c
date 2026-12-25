@@ -129,5 +129,5 @@ static void t_speed(void) {
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0); mem = malloc(MEM); u32 m = fresh(); CHECK(m <= 700000, "arena %u bytes", m);
   t_echo(); t_reverb(); t_gate(); t_roll(); t_click(); t_tails(); t_extreme(); t_speed(); t_long();
-  printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
+  printf("%.1f s\n", now()); printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;
 }

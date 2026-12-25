@@ -61,7 +61,7 @@ static HOT i16 tape(f32 x) { i32 v = (i32)(x * TAPE); return v > 32767 ? 32767 :
 static HOT i16 tape2(f32 x) { i32 v = (i32)(x * TAPE); if ((u32)(v + 16384) > 32768u) { i32 a = (v < 0 ? -v : v) - 16384; a = a >= 32768 ? 32767 : 16384 + a - (a * a >> 16); if (a > 32767) a = 32767; v = v < 0 ? -a : a; } return v; } // = tape(clip2(x))
 static HOT f32 herm(f32 a, f32 b, f32 c, f32 d, f32 f) { f32 m = (c - a) * 0.5f, v = b - c, w = m + v, e = w + v + (d - b) * 0.5f; return ((e * f - (w + e)) * f + m) * f + b; }
 static HOT f32 sine(f32 p) { f32 t = p - 0.5f, y = t * (16 * fabs1(t) - 8); return y * (0.775f + 0.225f * fabs1(y)); } // p in 0..1
-static f32 pole(f32 hz) { return 1 - mx_exp2(hz * (-9.0647203f / SR)); }
+static f32 pole(f32 hz) { f32 x = hz * (6.2831853f / SR); return x < 0.02f ? x - 0.5f * x * x : 1 - mx_exp2(x * -1.442695f); } // one-pole coefficient, exact for very low ones, too
 static f32 tan_w(f32 hz) { f32 x = hz * (0.5f / SR); return mx_sin(x) / mx_cos(x); }
 static double floord(double x) { i32 i = (i32)x; return i > x ? i - 1 : i; }
 static i64 fix(double x) { double f = floord(x); return (i64)(i32)f * 4294967296LL + (u32)((x - f) * 4294967295.0); }
@@ -298,7 +298,7 @@ static bool fx_roll(unit *u, inst *in, const ctx *c, bool on) {
   o->beats = s; o->len = fix(len); o->q = fix(x * len) - o->len; if (o->q >= 0) o->q -= o->len; o->inc = fix((double)c->db * u->ro.spb);
   int xn = XF, xo = XF; if (xn > len * 0.25) xn = (int)(len * 0.25); if (fade && xo > olen * 0.25) xo = (int)(olen * 0.25);
   i64 xf = (i64)xn << 32, xfo = (i64)xo << 32; f32 rx = 1 / (65536.0f * xn), rxo = 1 / (65536.0f * xo);
-  f32 a = 2 * in->a - 1, kl, kh; tone(in->b, 0.05f, 30000, &kl, &kh); u->ro.el += (double)fabs1(c->db) * BLK;
+  f32 a = 2 * in->a - 1, kl, kh; tone(in->b, 0.01f, 30000, &kl, &kh); u->ro.el += (double)fabs1(c->db) * BLK;
   f32 ft = a < 0 ? mx_exp2(1.6f * a * (f32)u->ro.el) : 1, dg = (ft - u->ro.fade) * (1.0f / BLK), fg = u->ro.fade, g = u->ro.gate;
   i64 shut = a > 0.02f ? fix(-len * (double)(0.85f * a)) : 1; if (!on) shut = 1;             // chopped: the last part of each repeat is silent
   f32 ll = u->ro.lpl, lr = u->ro.lpr, hl = u->ro.hpl, hr = u->ro.hpr;

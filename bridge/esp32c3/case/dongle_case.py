@@ -34,6 +34,7 @@ UNDER = 2.0                                 # room under the board for wires and
 SCREW_X, SCREW_Y = 5.6, 7.9                 # 2 x M2 x 10 countersunk, from below
 SCREW_L, HEAD_D, THRU_D, PILOT_D, POST_R, POST_Z, BOSS_R = 10.0, 4.0, 2.3, 1.6, 2.4, 5.4, 2.2
 TAB_W, TAB_T, TAB_CUT, TAB_ROOT, TAB_TIP, NUB_GAP = 5.4, 1.0, 0.6, 8.5, 3.0, 0.3
+EYE_H = 4.2                                 # lanyard eye, thickness
 SKIN, WIN_D = 0.6, 3.2                      # thin spot over the LED
 TEXT, TEXT_H = 0.4, 3.6
 LINE_IN, LINE_W, LINE_T = 2.5, 0.6, 0.3      # engraved line around the lid: distance from the edge, width, depth
@@ -105,9 +106,10 @@ def make_body():
     b += box(XU - 2.5, XU + 2.5, -IW / 2 - .5, YB + 4.5, 1, ZB)                                                 # seat under the USB socket
     # lanyard eye in the free corner
     k = R_IN * (1 - 1 / sqrt(2)); ex, ey = k - 1.55, W / 2 - k + 1.55
-    ring = chamfer(cyl(ex, ey, 0, 3.4, 3.6).faces().filter_by(Plane.XY).edges(), .6)
+    ring = cyl(ex, ey, 0, EYE_H, 3.6) + Pos(ex, ey, EYE_H / 2) * Rot(0, 0, -45) * Pos(2.3, 0, 0) * Box(4.6, 7.2, EYE_H)
+    ring = chamfer(ring.faces().filter_by(Plane.XY).edges(), .6)
     b += ring - extrude(outline(WALL), H)
-    b -= chamfer_hole(ex, ey, 1.55, 3.4)
+    b -= chamfer_hole(ex, ey, 1.55, EYE_H)
     # holes, and round pockets for the jack bodies
     for n, xe, y, d in JACKS: b -= xcyl(*sorted((xe - d * END, xe - d * (END + BODY_IN + .5))), y, JZ, JACK_D / 2 + .2)
     b -= xcyl(-3, END + .5, 0, JZ, HOLE_D / 2)
@@ -277,6 +279,8 @@ def check(body, lid, parts, wires):
         out = (np.abs(q[:, 1]) > IW / 2) | (q[:, 0] < END - .1) | (q[:, 0] > L - END + .1) | (q[:, 2] < .01) | (q[:, 2] > H - .5); out &= (m.face_normals[hit] * nn).sum(1) < -.8; t2, q2 = t[out], q[out]
         o = np.argsort(t2); print(f"     {s.label}: 1 % {np.percentile(t2, 1):.2f}, 5 % {np.percentile(t2, 5):.2f}, median {np.median(t2):.2f}; thinnest:", "; ".join(f"{t2[k]:.2f} at ({q2[k][0]:.1f},{q2[k][1]:.1f},{q2[k][2]:.1f})" for k in o[:400:50]))
     print(f"     nominal: side {WALL}, ends {END} + collar {COLLAR} = {END + COLLAR} (nut has {THREAD_L - END - COLLAR:.1f} of thread), floor {FLOOR}, roof {ROOF}, under text {ROOF - TEXT:.1f}, USB web {RECESS_Y * -1 - IW / 2:.2f}, LED skin {SKIN}, tab {TAB_T}")
+    k = R_IN * (1 - 1 / sqrt(2)); e = box(-9, 9, -.02, .02, -1, 9); cut = Pos(k + .9, W / 2 - k - .9, 0) * Rot(0, 0, 45) * e & body      # section where the eye meets the wall
+    print(f"     lanyard eye: joined to the wall over {cut.volume / .04:.1f} mm2 (section 1.3 mm inside the corner), ring wall {3.6 - 1.55:.2f} x {EYE_H}")
     print("-- screws, hook, tab")
     tip = .15 + SCREW_L
     ok(tip - POST_Z > 3.5 and H - (SCREW_L + .9) >= 1.2, f"2 x M2 x {SCREW_L:.0f} countersunk: {tip - POST_Z - .1:.2f} mm in the lid boss, pilot {PILOT_D}, boss wall {BOSS_R - PILOT_D / 2:.2f}, {SCREW_L + .9 - tip:.2f} free below the tip, {H - SCREW_L - .9:.2f} roof left")
@@ -342,11 +346,9 @@ def draw(body, lid, parts):
     for m, p in pm:
         dx = (-7 if "3DS" in p.label else 7) if p.label.startswith("nut") else 0; m = m.copy()
         m.apply_translation((dx, 0, -13 if p.label.startswith("screw") else 0)); ins.append((m, p.hexc))
-    paint([(mb, c1), (T(ml, flip), c2)] + ins, (.22, -.62, 1.0), "dongle_open", 1700, notes=NOTES)
+    paint([(mb, c1), (T(ml, flip), c2)] + ins, (.22, -.62, 1.0), "dongle_open", 1700)
 
 
-NOTES = [("BOOT button", (*BOOT, ZT + BTN_H), (0, -150)), ("LED, GPIO8", (*LED, ZT + .6), (-60, -170))]
-NOTES = []
 
 
 if __name__ == "__main__":

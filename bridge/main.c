@@ -30,10 +30,8 @@ static void capture_start(void) { // two DMA channels take turns, each fills one
   dma_channel_start((uint)ch[0]); adc_run(true);
 }
 static uint32_t capture_pos(uint32_t old) { // index of the next sample to be written
-  for (int i = 0; i < 2; i++) if (dma_channel_is_busy((uint)ch[i])) {
-    uint32_t p = (uint32_t)((uint16_t *)(uintptr_t)dma_hw->ch[ch[i]].write_addr - ring);
-    if (p / HALFN == (uint32_t)i) return p;
-  }
+  for (int i = 0; i < 2; i++) if (dma_channel_is_busy((uint)ch[i])) // from the count, not the address: that wraps at the end of each half
+    return ((uint32_t)(i + 1) * HALFN - (dma_hw->ch[ch[i]].transfer_count & 0xFFFF)) % (2 * HALFN);
   return old;                                // in the middle of the change: ask again
 }
 

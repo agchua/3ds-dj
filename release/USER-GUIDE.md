@@ -74,3 +74,10 @@ This needs Python and ffmpeg. Copy the contents of `out/music` to `sdmc:/music`.
 | `3ds/dj3/song1.seq` to `song8.seq` | saved patterns |
 
 Hot cues and grid changes are saved next to the track in a small `.cue3` file. Stop a recording before switching off; after a power cut the last two seconds may be missing.
+
+## First start on a console
+
+- Hold SELECT while the program starts: a test page checks sound, touch, buttons, SD card and microphone. Let it run about ten seconds.
+- The results are saved on the SD card: `3ds/dj3/log.txt` (app) or `3ds/dj3/bootlog.txt` (boot-from-SD version). The last line of `log.txt` after leaving should be `leaving`.
+- The folder `3ds/dj3` must exist on the card, or nothing can be saved. The boot-from-SD version does not create it.
+- On an Old 3DS some visuals run below 60 pictures a second, and some freeze the screens and buttons for up to about two seconds when you switch to them. The sound keeps playing.

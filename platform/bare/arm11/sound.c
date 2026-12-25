@@ -11,6 +11,7 @@ static u32 pos(void) { return R32(CH(0) + 0xC) - RL; }
 bool snd_init(void) {
   memset((void *)RL, 0, RINGF * 2); memset((void *)RR, 0, RINGF * 2); dsb();
   R16(CS + 2) = 0xC000; R16(CS) = 0x8000; for (int i = 0; i < 32; i++) R16(CH(i)) = 0;
+  R16(CS + 0x800) = 0; R16(CS + 0x810) = 0;                                         // the two capture units: off, whatever the loader left
   for (int i = 0; i < 2; i++) {
     u32 a = i ? RR : RL; R16(CH(i) + 2) = 0xF800; R32(CH(i) + 4) = i ? 0x00008000u : 0x80000000u; R32(CH(i) + 8) = 0; R32(CH(i) + 0xC) = a; R32(CH(i) + 0x10) = RINGF * 2;
     R32(CH(i) + 0x14) = a; R32(CH(i) + 0x18) = 0; R32(CH(i) + 0x1C) = 0; R16(CH(i)) = 0x9400;
@@ -37,10 +38,11 @@ void snd_thread(void) {
 }
 void snd_off(void) { snd_fill = NULL; R16(CS) = 0; for (int i = 0; i < 32; i++) R16(CH(i)) = 0; mic_off(); }
 void mic_off(void) { R32(0x17E01180 + 0x5A / 32 * 4) = 1u << (0x5A & 31); R16(MIC) = 0; codec_mic(false); }
+u32 mic_rate;
 bool mic_on(void) {
   if (!codec_ok) return false;
-  codec_mic(true); u32 w0 = mic_w; irq_on(0x5A); R16(MIC) = 0; R16(MIC) = 0x1000; R16(MIC) = 0xE002; msleep(100);
-  u32 n = mic_w - w0; bool live = false; for (u32 i = 0; i < n && i < MIC_N; i++) { i16 s = mic_buf[(w0 + i) & (MIC_N - 1)]; if (s != 0 && s != -1) live = true; }
+  codec_mic(true); u32 w0 = mic_w; irq_on(0x5A); R16(MIC) = 0; R16(MIC) = 0x1000; R16(MIC) = 0xE002; u64 t = ticks64(); msleep(100);
+  u32 n = mic_w - w0; mic_rate = (u32)((u64)n * HZ / (ticks64() - t)); bool live = false; for (u32 i = 0; i < n && i < MIC_N; i++) { i16 s = mic_buf[(w0 + i) & (MIC_N - 1)]; if (s != 0 && s != -1) live = true; }
   if (n > 1000 && live) return true;                                                // expected: about 3200
   mic_off(); return false;
 }

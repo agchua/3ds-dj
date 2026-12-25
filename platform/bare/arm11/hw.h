@@ -55,7 +55,7 @@ bool codec_init(void); void codec_adc(adc_t *a); void codec_jack(void); extern b
 // ---- sound.c
 extern void (*volatile snd_fill)(i16 *lr, int frames); extern bool snd_ok, snd_posreg; extern volatile u32 snd_late, snd_blocks; extern volatile i32 snd_drift;
 #define MIC_N 8192
-extern i16 mic_buf[MIC_N]; extern volatile u32 mic_w, mic_over; bool mic_on(void); void mic_off(void);
+extern i16 mic_buf[MIC_N]; extern volatile u32 mic_w, mic_over; bool mic_on(void); void mic_off(void); extern u32 mic_rate; // measured by mic_on, samples per second
 bool snd_init(void); void snd_thread(void); void snd_off(void); void mic_irq(void);
 // ---- pxi.c
 extern bool px_ok; bool px_start(void); bool px_dead(void);

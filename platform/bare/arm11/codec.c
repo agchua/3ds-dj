@@ -85,5 +85,6 @@ void codec_off(void) { // 9.6
   if (!codec_ok) return;
   mtx_lock(&lock, 300); codec_ok = false; pop_pin(true, 10);
   mask(PR(103, 37), 0, 3); mask(PR(103, 38), 0, 0x80); mask(PR(103, 36), 0x80, 0x80); mask(PR(100, 118), 0, 0xC0); msleep(30); until(PR(100, 37), 0x88, 0, 100);
-  mask(PR(100, 34), 2, 2); msleep(30); R16(0x10145000) = 0; R16(0x10145002) = 0; R8(0x10141220) = 0; pop_pin(false, 18); mtx_unlock(&lock);
+  mask(PR(100, 34), 2, 2); msleep(30); for (int i = 0; i < 64 && !(rd(PR(100, 34)) & 1); i++) msleep(1); // the chip reports that it is down; if it does not, go on
+  R16(0x10145000) = 0; R16(0x10145002) = 0; R8(0x10141220) = 0; pop_pin(false, 18); mtx_unlock(&lock);
 }

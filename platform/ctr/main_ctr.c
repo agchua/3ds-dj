@@ -4,7 +4,7 @@
 #define BOT_BYTES (320 * 240 * 2)
 #define FB_TOP 0x30000u                    // room per buffer, 4 KB aligned
 #define FB_BOT 0x26000u
-#define LINEAR (4 * FB_TOP + 2 * FB_BOT + 0x8000)
+#define LINEAR (4 * FB_TOP + 2 * FB_BOT + SND_LINEAR)
 #define MIC_BYTES 0x10000u
 extern void app_init(void); extern f32 ui_depth(void); void ctr_main(void);
 video_t vid; static u16 *top[2][2], *bot[2]; static bool video, shown; static u32 page; static u64 t_begin;

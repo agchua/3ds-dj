@@ -152,7 +152,7 @@ def make_cia(cxi,ico,cert):
     t=bytearray(0x210); t[0:0x40]=z(b'Root-CA00000003-XS0000000c',0x40); t[0x7C]=1; struct.pack_into('>Q',t,0x90,0x0004000000000000|TID&0xFFFFFFFF); struct.pack_into('>Q',t,0x9C,TID); t=bytes(t[:0x164])+struct.pack('>10I',0x10014,0xAC,0x14,0x10014,0,0x28,1,0x84,0x84,0x30000)+bytes(4)+b'\x01'+bytes(0x7F); tik=sig+t; assert len(tik)==0x350,hex(len(tik))
     ch=struct.pack('>IHHQ',0,0,0,len(cxi))+sha(cxi); info=struct.pack('>HH',0,1)+sha(ch); info=pad(info,0x24*64)
     m=bytearray(0xC4); m[0:0x40]=z(b'Root-CA00000003-CP0000000b',0x40); m[0x40]=1; struct.pack_into('>QI',m,0x4C,TID,0x40); struct.pack_into('>HH',m,0x9C,0,1); m[0xA4:0xC4]=sha(info); tmd=sig+bytes(m)+info+ch; assert len(tmd)==0xB34,hex(len(tmd))
-    meta=bytes(0x300)+struct.pack('<I',2)+bytes(0xFC)+ico; assert len(meta)==0x3AC0
+    meta=cxi[0x240:0x3C0]+bytes(0x180)+struct.pack('<I',2)+bytes(0xFC)+ico; assert len(meta)==0x3AC0
     return b''.join(pad(x,0x40) for x in (struct.pack('<IHHIIIIQ',0x2020,0,0,0xA00,len(tik),len(tmd),len(meta),len(cxi))+b'\x80'+bytes(0x1FFF),cert,tik,tmd,cxi))+meta
 
 def main():

@@ -145,7 +145,7 @@ MUSIC = 'wait 3600\n' + tap(80, 220, 700) + tap(60, 12, 1500)            # home 
 LOAD = MUSIC + tap(60, 54, 300) + tap(286, 36, 1500) + tap(60, 111, 300) + tap(286, 84, 1500) + tap(67, 226, 500)   # a .djt song on deck A, an MP3 on deck B
 sc('play', 'limit=30000', 'END', LOAD + 'shot a_loaded\n' + tap(25, 188, 3000) + 'shot b_playing\n' + tap(295, 188, 3000) + f'shot c_both\n{VARS}\nend')
 SELF = 'wait 1\ndown SELECT\nwait 2500\nup SELECT\nwait 300\n'
-sc('selftest', '', 'END', SELF + 'shot a_page\ndown A\nwait 1000\nup A\nwait 300\ntap X\nwait 500\nshot b_written\ntap Y\nwait 600\nshot c_mic\ntap Y\nwait 200\npad 1200 -900\ntouch 200 100\nwait 200\nshot d_touch\nrelease\npad 0 0\ntap B\nwait 300\nshot e_3d\ntap B\nwait 200\ntap START\nwait 2500\nshot f_player\nend')
+sc('selftest', '', 'END', SELF + 'shot a_page\ndown A\nwait 1000\nup A\nwait 300\ntap X\nwait 500\nshot b_written\ntap Y\nwait 600\nshot c_mic\ntap Y\nwait 200\npad 1200 -900\ntouch 200 100\nwait 200\nshot d_touch\nrelease\npad 0 0\ntap B\nwait 300\nshot e_3d\ntap B\nwait 200\ntap DOWN\nwait 200\nshot g_clock\ntap START\nwait 2500\nshot f_player\nend')
 sc('poweroff', '', 'POWEROFF', 'wait 3600\nmcu 1\nwait 300\nshot a_menu\ntap B\nwait 300\nshot b_back\nmcu 4\nwait 300\ntap X\nwait 3000\nend')
 sc('restart', '', 'RESTART', 'wait 3600\nmcu 4\nwait 300\n' + tap(100, 80, 3000) + 'end')
 sc('nocard', 'card=none', 'END', 'wait 2500\nshot a_note\ntap A\nwait 2500\nshot b_player\nend')

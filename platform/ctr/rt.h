@@ -39,7 +39,7 @@ enum { EXIT_BACK, EXIT_REBOOT, EXIT_OFF, EXIT_JUMP };
 extern volatile bool exit_asked; extern int exit_kind; extern u64 exit_title;
 // ---- gsp.c
 i32 gsp_init(void); void gsp_exit(void); void gsp_flush(const void *p, u32 n); void gsp_present(int screen, const void *l, const void *r, u32 format);
-int gsp_vblanks(void); bool gsp_pending(void); bool gsp_wait(int ms); void gsp_black(int on); extern u32 gsp_handle; extern bool gsp_first_user;
+int gsp_vblanks(void); bool gsp_pending(void); bool gsp_wait(int ms); void gsp_black(int on); void gsp_right_away(void); void gsp_right_back(void); extern u32 gsp_handle; extern bool gsp_first_user;
 #define FMT_TOP2D 0x142u
 #define FMT_TOP3D 0x122u
 #define FMT_BOTTOM 0x102u
@@ -50,13 +50,16 @@ i32 fs_init(void); void fs_exit(void); void fs_sync(int fd); i32 fs_title_name(u
 // ---- csnd.c : audio thread and ring buffer
 i32 snd_init(void *linear /*SND_LINEAR bytes*/, bool n3ds); void snd_exit(void); void snd_pause(bool on); extern void (*volatile snd_source)(i16 *lr, int frames);
 #define SND_RING 8192u
-#define SND_LINEAR (SND_RING * 2 * 2)
-typedef struct { u32 mask, info[3], late, lead, blocks; int chl, chr; i32 core, err; } snd_info; extern volatile snd_info snd;
+#define SND_LINEAR (SND_RING * 2 * 2 + 0x2000)   // two rings and 4096 samples of silence for the clock test
+typedef struct { u32 mask, info[3], late, lead, blocks; int chl, chr, chx; i32 core, err; u32 clock /*ticks per sample x 10, 0 = not known yet, all ones = never ended*/, nplace; i32 place0, place; /*reported minus calculated position, first and last*/ } snd_info; extern volatile snd_info snd;
+void snd_clock(void);                    // self-test: compares the clock of the sound hardware with the system ticks, about 4 s
 void snd_probe(void);                    // asks the sound module for the state of our left channel (answer in snd.info a moment later)
 // ---- mic.c
 void mic_memory(void *page_aligned, u32 bytes); u32 mic_total(void); extern i32 mic_err; void mic_exit(void);
 // ---- apt.c
-i32 apt_init(void); bool apt_step(void); bool apt_homebrew(void); i32 apt_cpu_limit(u32 percent); bool apt_is_n3ds(void); bool apt_menu_there(void); void apt_leave(int kind, u64 title) __attribute__((noreturn)); extern volatile bool apt_busy; // music is playing: refuse sleep when the lid closes
+i32 apt_init(void); bool apt_step(void); bool apt_homebrew(void); i32 apt_cpu_limit(u32 percent); bool apt_is_n3ds(void); bool apt_menu_there(void); void apt_leave(int kind, u64 title) __attribute__((noreturn)); 
+#define APT_SEEN 6
+extern volatile u8 apt_seen[2][APT_SEEN]; extern volatile u32 apt_events; extern volatile bool apt_busy; // music is playing: refuse sleep when the lid closes
 // ---- ptm.c
 void ptm_init(void); void ptm_speed(void); i32 ptm_power(bool off); int ptm_battery(void); i32 am_list(u32 media, u64 *ids, u32 max, u32 *n); void ptm_exit(void); extern i32 mcu_err;
 // ---- selftest.c

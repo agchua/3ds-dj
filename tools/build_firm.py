@@ -33,7 +33,7 @@ e9, s9 = load(elf9); need(len(s9) == 1, 'ARM9: one segment expected')
 
 # ---- 3. the same rules, looked up in the finished ARM9 program
 img = s9[0][1]; dis = sh(T + 'objdump.exe', '-d', '--no-show-raw-insn', str(elf9)); fn = ''; port = []; seen = []
-MPU = [0x10000029, 0x10012017, 0x10006017]      # start.S mpu_table: I/O region, and the two pages without access
+MPU = [0x1000001F, 0x10012017, 0x10006017]      # start.S mpu_table: the first 64 KiB of the I/O region, and the two pages without access
 for off in range(0, len(img) - 3, 4):
     w = struct.unpack_from('<I', img, off)[0]
     if 0x10006000 <= w < 0x10007000 or 0x10010000 <= w < 0x10013000 or 0x10000000 <= w < 0x10000020 or 0x10000022 <= w < 0x10001000 or 0x10009000 <= w < 0x1000C000: seen.append(w); need(w in MPU, f'forbidden address {w:08X} in the ARM9 program at +{off:X}')

@@ -62,7 +62,7 @@ _start:
 mpu_table:
   .word 0                           @ 0 off
   .word 0x08000027                  @ 1 ARM9 RAM 1 MiB        data RW, code, cached
-  .word 0x10000029                  @ 2 I/O 2 MiB             data RW
+  .word 0x1000001F                  @ 2 I/O, first 64 KiB     data RW: SDMMCCTL, IRQ, DMA, timers, SD controller 3, PXI. All later devices (SPI flash, I2C, console data) stay locked
   .word 0x10012017                  @ 3 OTP, 4 KiB            no access
   .word 0                           @ 4 off
   .word 0x27E00029                  @ 5 last 2 MiB of FCRAM   data RW, uncached: ours and the shared window; the ARM11's memory is out of reach

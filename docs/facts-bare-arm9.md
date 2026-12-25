@@ -221,7 +221,7 @@ Own table. Region values are the ones Luma3DS uses [LU arm9/source/start.s] with
 |---|---|---|---|---|---|
 | 0 | 0x01FF801D | ITCM 32K | RW | no | no |
 | 1 | 0x08000027 | ARM9 RAM 1M | RW | yes | I + D, write-back |
-| 2 | 0x10000029 | I/O 2M | RW | no | **never** |
+| 2 | 0x1000001F | I/O, first 64K | RW | no | **never** |
 | 3 | 0x1800002D | VRAM 8M | RW | no | no |
 | 4 | 0x1FF00027 | DSP + AXI RAM 1M | RW | no | no |
 | 5 | 0x20000035 | FCRAM 128M | RW | no | no |

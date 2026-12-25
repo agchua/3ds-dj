@@ -246,7 +246,7 @@ static u16 adc_word(u32 i) { bool on = !(cd[103][0x24] & 0x80) && cd[103][0x26] 
 static u8 codec_r(void) {
   if (O.no_codec) return 0xFF; if (!crd) stop("codec: read after a write address"); u32 r = creg; if (cpage == 251 && r == 1) { u32 i = cfifo++; adc_t0 = now; if (i >= 52) wrong("codec: more than 52 bytes read from the touch buffer"); u16 w = adc_word(i / 2 % 26); return (u8)(i & 1 ? w : w >> 8); }
   creg = (creg + 1) & 127; if (!r) return (u8)cpage; if (!page_ok(cpage, r)) stop("codec register %u:%02Xh read: not in the documented list", cpage, r);
-  if (cpage == 100 && r == 0x25) return (cd[100][0x76] & 0xC0) == 0xC0 ? now - dac_t > MSs(6) ? 0x88 : 0 : now - dac_t > MSs(6) ? 0 : 0x88; if (cpage == 100 && r == 0x26) return 0x88 | (cd[100][0x77] & 0x0C ? 0x44 : 0); if (cpage == 103 && r == 0x26) return (u8)((cd[103][r] & ~2) | (now - adc_t0 < MSs(3) ? 2 : 0)); return cd[cpage][r];
+  if (cpage == 100 && r == 0x25) return (cd[100][0x76] & 0xC0) == 0xC0 ? now - dac_t > MSs(6) ? 0x88 : 0 : now - dac_t > MSs(6) ? 0 : 0x88; if (cpage == 100 && r == 0x26) return 0x88 | (cd[100][0x77] & 0x0C ? 0x44 : 0); if (cpage == 103 && r == 0x26) return (u8)((cd[103][r] & ~2) | (now - adc_t0 < MSs(3) ? 2 : 0)); if (cpage == 100 && r == 0x22) return (u8)((cd[100][r] & ~1) | (cd[100][r] >> 1 & 1)); return cd[cpage][r];
 }
 static struct { u32 n, i, mask; bool out, on; u64 ready; } Q;
 static u32 spi_io(u32 a, int sz, bool wr, u32 v) {
@@ -272,6 +272,7 @@ static void snd_sample(void) {
 static u32 ringhits; static void ring_check(u32 a) { for (int n = 0; n < 2; n++) if (CH_[n].on && a - CH_[n].start < CH_[n].size) { u32 len = CH_[n].size / 2, p = (u32)(chpos(n) % len), w = (a - CH_[n].start) / 2, d = (w - p + len) % len; if (d < 24) { ringhits++; wrong("sound data written %u samples in front of the place that is being played", d); } } }
 static u32 csnd_io(u32 a, int sz, bool wr, u32 v) {
   if (a == 0x10103000) { WIDTH(2); if (wr) cs_master = v > 0x8000 ? 0x8000 : (u16)v; return cs_master; } if (a == 0x10103002) { WIDTH(2); if (wr) { if ((v & 0xC000) != 0xC000) wrong("CSND control %04X", v); cs_ctl = v & 0xC001; } return cs_ctl; }
+  if (a == 0x10103800 || a == 0x10103810) { WIDTH(2); if (wr && v) wrong("CSND capture started: %04X", v); return 0; }
   if (a < 0x10103400 || a >= 0x10103800) stop("CSND register %08X", a); int n = a >> 5 & 31; u32 o = a & 31; typeof(CH_[0]) *c = CH_ + n;
   switch (o) {
     case 0: WIDTH(2); if (wr) { bool go = v & 0x8000; if (go && !c->on) { if (!(cs_ctl & 0x8000)) stop("CSND: channel started before bit 31 of the main control"); if ((v >> 12 & 3) != 1 || (v >> 10 & 3) != 1) stop("CSND: format/repeat %04X not expected", v); if (c->rate >= 0xFFBF) stop("CSND: rate %04X hangs the console", c->rate); if (c->size < 16 || c->size & 1) stop("CSND: size %u", c->size); if (c->loop != c->start) stop("CSND: loop address"); u8 *p = phys(&A11, c->start), *q = phys(&A11, c->start + c->size - 1); if (!p || !q) stop("CSND: address %08X", c->start); c->t0 = now; } c->on = go; if (go && !(c->cnt & 0x4000) && v & 0x4000) c->t0 = now; c->cnt = (u16)v; return 0; } return (c->cnt & 0x7FFF) | (c->on ? 0x8000 : 0);

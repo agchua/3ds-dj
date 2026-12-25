@@ -27,10 +27,15 @@ void gsp_present(int screen, const void *l, const void *r, u32 fmt) {
   volatile u32 *h = (volatile u32 *)(SHARED + 0x200 + id * 0x80 + (u32)screen * 0x40); u32 k = (*h & 1) ^ 1; volatile u32 *e = h + 1 + k * 7;
   e[0] = k; e[1] = P(l); e[2] = P(r ? r : l); e[3] = 480; e[4] = fmt; e[5] = k; e[6] = 0; dsb();
   u32 v; do v = (ldrex(h) & 0xFFFF0000u) | k | 1u << 8; while (strex(h, v)); }
-static int pop(void) { volatile u32 *h = (volatile u32 *)(SHARED + id * 0x40); u32 v, i;
-  do { v = ldrex(h); if (!(v >> 8 & 0xFF)) { clrex(); return -1; } i = v & 0xFF; if (i >= 0x34) i = 0; u32 c = (v >> 8 & 0xFF) - 1, j = i + 1 == 0x34 ? 0 : i + 1; v = (v & 0xFF000000u) | c << 8 | j; } while (strex(h, v));
-  return ((volatile u8 *)h)[0xC + i]; }
+static int pop(void) { volatile u32 *h = (volatile u32 *)(SHARED + id * 0x40); u32 v, i; int e; // the event is read before the entry is given back
+  do { v = ldrex(h); if (!(v >> 8 & 0xFF)) { clrex(); return -1; } i = v & 0xFF; if (i >= 0x34) i = 0; e = ((volatile u8 *)h)[0xC + i]; u32 c = (v >> 8 & 0xFF) - 1, j = i + 1 == 0x34 ? 0 : i + 1; v = (v & 0xFF000000u) | c << 8 | j; } while (strex(h, v));
+  return e; }
 int gsp_vblanks(void) { int n = 0; for (int e; (e = pop()) >= 0;) n += e == 2; return n; }  // vertical blanks of the top screen since the last call
 bool gsp_pending(void) { u32 b = SHARED + 0x200 + id * 0x80; return (*(volatile u32 *)b | *(volatile u32 *)(b + 0x40)) >> 8 & 1; } // a screen has not switched to its new picture yet
 bool gsp_wait(int ms) { return svc_wait(event, 0, MS(ms)) == 0; }
-void gsp_exit(void) { if (queue) { CALL0(gsp_handle, 0x00140000, NULL); svc_unmap_block(block, SHARED); svc_close(block); svc_close(event); queue = false; } if (right) { CALL0(gsp_handle, 0x00170000, NULL); right = false; } if (gsp_handle) svc_close(gsp_handle); gsp_handle = 0; }
+// Around the HOME menu: the right to the screens goes away and comes back; gsp_exit must know whether we hold it
+void gsp_right_away(void) { CALL0(gsp_handle, 0x00170000, NULL); right = false; }
+void gsp_right_back(void) { if (CALL(gsp_handle, 0x00160042, NULL, 0, 0, CUR_PROCESS) >= 0) right = true; CALL0(gsp_handle, 0x001A0000, NULL); }
+void gsp_exit(void) {
+  if (right && queue) { gsp_vblanks(); for (int i = 0; i < 5 && gsp_wait(20) && !gsp_vblanks(); i++) { } gsp_black(1); } // the pictures are freed next: nothing may show them any more
+  if (queue) { CALL0(gsp_handle, 0x00140000, NULL); svc_unmap_block(block, SHARED); svc_close(block); svc_close(event); queue = false; } if (right) { CALL0(gsp_handle, 0x00170000, NULL); right = false; } if (gsp_handle) svc_close(gsp_handle); gsp_handle = 0; }

@@ -24,3 +24,4 @@ Seen in pictures: start menu; moving top screen; touch and buttons; folder list 
 - Speed: its CPU timing and caches are not those of the ARM11. The draw and audio times above are not measurements for the console.
 - Missing cache flushes, wrong memory alignment, exclusive-access and thread priority problems, the 30 % share of core 1.
 - Service access: it grants services that a console may refuse a .3dsx. APT parts are stubs, so HOME, lid, sleep and return to the Homebrew Launcher are untested. So are microphone, battery values, 3D slider, New 3DS keys, slow or damaged SD cards, and the .cxi/.cia.
+- Leaving: Azahar itself often dies (0xc0000005) right after our `CloseApplication` request, the last thing the app asks for. Four exits of two different builds gave three such crashes and one clean end, so it comes and goes. A clean return to the Homebrew Launcher is therefore not shown by this emulator; look at it on a console (last line of log.txt: `leaving`).

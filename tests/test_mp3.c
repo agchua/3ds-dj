@@ -1,7 +1,8 @@
 // Test of core/mp3.c against ffmpeg.   python tools/cc.py mp3t.exe tests/test_mp3.c -- [path of ffmpeg]
 // 1 tables complete  2 LAME streams of generated sound  3 own random streams with everything LAME never writes (mixed blocks, intensity, odd tables, CRC)
 //   (-DDETAIL: only these, with a list of the wrong granules)
-// 4 damaged data in front of a guard page, under the undefined-behaviour checks.   Files go to build/mp3t.
+// 4 broken streams must fade, not burst; mono <-> stereo inside a stream; feeding in pieces
+// 5 damaged data in front of a guard page, under the undefined-behaviour checks.   Files go to build/mp3t.
 #define MP3_TAP
 #include "../core/mp3.c"
 #include <stdio.h>
@@ -177,6 +178,47 @@ static void fuzz(const char *path, int rounds) {
   free(s); free(box); free(pcm); free(fresh); free(b);
 }
 
+// ------------------------------------------------------------------ a stream that is cut somewhere: silence is fine, old reservoir bytes played as noise are not
+static int peak_of(const i16 *x, int n) { int p = 0; for (int i = 0; i < n; i++) if (abs(x[i]) > p) p = abs(x[i]); return p; }
+static void breaks(const char *path, int mode /*0 a header is lost, 1 three frames cut out, 2 junk between two frames*/, int first, int share /*at most one place in so many may burst, 0 none*/) {
+  enum { MAXF = 300 }; static i16 ref[MAXF][2304]; static long at[MAXF]; static int pk[MAXF]; long n; u8 *s = slurp(path, &n), *t = malloc((size_t)n + 64); void *st = malloc(mp3_state_size()); mp3_info in; i16 out[2304]; int nf = 0, cnt = 0, loud = 0, worst = 0, lost = 0, late = 0;
+  mp3_init(st); for (long i = 0; nf < MAXF; nf++) { int k = mp3_decode(st, s + i, (int)(n - i), ref[nf], &in); if (k <= 0) break; at[nf] = i; pk[nf] = peak_of(ref[nf], in.samples * in.channels); i += k; }
+  for (int f = first; f < nf - 14; f++, cnt++) {
+    long cut = at[f], from = mode == 0 ? cut : mode == 1 ? at[f + 3] : cut, junk = mode == 2 ? 40 : 0, m = cut + junk + n - from; bool burst = false;
+    memcpy(t, s, (size_t)cut); memset(t + cut, 0, (size_t)junk); memcpy(t + cut + junk, s + from, (size_t)(n - from)); if (mode == 0) t[cut + 1] = 0;
+    mp3_init(st); int idx = 0, right = -1;
+    for (long i = 0; i + 4 <= m;) {
+      int k = mp3_decode(st, t + i, (int)(m - i), out, &in); if (!k) break;
+      if (k < 0) { int o = mp3_sync(t + i + 1, (int)(m - i - 1)); if (o < 0) break; i += 1 + o; continue; }
+      long was = i < cut ? i : i - cut - junk + from; i += k; while (idx < nf && at[idx] < was) idx++;
+      if (idx >= nf || at[idx] != was || was < from) continue;
+      int near = 0, p = peak_of(out, in.samples * in.channels); for (int j = idx < 2 ? 0 : idx - 2; j < idx + 2 && j < nf; j++) if (pk[j] > near) near = pk[j];
+      if (p > near * 3 / 2 + 300) { burst = true; if (p > worst) worst = p; }
+      if (memcmp(out, ref[idx], (size_t)(in.samples * in.channels) * 2)) right = -1; else if (right < 0) right = idx;
+    }
+    loud += burst; if (right < 0) lost++; else if (right - f - (mode == 1 ? 3 : 0) > late) late = right - f - (mode == 1 ? 3 : 0);
+  }
+  int allowed = share ? cnt / share : 0; static const char *const what[3] = {"header lost", "3 frames cut", "junk between"};
+  printf("break %-20s %-12s: %d places, bursts %d (at most %d), worst peak %d; exact again after %d frames at most\n", path + 11, what[mode], cnt, loud, allowed, worst, late);
+  CHECK(cnt > 20 && loud <= allowed && !lost && late <= 12, "%s %s", path, what[mode]); free(s); free(t); free(st);
+}
+static void switches(void) { // loud stereo, then mono silence, then stereo silence: nothing of the loud part may come back on the right
+  long a, b, c; u8 *x = slurp("build/mp3t/128k_stereo.mp3", &a), *m = slurp("build/mp3t/sil1.mp3", &b), *s = slurp("build/mp3t/sil2.mp3", &c); void *st = malloc(mp3_state_size()); mp3_init(st); i16 o[2304]; mp3_info in; int p = 0, fr = 0;
+  for (long i = 0, k; i < a * 6 / 10 && (k = mp3_decode(st, x + i, (int)(a - i), o, &in)) > 0; i += k) p = peak_of(o, 2304);
+  CHECK(p > 3000, "switch: loud part has peak %d", p);
+  for (long i = 0, k; (k = mp3_decode(st, m + i, (int)(b - i), o, &in)) > 0; i += k) fr++, p = peak_of(o, 1152);
+  CHECK(fr > 10 && in.channels == 1 && p <= 1, "switch: mono part %d frames, %d channels, peak %d", fr, in.channels, p); p = 0;
+  for (long i = 0, k; (k = mp3_decode(st, s + i, (int)(c - i), o, &in)) > 0; i += k) { int q = peak_of(o, 2304); if (q > p) p = q; }
+  printf("mono to stereo: peak in the silence after it %d\n", p); CHECK(in.channels == 2 && p <= 1, "switch: old sound returns with peak %d", p); free(x); free(m); free(s); free(st);
+}
+static void pieces(const char *path) { // "0 = needs more data" must change nothing, whatever the length offered
+  long n; u8 *s = slurp(path, &n); void *a = malloc(mp3_state_size()), *b = malloc(mp3_state_size()); mp3_init(a); mp3_init(b); i16 x[2304], y[2304]; mp3_info in; int fr = 0, wrong = 0;
+  CHECK(mp3_sync(s, 0) == -1 && mp3_sync(s, 3) == -1 && mp3_decode(a, s, 0, x, &in) == 0, "empty input");
+  for (long i = 0; fr < 60; fr++) { hdr h; if (i + 4 > n || !header(s + i, &h) || i + h.bytes > n) break; for (int l = 0; l < h.bytes; l += l < 6 || l > h.bytes - 3 ? 1 : 37) wrong += mp3_decode(a, s + i, l, x, &in) != 0;
+    int k = mp3_decode(a, s + i, h.bytes, x, &in); wrong += k != h.bytes || in.frame_bytes != k; mp3_decode(b, s + i, (int)(n - i), y, &in); wrong += memcmp(x, y, (size_t)(in.samples * in.channels) * 2) != 0; i += k; }
+  CHECK(fr == 60 && !wrong, "%s in pieces: %d frames, %d wrong", path, fr, wrong); free(s); free(a); free(b);
+}
+
 int main(int argc, char **argv) {
   const char *home = getenv("USERPROFILE"); if (argc > 1) snprintf(ff, sizeof ff, "%s", argv[1]); else snprintf(ff, sizeof ff, "%s/.stacher/ffmpeg.exe", home ? home : ".");
   clock_t begin = clock(); _mkdir("build"); _mkdir("build/mp3t"); setvbuf(stdout, NULL, _IOLBF, 4096);
@@ -211,7 +253,13 @@ int main(int argc, char **argv) {
   { long n; u8 *s = slurp("build/mp3t/128k_joint.mp3", &n), *q = calloc(1, 9000); memcpy(q, "ID3\3\0\0\0\0\7\150", 10); for (int i = 10; i < 1010; i++) q[i] = 0xFF; memcpy(q + 1010, s, 7000); int a = mp3_sync(q, 8010), b = mp3_sync(q + 700, 7310), c = mp3_sync(q, 900); printf("sync: tag %d (1010), 0xFF garbage %d (310), tag cut off %d (-1)\n", a, b, c); CHECK(a == 1010 && b == 310 && c == -1, "sync");
     u8 free_fmt[4] = {0xFF, 0xFB, 0x00, 0}; mp3_info in; i16 o[2304]; CHECK(mp3_decode(&st, free_fmt, 4, o, &in) < 0, "free format accepted");
     clock_t t = clock(); int k = 0; for (int r = 0; r < 20; r++) for (long at = 0; at + 4 < n;) { int u = mp3_decode(&st, s + at, (int)(n - at), o, &in); if (u <= 0) break; at += u; k += in.samples; } printf("this PC with checks on: %.1f ns per stereo sample at 128k\n", (double)(clock() - t) * 1e9 / CLOCKS_PER_SEC / (k ? k : 1)); free(s); free(q); }
-  // 4. fuzz
+  // 4. broken streams
+  CHECK(!run("-f lavfi -i \"aevalsrc=0.1*sin(2*PI*220*t)*exp(-4*mod(t\\,0.5))+0.05*sin(2*PI*1330*t)|0.1*sin(2*PI*330*t)*exp(-3*mod(t\\,0.4)):s=44100:d=4\" -c:a libmp3lame -b:a 128k -write_xing 0 -id3v2_version 0 build/mp3t/quiet.mp3"), "encoder: quiet");
+  CHECK(!run("-f lavfi -i anullsrc=r=44100:cl=mono -t 1 -c:a libmp3lame -b:a 64k -write_xing 0 -id3v2_version 0 build/mp3t/sil1.mp3") && !run("-f lavfi -i anullsrc=r=44100:cl=stereo -t 1 -c:a libmp3lame -b:a 128k -write_xing 0 -id3v2_version 0 build/mp3t/sil2.mp3"), "encoder: silence");
+  static const char *const bf[] = {"build/mp3t/quiet.mp3", "build/mp3t/128k_joint.mp3", "build/mp3t/v5.mp3", "build/mp3t/22k_mono.mp3"};
+  for (u32 i = 0; i < sizeof bf / sizeof *bf; i++) { breaks(bf[i], 0, 5, 0); breaks(bf[i], 2, 5, 0); breaks(bf[i], 1, 55, 6); } // a clean cut cannot always be seen; before the decoder checked for it nearly half of them burst in quiet.mp3
+  switches(); pieces("build/mp3t/128k_joint.mp3"); pieces("build/mp3t/r2_is_ms.mp3");
+  // 5. fuzz
   unsigned long old; u8 *v = VirtualAlloc(0, 5 * 4096, 0x3000, 4); VirtualProtect(v + 4 * 4096, 4096, 1, &old); guard_page = v + 4 * 4096;
   fuzz("build/mp3t/128k_joint.mp3", 3000); fuzz("build/mp3t/320k.mp3", 1500); fuzz("build/mp3t/r_is_ms.mp3", 2000); fuzz("build/mp3t/r2_is_ms.mp3", 3000); fuzz("build/mp3t/r25_8k_short.mp3", 2000); fuzz("build/mp3t/22k_mono.mp3", 2000);
   printf("%.1f s: ", (double)(clock() - begin) / CLOCKS_PER_SEC); printf(bad ? "%d FAILED\n" : "all passed\n", bad); return bad != 0;

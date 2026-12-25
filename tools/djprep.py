@@ -69,7 +69,7 @@ def selftest():
     def text(p,at): return p.read_bytes()[at:at+64].split(b'\0')[0].decode('utf-8') if p.exists() else None
     with tempfile.TemporaryDirectory() as d:
         m=Path(d,'music'); sub=m/'sub'; sub.mkdir(parents=True); gen=lambda *a: subprocess.run([ff,'-nostdin','-v','error','-f','lavfi','-i','sine=440:duration=3',*map(str,a)],check=True)
-        gen('-metadata','title=T'*1500,'-metadata','artist=Real Artist',sub/'long.flac'); gen(m/'plain name.wav')
+        gen('-metadata','title='+'T'*1500,'-metadata','artist=Real Artist',sub/'long.flac'); gen(m/'plain name.wav')
         gen('-f','lavfi','-i','color=red:size=64x64:rate=1:duration=1','-map','0:a','-map','1:v','-frames:v','1','-c:v','mjpeg','-disposition:v','attached_pic','-metadata:s:v','title=Album cover','-id3v2_version','3',m/'Someone - Song.mp3')
         r=run(m,m); check('output into the music folder itself',r.returncode==0 and (m/'plain name.djt').exists()); r=run(sub,m); check('output into the parent folder',r.returncode==0 and (m/'long.djt').exists())
         check('title of the cover picture is not the title of the track',text(m/'Someone - Song.djt',80)=='Song' and text(m/'Someone - Song.djt',144)=='Someone')

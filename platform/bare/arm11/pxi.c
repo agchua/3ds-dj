@@ -12,7 +12,8 @@ bool px_start(void) {
   R16(CNT) = 0xC008; R8(SYNC + 1) = PX_BELL_READY; if (!bell(PX_BELL_READY, PX_BELL_GO, 5000)) return false;
   for (int i = 0; i < 64 && !(R16(CNT) & 0x100); i++) (void)R32(RECV);
   R8(SYNC + 1) = PX_BELL_GO; if (!bell(PX_BELL_GO, PX_BELL_GO, 5000)) return false;
-  dmb(); return px_ok = PX_RSP->magic == PX_MAGIC_RSP && PX_RSP->version == PX_VERSION;
+  for (u64 end = ticks64() + 5ull * HZ; !(px_ok = PX_RSP->magic == PX_MAGIC_RSP && PX_RSP->version == PX_VERSION);) { if (ticks64() > end) return false; msleep(1); } // a bell left over from the loader may come before the ARM9's first message
+  dmb(); return true;
 }
 static int raw(u32 cmd, const char *path, u32 a0, u32 a1, u32 a2, u32 *aux) { // the mutex is held
   if (px_dead()) return PX_E_NOSD;

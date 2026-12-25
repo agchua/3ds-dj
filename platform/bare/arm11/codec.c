@@ -57,6 +57,8 @@ bool codec_init(void) { // 9.4
   mask(PR(101, 17), 0xC0, 0xC0); wr(PR(101, 18), 6); wr(PR(101, 19), 6); wr(PR(101, 27), 7); wr(PR(101, 28), 7); msleep(38);
   pop_pin(false, 18);
   mask(PR(0, 116), 0x80, 0x80);                                                     // volume follows the slider (9.5)
+  u8 a = rd(PR(0, 11)), b = rd(PR(0, 64)), c = rd(PR(101, 122)), d = rd(PR(103, 36));  // four registers with different contents: all FF or all 00 means that nobody answers
+  if ((a & b & c & d) == 0xFF || !(a | b | c | d)) return codec_ok = false;
   touch_init(); codec_ok = true; return dac && !codec_err;
 }
 static int mid(const u8 *b, int n) { int v[8]; for (int i = 0; i < n; i++) { int x = (b[i * 2] << 8 | b[i * 2 + 1]) & 0xFFF, k = i; for (; k && v[k - 1] > x; k--) v[k] = v[k - 1]; v[k] = x; } return v[n / 2]; }

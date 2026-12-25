@@ -222,7 +222,7 @@ def make_parts():
     u = box(XU - USB_W / 2, XU + USB_W / 2, RECESS_Y, RECESS_Y + USB_LEN, ZT, ZT + USB_H); u = fillet(u.edges().filter_by(Axis.Y), 1.4)
     out.append(lab(u - fillet(box(XU - 4.17, XU + 4.17, RECESS_Y - 1, RECESS_Y + 6, ZU - 1.28, ZU + 1.28).edges().filter_by(Axis.Y), 1.2), "USB-C socket", "#c9ccd1"))
     for n, (x, y) in (("BOOT", BOOT), ("RST", RST)): out.append(lab(box(x - BTN_X / 2, x + BTN_X / 2, y - BTN_Y / 2, y + BTN_Y / 2, ZT, ZT + 1.4) + cyl(x, y, ZT + 1, ZT + BTN_H, .7), "button " + n, "#d8dade"))
-    out.append(lab(box(LED[0] - .4, LED[0] + .4, LED[1] - .8, LED[1] + .8, ZT, ZT + .6), "LED GPIO8", "#3b82f6"))
+    out.append(lab(box(LED[0] - .8, LED[0] + .8, LED[1] - .4, LED[1] + .4, ZT, ZT + .6), "LED GPIO8", "#3b82f6"))
     out.append(lab(box(PWR[0] - .4, PWR[0] + .4, PWR[1] - .8, PWR[1] + .8, ZT, ZT + .6), "LED power", "#d84a3a"))
     out.append(lab(box(XU - 2.8, XU + 2.8, YB + 12, YB + 17.6, ZT, ZT + .9), "ESP32-C3", "#111418"))
     out.append(lab(box(XU - 3.5, XU + 3.5, YB + PCB_L - 2.3, YB + PCB_L - .3, ZT, ZT + 1), "antenna", "#b4372f"))
@@ -236,7 +236,7 @@ def make_parts():
 
 
 # 1 k, 2 x 10 k, 10 ohm, 2 x 68 ohm (side by side = 33 ohm 0.5 W), all 0.25 W: body 6.3 x 2.4; ceramic 100 nF
-RES = [(13.3, 6.1, 3.7), (13.3, 9.0, 3.7), (13.3, 9.6, 6.5), (13.3, -6.1, 3.7), (13.3, -9.0, 3.7), (13.3, -9.6, 6.5)]
+RES = [(13.3, 6.1, 3.7), (13.3, 9.0, 3.7), (13.3, 9.6, 6.9), (13.3, -6.1, 3.7), (13.3, -9.0, 3.7), (13.3, -9.6, 6.9)]
 HALF_W = 9.4                                 # y of the 1/2 W alternative
 CAP = (10.8, 15.8, -7.9, -4.7, 5.2, 10.0)
 
@@ -251,6 +251,8 @@ def wire_space():
 
 # ---------------- checks (every number is measured on the finished solids)
 def common(a, b):
+    p, q = a.bounding_box(), b.bounding_box()                 # quick way out: boxes apart
+    if any(getattr(p.min, k) > getattr(q.max, k) or getattr(q.min, k) > getattr(p.max, k) for k in "XYZ"): return 0.
     c = a & b
     if c is None: return 0.
     return c.volume if hasattr(c, "volume") else sum(k.volume for k in c)
@@ -292,12 +294,13 @@ def check(body, lid, parts, wires, part):
         if p.label == "joint" and a + b < 1e-3: continue
         ok(a < 1e-3 and (b < 1e-3 or screw), f"{p.label}: body {a:.3f} gap {body.distance_to(p):.2f}; lid {b:.3f} gap {lid.distance_to(p):.2f}" + (" (thread bite)" if screw else ""))
     j = [p for p in parts if p.label == "joint"]; print(f"     joints: smallest gap to body {min(body.distance_to(p) for p in j):.2f}, to lid {min(lid.distance_to(p) for p in j):.2f}")
-    hw = xcyl(8.9, 17.9, -HALF_W, 3.9, 1.6); v = common(hw, body) + common(hw, lid) + sum(common(hw, p) for p in parts if not p.label.startswith(("resistor 4", "resistor 5", "capacitor"))); ok(v < 1e-3, f"one 1/2 W resistor 9 x 3.2 instead of the two 68 ohm: cut {v:.3f} mm3, gap to body {body.distance_to(hw):.2f}, to the jack {min(p.distance_to(hw) for p in parts if p.label.startswith('jack')):.2f}, to the lid {lid.distance_to(hw):.2f}")
+    hw = xcyl(8.9, 17.9, -HALF_W, 3.8, 1.6); v = common(hw, body) + common(hw, lid) + sum(common(hw, p) for p in parts if not p.label.startswith(("resistor 4", "resistor 5", "capacitor"))); ok(v < 1e-3, f"one 1/2 W resistor 9 x 3.2 instead of the two 68 ohm: cut {v:.3f} mm3, gap to body {body.distance_to(hw):.2f}, to the jack {min(p.distance_to(hw) for p in parts if p.label.startswith('jack')):.2f}, to the lid {lid.distance_to(hw):.2f}")
     n = 0
     for i, p in enumerate(parts):
         for q in parts[i + 1:]:
+            if "joint" in (p.label, q.label) and not (p.label + q.label).count("lugs"): continue
             v = common(p, q)
-            if v > 1e-3 and "joint" not in (p.label, q.label): n += 1; print("     parts overlap:", p.label, "/", q.label, round(v, 3))
+            if v > 1e-3: n += 1; print("     parts overlap:", p.label, "/", q.label, round(v, 3))
     ok(n == 0, "parts among themselves:", n, "overlaps")
     print("-- plugs from outside")
     pl = box(XU - PLUG_W / 2, XU + PLUG_W / 2, -40, RECESS_Y - .05, ZU - PLUG_H / 2, ZU + PLUG_H / 2)
@@ -387,9 +390,11 @@ def draw(body, lid, parts):
     M = lambda s: mesh(s, .006, .07); c1, c2 = "#7d6bb5", "#e4def2"
     mb, ml = M(body), M(lid); pm = [(mesh(p, .01, .1), p) for p in parts]
     out = [(mb, c1), (ml, c2)] + [(m, p.hexc) for m, p in pm if p.label.startswith(("nut", "USB", "jack", "screw"))]
+    below = np.array([[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, H], [0, 0, 0, 1.]])
     T = lambda m, k: (lambda c: (c.apply_transform(k), c)[1])(m.copy())
     turn = np.array([[-1, 0, 0, L + 26], [0, -1, 0, 37], [0, 0, 1, 0], [0, 0, 0, 1.]])                         # second copy, turned round, shows the 3DS end
     paint(out + [(T(m, turn), c) for m, c in out], (.42, -.78, .80), "dongle_closed", 1700)
+    paint([(T(m, below), c) for m, c in out], (.10, -.45, 1.0), "dongle_underside", 1300)
     flip = np.array([[1, 0, 0, 0], [0, -1, 0, 36], [0, 0, -1, H], [0, 0, 0, 1.]]); ins = []                   # lid turned over, behind the body
     for m, p in pm:
         dx = (-7 if "3DS" in p.label else 7) if p.label.startswith("nut") else 0; m = m.copy()

@@ -122,7 +122,7 @@ void main_bare(void) {
   sys_init(); bool m = mcu_init(); if (m) mcu_led(0, 0, 255);                        // blue light: the ARM11 is alive
   bool p = px_start(); bool on = (p && PX_RSP->argc == 2) || R8(0x10141200) != 1; bool d = lcd_init(on);
   if (!d) { if (m) mcu_led(255, 0, 0); for (;;) { msleep(20); if (~R16(0x10146000) & (K_A | K_START)) power_go(1); } } // red light, dark screens: A or START restarts
-  blog("processor, memory, timer", 1); step("MCU (power, battery, HOME)", m, "no answer; no battery, no power menu"); step("ARM9 (SD card service)", p, "no answer; no files"); blog("screens", 1);
+  blog("processor, memory, timer", 1); step("MCU (battery, POWER, HOME)", m, "no answer"); step("ARM9 (SD card service)", p, "no answer; no files"); blog("screens", 1);
   { u32 t = lcd_measure(), k = (t + 4481136) / 8962272; char b[60]; if (k >= 1 && k <= 3 && t > k * 8693000 && t < k * 9232000) { clk_set(k); sx_int(cat(b, "clock 268 MHz x "), (i32)k); blog(b, 1); } else { sx_int(cat(b, "clock looks odd: "), (i32)t); blog(b, 3); } }
   bool c = codec_init(); if (c) step("sound chip, touch, circle pad", true, ""); else if (codec_ok) { char b[60]; sx_int(cat(b, "sound chip answers with errors: "), codec_err); blog(b, 3); } else blog("sound chip: no answer; no sound, no touch", 2);
   step("sound output", snd_init(), "the player runs, but silent"); if (snd_ok) blog(snd_posreg ? "sound position is readable" : "sound position by timer only", 0);

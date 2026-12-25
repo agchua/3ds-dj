@@ -1,7 +1,7 @@
 // Test tool for the PC, not part of the program: runs build/bare11/arm11.elf on a simulated ARM11 with the devices we use, written from docs/facts-bare-arm11.md.
 // It proves the logic (start code, memory map, interrupts, threads, drivers' register sequences, protocol), not that the facts about the real chips are right.
 //   python tools/cc.py bare11/sim.exe -O3 -fno-sanitize=all -Wno-double-promotion platform/bare/arm11/test/sim.c -- build/bare11/arm11.elf SDROOT OUTPREFIX [clock=1..3] [no=codec|mcu|pxi|screens|csndpos] [n3ds] script...
-//   script, times in ms after start:  500:key=4  500:touch=160,120  700:up  900:shot=name  900:slider=200  900:mcu=1 (event bits)  2000:end
+//   script, times in ms after start:  500:key=4  500:touch=160,120  700:up  900:shot=name  900:slider=200  900:mcu=1 (event bits)  2000:end  1999:stack=HEXADDR (never used bytes)
 // Every access to an address or with a width that the facts do not list is reported. 1 instruction = 2 CPU clocks = 1 timer step.
 #include <stdint.h>
 #include <stdbool.h>
@@ -16,7 +16,7 @@ static u8 *fcram, *vram, *axi; static u32 r[16], cpsr = 0x1D3, bsp[6], blr[6], s
 static u64 now, next_ev, tstart; static int mul = 1; static u8 *pg[4096]; static bool xn[4096]; static int excs; static const char *no = ""; static bool n3ds; static int warned;
 #define MS (134055.928 * mul)
 static const char *outp; static void finish(const char *why, int code);
-#define WARN(...) do { if (warned++ < 60) { printf("[%8.2f ms pc %08X] ", (double)now / MS, r[15] - 8); printf(__VA_ARGS__); printf("\n"); } } while (0)
+#define WARN(...) do { if (warned++ < 12) { printf("[%8.2f ms pc %08X] ", (double)now / MS, r[15] - 8); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static u8 *phys(u32 a) { if (a >= 0x20000000 && a < 0x28000000) return fcram + (a - 0x20000000); if (a >= 0x18000000 && a < 0x18600000) return vram + (a - 0x18000000); if (a >= 0x1FF80000 && a < 0x20000000) return axi + (a - 0x1FF80000); return NULL; }
 static void remap(void) {
   memset(pg, 0, sizeof pg);
@@ -251,7 +251,7 @@ int main(int ac, char **av) {
   static const u32 t2[] = { 450, 209, 449, 449, 0, 207, 209, 453u << 16 | 449, 65536, 413, 2, 402, 402, 402, 1, 2, 406u << 16 | 402 }; for (int s = 0; s < 2; s++) { memcpy(pdc[s], t2, sizeof t2); pdc[s][0x64 / 4] = 402u << 16 | 2; } if (strcmp(no, "pxi")) a9init();
   r[15] = entry; remap(); setjmp(jb); u64 chk = now;
   for (;;) {
-    if (now >= chk) { chk = now + 1024; latch(); record(); a9poll(); while (isc < nsc && now >= sc[isc].t * MS) { char *w = sc[isc++].w; if (!strncmp(w, "key=", 4)) keys = strtoul(w + 4, 0, 16); else if (!strncmp(w, "touch=", 6)) { touch_on = 1; sscanf(w + 6, "%u,%u", &tx, &ty); } else if (!strcmp(w, "up")) touch_on = 0; else if (!strncmp(w, "shot=", 5)) shot(w + 5); else if (!strncmp(w, "slider=", 7)) slider = atoi(w + 7); else if (!strncmp(w, "mcu=", 4)) { evb[0] |= strtoul(w + 4, 0, 16); gpio3 &= ~0x200; } else if (!strcmp(w, "crash")) { r[15] = 0x40; } else if (!strcmp(w, "end")) finish("end of the script", 0); } }
+    if (now >= chk) { chk = now + 1024; latch(); record(); a9poll(); while (isc < nsc && now >= sc[isc].t * MS) { char *w = sc[isc++].w; if (!strncmp(w, "key=", 4)) keys = strtoul(w + 4, 0, 16); else if (!strncmp(w, "touch=", 6)) { touch_on = 1; sscanf(w + 6, "%u,%u", &tx, &ty); } else if (!strcmp(w, "up")) touch_on = 0; else if (!strncmp(w, "shot=", 5)) shot(w + 5); else if (!strncmp(w, "slider=", 7)) slider = atoi(w + 7); else if (!strncmp(w, "mcu=", 4)) { evb[0] |= strtoul(w + 4, 0, 16); gpio3 &= ~0x200; } else if (!strncmp(w, "stack=", 6)) { u32 a = strtoul(w + 6, 0, 16), k = 0; u32 *m = (u32 *)phys(a); while (m[k] == m[0]) k++; printf("stack at %08X: %u bytes never used\n", a, k * 4); } else if (!strcmp(w, "crash")) { r[15] = 0x40; } else if (!strcmp(w, "end")) finish("end of the script", 0); } }
     if (now >= next_ev) { events(); }
     if ((pend[29] | pend[0x5A]) && !(cpsr & 0x80) && irqline()) { wfi_ = false; enter(0x12, 0x18, r[15] + 4); }
     if (wfi_) { if (pend[29] | pend[0x5A]) wfi_ = false; else { u64 t = next_ev < chk ? next_ev : chk; if (t > now) now = t; else now++; continue; } }

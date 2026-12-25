@@ -82,7 +82,7 @@ void ctr_main(void) {
   if (r < 0) r = thread_start(&loader, work, loader_stack, sizeof loader_stack, 0x32, -2);
   vid.loader_core = loader.core; log_step("loader thread", r); if (r < 0) { error_page("loader thread", r, false); leave(); }
 
-  static eng_view v; u32 frame = 0, avg = 16000; int blanks = 1, calm = 0; bool shared = loader.core == -2; u64 next_log = hal_us() + 10000000; u32 late0 = 0;
+  static eng_view v; u32 frame = 0, avg = 16000; int blanks = 1, calm = 0; bool shared = loader.core == -2; u64 next_log = hal_us() + 10000000; u32 late0 = 0, shown = 0; u64 since = hal_us();
   while (apt_step() && !exit_asked && !ui_wants_exit()) {
     vid_begin(); ui_input(&vid.in); eng_read(&v); apt_busy = v.d[0].playing || v.d[1].playing || v.seq_run || v.recording || v.autodj;
     ui_draw(&vid.bot); f32 depth = vid.in.slider3d * ui_depth(); if (depth < 0.03f) vid.stereo = false;
@@ -92,7 +92,7 @@ void ctr_main(void) {
     int want = (int)((cost + room - 1) / room); if (want < 1) want = 1; if (want > 6) want = 6;
     if (want > blanks) { blanks = want; calm = 0; } else if (want < blanks) { if (++calm > 40) { blanks--; calm = 0; } } else calm = 0;
     if (cost > 90000) svc_sleep(MS(3));
-    if (vid.in.us > next_log) { static int logs; next_log = vid.in.us + (logs < 6 ? 10000000u : 120000000u); logs++; char b[120], *e = cat(b, "draw us "); e = sx_int(e, (i32)avg); e = cat(e, " blanks "); e = sx_int(e, blanks); e = cat(e, " audio % "); e = sx_int(e, (i32)(v.cpu * 100)); e = cat(e, " late "); e = sx_int(e, (i32)snd.late); e = cat(e, " lead "); e = sx_int(e, (i32)snd.lead); e = cat(e, " picture "); sx_int(e, ui_viz_mode()); log_text(b); } }
+    if (vid.in.us > next_log) { static int logs; next_log = vid.in.us + (logs < 6 ? 10000000u : 120000000u); logs++; char b[120], *e = cat(b, "draw us "); e = sx_int(e, (i32)avg); e = cat(e, " blanks "); e = sx_int(e, blanks); e = cat(e, " audio % "); e = sx_int(e, (i32)(v.cpu * 100)); e = cat(e, " late "); e = sx_int(e, (i32)snd.late); e = cat(e, " lead "); e = sx_int(e, (i32)snd.lead); e = cat(e, " picture "); e = sx_int(e, ui_viz_mode()); e = cat(e, " per 10 s "); sx_int(e, (i32)((u64)(frame - shown) * 10000000u / (vid.in.us - since + 1))); shown = frame; since = vid.in.us; log_text(b); } }
   // Orderly end: close a running recording, let the settings page write its file (it waits 2 s after a change), then leave
   if (v.recording) eng_cmd(C_REC, 0, 0, 0); input_t none = { .us = hal_us() + 4000000 }; ui_input(&none); svc_sleep(MS(60)); for (int i = 0; i < 80 && loader_busy; i++) svc_sleep(MS(50));
   leave(); }

@@ -54,7 +54,7 @@ bool hfade(int x, int y, int w, int h, const char *t, const char *val, f32 *v, u
 int  xypad(int x, int y, int w, int h, f32 *fx, f32 *fy, u16 col, const char *lx, const char *ly);
 typedef struct { int n, top, sel, gap; f32 acc, vel; } list_t; // gap: free pixels between rows and scroll bar
 int  list_run(list_t *l, int x, int y, int w, int rows, int rh, void (*row)(int i, int x, int y, int w, int h, bool sel)); // tapped row or -1; scroll bar 28 px wide right of w; d-pad moves sel
-void lrow(int x, int y, int w, int h, const char *t, const char *sub, const char *right, u16 col, bool sel);
+bool lrow(int x, int y, int w, int h, const char *t, const char *sub, const char *right, u16 col, bool sel); // true: it was repainted
 // helpers
 static inline u32 hi(u32 h, u32 v) { h = (h ^ v) * 0x9E3779B1u; return h ^ h >> 15; }
 static inline u32 hs(u32 h, const char *s) { while (s && *s) h = (h ^ (u8)*s++) * 16777619u; return hi(h, 7); }

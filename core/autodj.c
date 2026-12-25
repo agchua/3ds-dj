@@ -153,6 +153,17 @@ static f32 cost(u32 h, f32 bpm, int key, int energy) {
   for (u32 k = 0; k < HIST && k < hist_n; k++) if (hist[(hist_n - 1 - k) % HIST] == h) return c + 10000 - 200 * (f32)k; // played already: only when nothing else is left, oldest first
   return c;
 }
+static int scan_dir(const char *dir) { int n = lib_scan(dir, ent, ent_max), files = 0; for (int e = 0; e < n; e++) files += !ent[e].is_dir; return files ? n : 0; }
+static int scan_music(const char *root) { // a folder, or the first of its folders that holds tracks (djprep keeps the folders of the PC)
+  int n = scan_dir(root);
+  for (int want = 0; !n && want < 32; want++) {
+    char sub[256]; int m = lib_scan(root, ent, ent_max), k = 0; sub[0] = 0;
+    for (int e = 0; e < m && !sub[0]; e++) if (ent[e].is_dir && ent[e].name[0] != '.' && k++ == want) sx_copy(sub, ent[e].path, sizeof sub);
+    if (!sub[0]) break;
+    n = scan_dir(sub);
+  }
+  return n;
+}
 static bool search(void) {
   if (Q.done == Q.req) return false;
   hal_dmb();
@@ -165,7 +176,7 @@ static bool search(void) {
     if (k > 1 && dir[k - 2] != ':') k--;                                                // "sdmc:/" keeps its slash
     dir[k] = 0;
     const char *try[] = { dir, "sdmc:/3ds/dj3/music", "sdmc:/music" };
-    for (int j = 0; j < 3 && ent && S.n <= 0; j++) if (try[j][0]) { S.n = lib_scan(try[j], ent, ent_max); int files = 0; for (int e = 0; e < S.n; e++) files += !ent[e].is_dir; if (!files) S.n = 0; }
+    for (int j = 0; j < 3 && ent && S.n <= 0; j++) if (try[j][0]) S.n = scan_music(try[j]);
     if (S.n <= 0) { S.n = 0; Q.ok = 0; hal_dmb(); Q.done = S.id; }
     return true;
   }

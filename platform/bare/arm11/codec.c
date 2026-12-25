@@ -11,7 +11,7 @@ static void spi(const u8 *out, u8 *in, u32 n, bool release) { // one phase, up t
     if (out) { u32 w = 0; for (u32 k = 0; k < 4 && i + k < n; k++) w |= (u32)out[i + k] << (k * 8); R32(SPI + 0xC) = w; }
     else { u32 w = R32(SPI + 0xC); for (u32 k = 0; k < 4 && i + k < n; k++) in[i + k] = (u8)(w >> (k * 8)); }
   }
-  lim(SPI, 0x8000); if (release) R8(SPI + 4) = 0;
+  lim(SPI, 0x8000); if (release) R32(SPI + 4) = 0;
 }
 static void sel(u32 pr) { if (page != pr >> 8) { page = pr >> 8; u8 b[2] = { 0, (u8)page }; spi(b, NULL, 2, true); } }
 static void rda(u32 pr, u8 *o, u32 n) { sel(pr); u8 b = (u8)(pr << 1 | 1); spi(&b, NULL, 1, false); spi(NULL, o, n, true); }

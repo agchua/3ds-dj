@@ -1,0 +1,76 @@
+# DJ3 user guide
+Not tried on a real console yet: everything here was checked on a PC, in the browser build and in an emulator. Installing is in the [README](../README.md).
+
+## First mix in five steps
+1. Put music in `sdmc:/music`, start DJ3, tap **MUSIC**, choose a track, load it on deck A. Load another one on deck B.
+2. D-pad **down** plays deck A.
+3. Press **X** (sync), then **B** (play). Deck B takes the tempo of A and starts on the beat.
+4. Move the crossfader with the circle pad, left to right.
+5. Or tap **AUTO DJ** and let it choose and mix by itself.
+
+## Buttons
+The D-pad belongs to deck A, the A B X Y buttons to deck B.
+
+| | Deck A | Deck B | with L held (A) or R held (B) |
+|---|---|---|---|
+| Sync | up | X | hot cue 1 |
+| Loop, 4 beats | right | A | faster while held |
+| Play, pause | down | B | roll while held |
+| Cue | left | Y | slower while held |
+
+| Control | Does |
+|---|---|
+| Circle pad | left and right: crossfader; up and down: filter |
+| Circle pad with L or R | scratch and filter of that deck |
+| ZL, ZR (New 3DS) | effect 1 and 2 while held; with L or R: censor |
+| SELECT | tap tempo; with L or R: tap the beat grid of that deck |
+| START | menu, back |
+| In lists | D-pad up and down move, right opens a folder, left goes back up; on MUSIC **Y** loads deck A, **A** deck B, **X** changes the order |
+
+## Pages
+| Group | Pages |
+|---|---|
+| DJ | **DECKS** platters (SCR = scratch), pitch, waveforms, **MIXER** faders, three-band EQ, filter, CUE preview, RECORD, **LOOPS** hot cues, loops, beat jump, rolls, **TRICKS** key lock, key shift, slip, reverse, brake, who leads the tempo, **FX** two effect units with an XY pad, **MUSIC** files, auto DJ |
+| Play | **KEYS** and **XY** play the synths, **SOUND** shapes them, **DRUMS** 16 drum pads, **SAMPLE** 16 sampler pads, **SEQ** step sequencer for all parts |
+| More | **VISUAL** picture for the top screen, **APPS**, **POWER** |
+| Settings | **OUTPUT** what the headphone socket carries, **SETUP**, **GRID** repair a wrong beat grid, **CLOCK** tempo without a deck, **MIDI** channels, **HELP** |
+
+- The sampler can take beats from a deck, the microphone, or the whole mix, and cut a take into slices.
+- **PANIC** on the OUTPUT page ends every synth note, pad and effect that hangs, stops the sequencer and sets EQ and filters to the middle. The decks play on.
+- Patterns are kept only if you save them: SEQ, **TOOLS**, SAVE. LOAD brings them back after a restart.
+- While **SYNC** is lit the tempo follows the other deck and the pitch fader does nothing. Switch SYNC off and the fader goes on from the tempo you hear.
+- If sync sounds wrong, the track's beat grid is wrong: on GRID, tap the tempo and press **BEAT 1** on the first beat of a bar.
+
+## Output modes
+The console has one stereo socket. On its plug the tip is the left channel, the ring the right one.
+
+| Mode | Left | Right | Cable |
+|---|---|---|---|
+| **Stereo** | mix | mix | any headphone or aux cable |
+| **Split cue** | mix, mono | preview, mono | DJ split cable (one stereo plug to two mono channels): left to the speakers, right to the headphones. Press CUE under the fader on the MIXER page for the channel you want to hear in advance |
+| **Sync pulse** | mix, mono | 2 pulses per beat | 3.5 mm stereo plug to two mono plugs: left to the speakers, right to SYNC IN of a Volca, a Pocket Operator (in a mode with sync input) or an EP-133 |
+| **MIDI** | mix, mono | data | to the [ESP32-C3 dongle](../bridge/esp32c3/README.md) or the [Pico bridge](../bridge/README.md), stereo cable with 3 contacts |
+
+- **Do not listen to the right channel in the modes Sync pulse and MIDI.** It is loud clicking or buzzing. Connect the cable first, then choose the mode. With nothing plugged in it comes out of the console's own speakers.
+- An ordinary Y adapter with two stereo sockets does not separate left from right.
+- Sync pulse and MIDI need volume: start at half or more, and turn it up if the other device misses beats.
+- Pocket Operators and Volcas expect 2 pulses per beat. On the EP-133, set the sync rate to match.
+
+## Prepare music
+MP3 and WAV files work directly; the console finds tempo, beats and key while loading. It is faster to do this on the PC, and other formats (FLAC, M4A, OGG and more) work only this way:
+
+`python tools/djprep.py "D:/my music" out/music`
+
+This needs Python and ffmpeg. Copy the contents of `out/music` to `sdmc:/music`. Folders are kept, finished tracks are skipped next time.
+- A deck holds about 8 minutes. The end of a longer track is cut off, and the player says so.
+- Detected keys can be the relative key (D minor shown as F major). Those two mix well anyway.
+
+| On the SD card | |
+|---|---|
+| `music` or `3ds/dj3/music` | tracks |
+| `3ds/dj3/samples` | `01.wav` to `16.wav` for the sampler pads |
+| `3ds/dj3/samples/rec` | what you recorded or grabbed to the pads, loaded again at the next start |
+| `3ds/dj3/rec` | your recordings, WAV |
+| `3ds/dj3/song1.seq` to `song8.seq` | saved patterns |
+
+Hot cues and grid changes are saved next to the track in a small `.cue3` file. Stop a recording before switching off; after a power cut the last two seconds may be missing.

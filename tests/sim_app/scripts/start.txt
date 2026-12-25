@@ -1,0 +1,5 @@
+#! -t 8
+# plain start: loading picture, main menu, deck pictures
+1.0 shot wait
+4.0 shot a
+7.5 shot b

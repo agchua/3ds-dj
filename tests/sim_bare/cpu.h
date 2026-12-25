@@ -8,16 +8,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include <math.h>
 #include <setjmp.h>
+#include <math.h>
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64; typedef int8_t i8; typedef int16_t i16; typedef int32_t i32; typedef int64_t i64;
 enum { M_USR = 0x10, M_FIQ = 0x11, M_IRQ = 0x12, M_SVC = 0x13, M_ABT = 0x17, M_UND = 0x1B, M_SYS = 0x1F };
 enum { X_UND, X_SVC, X_PAB, X_DAB, X_IRQ, X_FIQ };
-enum { P_CACHED = 1, P_DEVICE = 2, P_UNCACHED = 4, P_HWCHECK = 8 };       // page attributes
+enum { P_CACHED = 1, P_DEVICE = 2, P_UNCACHED = 4, P_R = 8, P_W = 16, P_X = 32, P_SO = 64 }; // page attributes
 typedef struct cpu {
   u32 r[16], pc, cpsr /*without the condition flags*/, f /*NZCV in bits 3..0*/, spsr[6], b13[6], b14[6], low[2][5]; bool jmp;
   union { float s[32]; double d[16]; u32 w[32]; u64 q[16]; } v; u32 fpscr, fpexc, cpacr;
-  bool v6, wfi, irq; const char *name; u32 excl; bool exclok; jmp_buf jb; u64 count;
+  bool v6, wfi, irq, halted; const char *name; u32 excl; bool exclok; jmp_buf jb; u64 count /*time in steps*/, ins;
   u8 **rp, **wp, **xp, *pa; u32 sctlr, dfsr, ifsr, dfar;                  // pages of 4 KiB: where to read, write, execute directly; NULL = look closer
 } cpu_t;
 static u64 now;                                                           // timer steps of 134.055928 MHz since start
@@ -79,7 +79,6 @@ static u32 to_int(double x, bool sig, bool trunc_) { if (isnan(x)) return 0; if 
 static void vfp(cpu_t *c, u32 op) {
   bool dbl = op >> 8 & 1; u32 dn = op >> 12 & 15, D = op >> 22 & 1, sd = dn << 1 | D;
   if (((c->cpacr >> 20 & 15) != 15) || !(c->fpexc >> 30 & 1)) { bool sys = (op & 0x0F000F10) == 0x0E000A10 && (op >> 21 & 7) == 7 && (op >> 16 & 15) != 1; if (!sys || (c->cpacr >> 20 & 15) != 15) undef(c, op); }
-  if (dbl && D && (op >> 25 & 7) != 6 && !(op >> 4 & 1)) undef(c, op);     // only d0..d15 exist
   if ((op >> 25 & 7) == 6) {                                              // load, store
     u32 n = op >> 16 & 15, imm = (op & 255) * 4, P = op >> 24 & 1, U = op >> 23 & 1, W = op >> 21 & 1, L = op >> 20 & 1, b = n == 15 ? c->pc + 8 : c->r[n];
     if (!P && !U && !W) { if ((op & 0x0FE000D0) != 0x0C400010) undef(c, op); u32 m = op & 15, t = dn, t2 = n; if (dbl) { if (L) { c->r[t] = c->v.w[m * 2]; c->r[t2] = c->v.w[m * 2 + 1]; } else { c->v.w[m * 2] = c->r[t]; c->v.w[m * 2 + 1] = c->r[t2]; } } else { m = m << 1 | (op >> 5 & 1); if (m == 31) unpred(op, "s31 pair"); if (L) { c->r[t] = c->v.w[m]; c->r[t2] = c->v.w[m + 1]; } else { c->v.w[m] = c->r[t]; c->v.w[m + 1] = c->r[t2]; } } return; }
@@ -100,7 +99,7 @@ static void vfp(cpu_t *c, u32 op) {
   if (c->fpscr >> 22 & 3) stop("VFP rounding mode in FPSCR %08X is not round-to-nearest", c->fpscr);
   u32 k = (op >> 23 & 1) << 3 | (op >> 20 & 3) << 1 | (op >> 6 & 1), n = op >> 16 & 15, m = op & 15, sn = n << 1 | (op >> 7 & 1), sm = m << 1 | (op >> 5 & 1);
   if (k == 15 || k == 14) {                                               // extension group
-    u32 e = n << 1 | (op >> 7 & 1); if (k == 14) undef(c, op);
+    u32 e = n << 1 | (op >> 7 & 1); if (k == 14 || (dbl && D && e != 15 && e < 24)) undef(c, op);   // only d0..d15 exist
     if (dbl) { double x = c->v.d[m];
       switch (e) { case 0: c->v.d[dn] = x; return; case 1: c->v.q[dn] = c->v.q[m] & ~(1ull << 63); return; case 2: c->v.q[dn] = c->v.q[m] ^ 1ull << 63; return; case 3: c->v.d[dn] = fz64(sqrt(fz64(x))); return;
         case 8: case 9: vfp_flags(c, fz64(c->v.d[dn]), fz64(x)); return; case 10: case 11: vfp_flags(c, fz64(c->v.d[dn]), 0); return; case 15: c->v.s[sd] = fz32((float)fz64(x)); return;
@@ -113,7 +112,7 @@ static void vfp(cpu_t *c, u32 op) {
     undef(c, op);
   }
   // the multiply-accumulate instructions of VFPv2 round the product first
-  if (dbl) { if ((op >> 7 & 1) || (op >> 5 & 1)) undef(c, op); double a = fz64(c->v.d[n]), b = fz64(c->v.d[m]), d = fz64(c->v.d[dn]), p; switch (k) { case 0: p = fz64(a * b); d = d + p; break; case 1: p = fz64(a * b); d = d - p; break; case 2: p = fz64(a * b); d = -d + p; break; case 3: p = fz64(a * b); d = -d - p; break; case 4: d = a * b; break; case 5: d = -fz64(a * b); break; case 6: d = a + b; break; case 7: d = a - b; break; case 8: d = a / b; break; default: undef(c, op); } c->v.d[dn] = fz64(d); }
+  if (dbl) { if (D || (op >> 7 & 1) || (op >> 5 & 1)) undef(c, op); double a = fz64(c->v.d[n]), b = fz64(c->v.d[m]), d = fz64(c->v.d[dn]), p; switch (k) { case 0: p = fz64(a * b); d = d + p; break; case 1: p = fz64(a * b); d = d - p; break; case 2: p = fz64(a * b); d = -d + p; break; case 3: p = fz64(a * b); d = -d - p; break; case 4: d = a * b; break; case 5: d = -fz64(a * b); break; case 6: d = a + b; break; case 7: d = a - b; break; case 8: d = a / b; break; default: undef(c, op); } c->v.d[dn] = fz64(d); }
   else { float a = fz32(c->v.s[sn]), b = fz32(c->v.s[sm]), d = fz32(c->v.s[sd]), p; switch (k) { case 0: p = fz32(a * b); d = d + p; break; case 1: p = fz32(a * b); d = d - p; break; case 2: p = fz32(a * b); d = -d + p; break; case 3: p = fz32(a * b); d = -d - p; break; case 4: d = a * b; break; case 5: d = -fz32(a * b); break; case 6: d = a + b; break; case 7: d = a - b; break; case 8: d = a / b; break; default: undef(c, op); } c->v.s[sd] = fz32(d); }
 }
 static i32 sat(i64 x, int bits, bool *q) { i64 mx = (1ll << (bits - 1)) - 1; if (x > mx) { *q = true; return (i32)mx; } if (x < -mx - 1) { *q = true; return (i32)(-mx - 1); } return (i32)x; }
@@ -217,8 +216,25 @@ INL void step(cpu_t *c, const bool v6) {
   case 4: block(c, op, v6); break;
   case 5: if (op >> 24 & 1) r[14] = pc + 4; jump(c, pc + 8 + (u32)((i32)(op << 8) >> 6)); break;
   case 6: if (!v6 || (op >> 9 & 7) != 5) undef(c, op); vfp(c, op); break;
-  case 7: if (op >> 24 & 1) { c->pc = pc + 4; raise_exc(c, X_SVC); return; } if (v6 && (op >> 9 & 7) == 5) { vfp(c, op); break; }
+  case 7: if (op >> 24 & 1) { raise_exc(c, X_SVC); return; } if (v6 && (op >> 9 & 7) == 5) { vfp(c, op); break; }
     if ((op >> 8 & 15) == 15 && op >> 4 & 1) { if ((c->cpsr & 31) == M_USR) undef(c, op); bool L = op >> 20 & 1; u32 t = op >> 12 & 15, y = t == 15 ? 0 : r[t]; if (t == 15 && !L) unpred(op, "mcr from pc"); cp15(c, op, L, &y); if (L) { if (t == 15) c->f = y >> 28; else r[t] = y; } break; } undef(c, op);
   }
 done: if (!c->jmp) c->pc = pc + 4;
+}
+
+static u64 slice_end; static void take_irq(cpu_t *c);
+// Runs until c->count reaches slice_end (device accesses may lower it). mul = instructions per step of 134 MHz: 1 = two clocks per instruction at 268 MHz; slow = steps per instruction.
+#ifdef _WIN32
+#define TRY(b) _setjmp(b, NULL)                                          // NULL: longjmp just restores the registers, without Windows' unwinding
+#else
+#define TRY(b) setjmp(b)
+#endif
+INL void run_cpu(cpu_t *c, u32 mul, u32 slow, const bool v6) {
+  if (TRY(c->jb)) c->count++;                               // an instruction was given up for an exception
+  while (c->count < slice_end) {
+    if (c->wfi) { if (c->irq) c->wfi = false; else { c->count = slice_end; break; } }
+    if (c->irq && !(c->cpsr & 0x80)) take_irq(c);
+    for (u32 k = 0; k < mul && !c->wfi; k++) { step(c, v6); c->ins++; }
+    c->count += slow;
+  }
 }

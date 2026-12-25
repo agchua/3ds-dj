@@ -1,0 +1,22 @@
+#! -t 15 -new
+# New 3DS: 804 MHz, sound and loader on core 2, ZL and ZR, HOME and back, two tracks with a heavy picture
+3.0 press ZL+ZR 200
+3.5 home
+4.5 resume
+5.5 touch 80 220 150
+6.0 touch 60 10 150
+6.5 touch 100 55 150
+6.9 touch 286 36 150
+7.4 touch 100 111 150
+7.8 touch 286 84 150
+8.5 touch 67 226 150
+9.0 touch 25 188 150
+9.4 touch 295 188 150
+9.8 press START 100
+10.3 touch 41 156 150
+10.8 touch 304 33 150
+11.2 touch 304 33 150
+11.6 touch 100 56 200
+12.5 load start
+14.5 load picture
+14.5 shot main

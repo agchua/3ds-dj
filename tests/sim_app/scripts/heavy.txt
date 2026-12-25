@@ -1,0 +1,27 @@
+#! -t 22
+# heaviest use on an Old 3DS: two tracks, 3D pictures, HOME button while a picture is being prepared
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.0 touch 100 111 150
+6.4 touch 286 84 150
+8.0 touch 67 226 150
+8.5 touch 25 188 150
+9.0 touch 295 188 150
+9.5 press START 100
+10.0 touch 41 156 150
+10.5 slider 1
+11.0 touch 304 33 150
+11.4 touch 304 33 150
+11.8 touch 100 28 200
+12.8 load start
+14.5 shot three_d
+14.5 load 3D
+15.0 touch 288 72 100
+15.1 home
+16.0 resume
+18.0 load after
+18.0 shot after
+18.5 slider 0
+20.0 load flat

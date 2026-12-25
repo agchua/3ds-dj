@@ -1,0 +1,7 @@
+#! -t 10
+# start an installed title from APPS
+3.0 touch 120 156 150
+4.0 touch 100 28 150
+4.5 touch 286 60 150
+5.5 shot ask
+5.8 touch 216 145 150

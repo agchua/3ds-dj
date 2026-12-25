@@ -1,0 +1,16 @@
+#! -t 13
+# APPS with the list of installed titles, settings, a sample from the microphone; told to close while it records
+3.0 touch 120 156 150
+4.5 shot apps
+4.7 press START 100
+5.2 touch 199 156 150
+6.0 shot settings
+6.2 press START 100
+6.7 touch 199 70 150
+7.5 touch 270 96 150
+8.5 shot pads
+9.0 touch 170 96 150
+9.5 touch 270 96 150
+10.2 touch 270 96 150
+10.7 shot pads2
+11.0 order

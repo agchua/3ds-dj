@@ -31,5 +31,6 @@ static int pop(void) { volatile u32 *h = (volatile u32 *)(SHARED + id * 0x40); u
   do { v = ldrex(h); if (!(v >> 8 & 0xFF)) { clrex(); return -1; } i = v & 0xFF; if (i >= 0x34) i = 0; u32 c = (v >> 8 & 0xFF) - 1, j = i + 1 == 0x34 ? 0 : i + 1; v = (v & 0xFF000000u) | c << 8 | j; } while (strex(h, v));
   return ((volatile u8 *)h)[0xC + i]; }
 int gsp_vblanks(void) { int n = 0; for (int e; (e = pop()) >= 0;) n += e == 2; return n; }  // vertical blanks of the top screen since the last call
+bool gsp_pending(void) { u32 b = SHARED + 0x200 + id * 0x80; return (*(volatile u32 *)b | *(volatile u32 *)(b + 0x40)) >> 8 & 1; } // a screen has not switched to its new picture yet
 bool gsp_wait(int ms) { return svc_wait(event, 0, MS(ms)) == 0; }
 void gsp_exit(void) { if (queue) { CALL0(gsp_handle, 0x00140000, NULL); svc_unmap_block(block, SHARED); svc_close(block); svc_close(event); queue = false; } if (right) { CALL0(gsp_handle, 0x00170000, NULL); right = false; } if (gsp_handle) svc_close(gsp_handle); gsp_handle = 0; }

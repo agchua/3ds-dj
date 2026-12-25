@@ -39,7 +39,7 @@ enum { EXIT_BACK, EXIT_REBOOT, EXIT_OFF, EXIT_JUMP };
 extern volatile bool exit_asked; extern int exit_kind; extern u64 exit_title;
 // ---- gsp.c
 i32 gsp_init(void); void gsp_exit(void); void gsp_flush(const void *p, u32 n); void gsp_present(int screen, const void *l, const void *r, u32 format);
-int gsp_vblanks(void); bool gsp_wait(int ms); void gsp_black(int on); extern u32 gsp_handle; extern bool gsp_first_user;
+int gsp_vblanks(void); bool gsp_pending(void); bool gsp_wait(int ms); void gsp_black(int on); extern u32 gsp_handle; extern bool gsp_first_user;
 #define FMT_TOP2D 0x142u
 #define FMT_TOP3D 0x122u
 #define FMT_BOTTOM 0x102u

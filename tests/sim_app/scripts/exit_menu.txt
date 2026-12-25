@@ -1,0 +1,7 @@
+#! -t 14
+# POWER, BACK TO THE SYSTEM, YES: back to the Homebrew Launcher
+3.0 touch 278 156 120
+3.8 shot power
+4.0 touch 160 49 120
+4.8 shot sure
+5.0 touch 216 145 120

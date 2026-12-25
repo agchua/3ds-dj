@@ -18,7 +18,8 @@ static i32 play(bool on) { u32 k = next2(); i32 r;
 static void flush(const void *p, u32 n) { CALL(cs, 0x00090082, NULL, P(p), n, 0, CUR_PROCESS); }
 static i32 take(void) { u32 rep[16]; i32 r = CALL0(cs, 0x00050000, rep); if (r < 0) return r; acquired = true; snd.mask = rep[2]; int a = -1, b = -1; for (int i = 8; i < 40; i++) if (rep[2] >> (i & 31) & 1) { if (a < 0) a = i & 31; else { b = i & 31; break; } } // from 8 up; 0-7 belong to the DSP
   if (b < 0) return -3; snd.chl = a; snd.chr = b; return 0; }
-static void drop(void) { if (acquired) { play(false); CALL0(cs, 0x00060000, NULL); acquired = false; } }
+// The module fades a stopped channel out for about 16 ms and reads our ring all that time: only then may the channels and the memory go
+static void drop(void) { if (acquired) { play(false); svc_sleep(MS(25)); CALL0(cs, 0x00060000, NULL); acquired = false; } }
 void snd_probe(void) { probe = true; }
 static void audio(void *arg) { (void)arg;
   static i16 lr[BLK * 2]; u64 t0 = 0; u32 w = 0; int row = 0; bool on = false; snd.lead = 4;                    // lead: blocks between playing and writing (31 ms); grows when we are late

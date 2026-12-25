@@ -1,0 +1,4 @@
+#! -t 7 -nosd
+3.0 shot a
+4.0 press A 200
+5.0 shot b

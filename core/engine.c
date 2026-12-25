@@ -23,7 +23,7 @@ void eng_cmd(int op, int a, int b, f32 f) {
 // ------------------------------------------------------------------ master clock
 // When a deck leads, beat = deck beat + off (a whole number); what is left of the difference is slewed away. `beat` never runs backwards, and it jumps
 // (forward) only while nothing plays to it: no sequencer, no synced second deck, no sync or MIDI output.
-static struct { double beat, off, prev[NDECK]; f32 bpm, lvl[NDECK], nudge, adv; int mode, cur, cand; bool aligned; } ck;
+static struct { double beat, off, prev[NDECK]; f32 bpm, lvl[NDECK], nudge, adv; int mode, cur, cand; bool aligned, set /* the user chose the tempo */; } ck;
 static double rnd(double x) { return (double)(i32)(x < 0 ? x - 0.5 : x + 0.5); }
 static void clock_step(void) {
   const deck_view *d = V.d; bool ok[NDECK]; f32 w[NDECK]; int want;
@@ -34,7 +34,7 @@ static void clock_step(void) {
   else if (ck.cur < 0 || !ok[ck.cur]) want = ok[0] && ok[1] ? w[1] > w[0] : ok[0] ? 0 : ok[1] ? 1 : -1;
   else { int o = !ck.cur; want = ck.cur; f32 k = d[o].synced && !d[want].synced ? 30 : 1.5f; if (ok[o] && w[o] > w[want] * k + 0.001f) { if (++ck.cand > 64) want = o; } else ck.cand = 0; } // clearly louder for half a second. A deck that follows the other one takes over only when that one is faded out, not in a quiet passage: it would lose what it is synced to
   if (want != ck.cur) { ck.cur = want; ck.cand = 0; ck.aligned = false; }
-  int m = ck.cur; f32 corr = 0;
+  int m = ck.cur; f32 corr = 0; if (m >= 0) ck.set = false;
   if (m >= 0) { f32 e = d[m].bpm - ck.bpm; ck.bpm = e < 0.01f && e > -0.01f ? d[m].bpm : ck.bpm + e * 0.25f; }
   f32 step = ck.bpm * BEATS_BLK;
   if (m >= 0) {
@@ -102,7 +102,7 @@ void eng_do(int op, int a, int b, f32 f) {
   case C_PAD: seq_live(NPART, a, f); break;
   case C_MIC_REC: mic_want(b != 0); // fall through
   case C_PAD_MODE: case C_PAD_SLICE: case C_PAD_GRAB: case C_PAD_CLEAR: case C_RESAMPLE: smp_cmd(op, a, b, f); break;
-  case C_TEMPO: if (ck.cur < 0 && f == f) ck.bpm = mx_clamp(f, 30, 300); break;
+  case C_TEMPO: if (ck.cur < 0 && f == f) { ck.bpm = mx_clamp(f, 30, 300); ck.set = true; } break;
   case C_MASTER: ck.mode = mx_iclamp(a, -2, NDECK - 1); break;
   case C_NUDGE: if (ck.cur < 0 && f == f) ck.nudge = mx_clamp(ck.nudge + f, -4, 4); break;
   case C_AUTODJ: V.autodj = b == 2 ? !V.autodj : b != 0; adj_enable(V.autodj); break;
@@ -174,7 +174,7 @@ static void rec_push(void) {
   if ((V.rec_frames += BLK) > 0x3F000000u) R.want = false;   // WAV size limit
 }
 static void publish(void) {
-  for (int d = 0; d < NDECK; d++) { deck_get(d, &V.d[d]); V.d[d].is_master = ck.cur == d; }
+  for (int d = 0; d < NDECK; d++) { deck_get(d, &V.d[d]); V.d[d].is_master = ck.cur == d; f32 b = loader_track(d)->bpm; if (V.d[d].synced && V.d[d].loaded && b > 20 && V.d[d].bpm > 0) V.param[d][P_SPEED] = V.d[d].bpm / b; } // sync moves the pitch fader too: without this the tempo would jump when somebody touches it afterwards
   V.bpm = ck.bpm; V.beat = ck.beat; V.bar = (u32)(i32)(ck.beat * 0.25); V.master = ck.cur < 0 ? 2 : (u8)ck.cur; V.recording = R.want || R.run;
   for (int c = 0; c <= CH_MASTER; c++) V.level[c] = mix_level(c);
   for (int u = 0; u < 2; u++) V.level[CH_FX0 + u] = fxlev[u];
@@ -200,7 +200,8 @@ static void block(i16 *lr) {
   for (int d = 0; d < NDECK; d++) deck_get(d, &V.d[d]);
   adj_block(&V); seq_view(&V); clock_step();
   double beat = ck.beat, inc = (double)(ck.adv * (1.0f / BLK));
-  deck_sync_clock(ck.bpm, beat, ck.cur);
+  bool idle = ck.cur < 0 && ck.mode == -1 && !ck.set && !V.seq_run; // nothing plays and nobody chose a tempo: a deck with SYNC lit keeps its own instead of taking the 120 bpm of the resting clock
+  deck_sync_clock(idle ? 0 : ck.bpm, beat, ck.cur);
   deck_render(0, cl[CH_A], cr[CH_A]); deck_render(1, cl[CH_B], cr[CH_B]);
   seq_run(beat, inc, BLK); midi_run(beat, inc, BLK, V.seq_run);
   syn_render(cl[CH_SYNTH], cr[CH_SYNTH]);

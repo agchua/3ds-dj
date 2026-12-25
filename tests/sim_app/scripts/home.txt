@@ -1,0 +1,12 @@
+#! -t 16
+3.0 shot before
+3.1 home
+5.0 shot in_menu
+6.0 resume
+7.5 shot after
+8.0 home
+9.0 resume 1
+10.5 shot after2
+11.0 home
+# closed from the HOME menu while in the background
+12.5 resume 12

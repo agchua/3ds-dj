@@ -122,15 +122,17 @@ void main_bare(void) {
   sys_init(); bool m = mcu_init(); if (m) mcu_led(0, 0, 255);                        // blue light: the ARM11 is alive
   bool p = px_start(); bool on = (p && PX_RSP->argc == 2) || R8(0x10141200) != 1; bool d = lcd_init(on);
   if (!d) { if (m) mcu_led(255, 0, 0); for (;;) { msleep(20); if (~R16(0x10146000) & (K_A | K_START)) power_go(1); } } // red light, dark screens: A or START restarts
+  u32 fr4 = lcd_measure(), mul = (fr4 + 4481136) / 8962272; bool mulok = mul >= 1 && mul <= 3 && fr4 > mul * 8693000 && fr4 < mul * 9232000; if (mulok) clk_set(mul); // before anything is shown: the waits depend on it
   blog("processor, memory, timer", 1); step("MCU (battery, POWER, HOME)", m, "no answer"); step("ARM9 (SD card service)", p, "no answer; no files"); blog("screens", 1);
-  { u32 t = lcd_measure(), k = (t + 4481136) / 8962272; char b[60]; if (k >= 1 && k <= 3 && t > k * 8693000 && t < k * 9232000) { clk_set(k); sx_int(cat(b, "clock 268 MHz x "), (i32)k); blog(b, 1); } else { sx_int(cat(b, "clock looks odd: "), (i32)t); blog(b, 3); } }
+  { char b[60]; sx_int(cat(b, mulok ? "clock 268 MHz x " : "clock looks odd: "), (i32)(mulok ? mul : fr4)); blog(b, mulok ? 1 : 3); }
   bool c = codec_init(); if (c) step("sound chip, touch, circle pad", true, ""); else if (codec_ok) { char b[60]; sx_int(cat(b, "sound chip answers with errors: "), codec_err); blog(b, 3); } else blog("sound chip: no answer; no sound, no touch", 2);
   step("sound output", snd_init(), "the player runs, but silent"); if (snd_ok) blog(snd_posreg ? "sound position is readable" : "sound position by timer only", 0);
-  input_init(); if (R32(0x10140FFC) & 4) { u8 e[4]; step("New 3DS buttons ZL ZR", ext_read(e), "no answer"); }
+  input_init(); if (R16(0x10140FFC) & 4) { u8 e[4]; step("New 3DS buttons ZL ZR", ext_read(e), "no answer"); }
   thr_start(T_AUDIO, snd_thread, audio_stack, (u32)(audio_stack_end - audio_stack));
   if (p) {
     blog("SD card:", 0); u32 t = sys_ticks; while (PX_RSP->sd_state == PX_SD_STARTING && !PX_RSP->dead && sys_ticks - t < 25000) { arm9_log(); msleep(20); }
     msleep(20); arm9_log(); u32 q = PX_RSP->sd_state; if (PX_RSP->dead) blog("the ARM9 program crashed", 2); else if (q == PX_SD_READONLY) blog("SD card: read only, nothing can be saved", 3); else step("SD card", q == PX_SD_READY, "not usable; synth and effects still work");
+    if (q == PX_SD_READY && hal_mkdir("sdmc:/3ds/dj3") < 0) { blog("the folder 3ds/dj3 is missing on the SD card.", 2); blog("Make it on a PC, else nothing can be saved.", 3); } // the ARM9 writes inside this folder only, so it does not make the folder itself
   }
   bool test = ~R16(0x10146000) & K_SELECT; if (bad && !test) { blog("press A to go on, SELECT for the test page", 3); while (!((~(u32)R16(0x10146000)) & (K_A | K_SELECT))) msleep(20); test = ~R16(0x10146000) & K_SELECT; }
   if (test) { boot_done = true; lcd_over_show(false); self_test(); boot_done = false; blog("test page done", 1); }

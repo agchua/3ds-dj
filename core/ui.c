@@ -18,6 +18,13 @@ bool toast_bar(int h) { bool on = U.us < note.end; if (fresh(0, 0, 320, h, on ? 
 void cues_dirty(int d) { save_at[d] = U.us + 1000000; }
 void cues_flush(int d) { if (!save_at[d]) return; save_at[d] = 0; if (U.v.d[d].loaded) loader_save_cues(d); }
 void rel_set(int s, int op, int a, int b, f32 f) { rel_fire(s); rel[s].op = op; rel[s].a = a; rel[s].b = b; rel[s].f = f; }
+void play_key(int d) { if (!U.v.d[d].loaded) toast(d ? "Deck B" : "Deck A", " is empty: load a track on the MUSIC page"); eng_cmd(C_PLAY, d, 2, 0); }
+bool speed_held(int d) { const deck_view *v = &U.v.d[d]; if (!v->synced || !v->loaded || v->is_master || (U.v.master > 1 && clock_mode != -2 && !U.v.seq_run)) return false; toast("SYNC holds the tempo: switch SYNC off first", NULL); return true; }
+void auto_dj(void) { bool on = !U.v.autodj; eng_cmd(C_AUTODJ, 0, on, 0); toast(on ? "Auto DJ is on: it loads and mixes by itself" : "Auto DJ is off", NULL); }
+static bool rec_was, rec_end; void rec_key(void) { rec_end = U.v.recording; eng_cmd(C_REC, 0, !U.v.recording, 0); }
+static void watch(void) { static u64 dj; bool none = U.v.autodj; for (int d = 0; d < 2; d++) { int s = loader_track(d)->state; none &= !U.v.d[d].playing && (s == TRK_EMPTY || s == TRK_ERROR); } // things that go wrong without a button being pressed
+  if (!none) dj = 0; else if (!dj) dj = U.us + 6000000; else if (U.us > dj) { dj = U.us + 20000000; toast("Auto DJ finds no tracks in sdmc:/music", NULL); }
+  if (rec_was && !U.v.recording) { toast(rec_end ? "Saved in sdmc:/3ds/dj3/rec" : "Recording stopped: SD card full or locked", NULL); rec_end = false; } rec_was = U.v.recording; }
 static u8 holds[2]; void grab(int d, int who, bool on) { u8 o = holds[d]; holds[d] = (u8)(on ? o | who : o & ~who); if (!o != !holds[d]) eng_cmd(C_TOUCH, d, holds[d] != 0, 0); }
 void rel_fire(int s) { int o = rel[s].op; rel[s].op = 0; if (o == C_TOUCH) grab(rel[s].a, 1, false); else if (o) eng_cmd(o, rel[s].a, rel[s].b, rel[s].f); }
 // A value just sent is shown for some frames until the engine's view has it too, so that faders do not flicker back.
@@ -63,7 +70,7 @@ void home_page(void) { lay(0);
 // ---- buttons, circle pad, tilt
 static void deck_key(int d, int k, int slot, bool shift) { // k: 0 up 1 right 2 down 3 left. The same place does the same thing on both decks
   const deck_view *v = &U.v.d[d];
-  if (!shift) switch (k) { case 0: eng_cmd(C_SYNC, d, 2, 0); break; case 1: eng_cmd(C_LOOP_BEATS, d, 0, v->looping ? 0 : 4); break; case 2: eng_cmd(C_PLAY, d, 2, 0); break; default: rel_set(slot, C_CUE, d, 0, 0); eng_cmd(C_CUE, d, 1, 0); }
+  if (!shift) switch (k) { case 0: eng_cmd(C_SYNC, d, 2, 0); break; case 1: eng_cmd(C_LOOP_BEATS, d, 0, v->looping ? 0 : 4); break; case 2: play_key(d); break; default: rel_set(slot, C_CUE, d, 0, 0); eng_cmd(C_CUE, d, 1, 0); }
   else switch (k) { case 0: eng_cmd(C_HOTCUE, d, 0, 0); break; case 2: rel_set(slot, C_ROLL, d, 0, 0); eng_cmd(C_ROLL, d, 0, 0.5f); break; default: rel_set(slot, C_BEND, d, 0, 0); eng_cmd(C_BEND, d, 0, k == 1 ? 0.03f : -0.03f); } }
 void tap_tempo(void) { static u64 t[2]; static int n; u64 dt = U.us - t[1]; if (dt > 2000000) { n = 0; t[0] = U.us; } t[1] = U.us; if (n++ >= 2 && U.v.master < 2) toast(U.v.master ? "Deck B" : "Deck A", " leads the tempo. Clock page: OWN"); else if (n > 2) { f32 per = (f32)(u32)(U.us - t[0]) / (f32)(n - 1); eng_cmd(C_TEMPO, 0, 0, mx_clamp(60e6f / per, 40, 250)); } else toast("keep tapping in time", NULL); if (n > 16) { n = 1; t[0] = U.us; } }
 static void keys(void) { static const u16 K[2][4] = { { K_UP, K_RIGHT, K_DOWN, K_LEFT }, { K_X, K_A, K_B, K_Y } }; u32 h = U.in.held, dn = U.kd; bool sh[2] = { (h & K_L) != 0, (h & K_R) != 0 };
@@ -94,20 +101,20 @@ int hit(int x, int y, int w, int h) { u32 id = (U.key << 18 | (u32)y << 9 | (u32
   if (U.tu) { int e = EV_OFF | (U.inside ? EV_TAP : 0); rel_fire(0); U.act = 0; if (!U.moved && !U.longp) { tap_id = id; tap_at = U.us; } return e; }
   int e = EV_ON, dx = U.x - U.x0, dy = U.y - U.y0; if (!U.moved && dx * dx + dy * dy > 20) { U.moved = true; U.mx = U.x; U.my = U.y; }
   if (U.moved && (U.x != U.px || U.y != U.py)) e |= EV_MOVE; if (!U.longp && !U.moved && U.us - U.t0 > 500000) { U.longp = true; e |= EV_HOLD; } return e; }
-static void start(void) { started = true; for (int d = 0; d < 2; d++) { eng_cmd(C_QUANT, d, G.quant, 0); eng_cmd(C_KEYLOCK, d, G.keylock, 0); gen[d] = loader_track(d)->generation; } eng_cmd(C_OUTMODE, 0, G.outmode, 0); eng_cmd(C_PARAM, CH_MASTER, P_XCURVE, G.curve); for (int i = 0; i < 4; i++) if (G.midi[i]) eng_cmd(C_MIDI, i, G.midi[i], 0); }
+static void start(void) { started = true; for (int d = 0; d < 2; d++) { eng_cmd(C_QUANT, d, G.quant, 0); eng_cmd(C_KEYLOCK, d, G.keylock, 0); gen[d] = loader_track(d)->generation; } eng_cmd(C_OUTMODE, 0, G.outmode, 0); if (G.outmode) { static const char *const M[OUT_COUNT] = { "", "Split cue", "Sync pulse", "MIDI" }; toast("Output as last time: ", M[G.outmode]); } eng_cmd(C_PARAM, CH_MASTER, P_XCURVE, G.curve); for (int i = 0; i < 4; i++) if (G.midi[i]) eng_cmd(C_MIDI, i, G.midi[i], 0); }
 void ui_input(const input_t *in) { static u32 prev; static u64 rep; static int lost; static bool was;
   U.dt = U.us && in->us > U.us ? mx_clamp((f32)(u32)(in->us - U.us) * 1e-6f, 0.004f, 0.1f) : 1 / 60.0f; U.us = in->us; U.in = *in; eng_read(&U.v); if (!started) start(); U.draw = false;
   for (int i = 0; i < 8; i++) if (echo[i].ttl) echo[i].ttl--;
   static u32 hot[2][8], told[2]; static u64 calm[2]; static u8 ld[2];
   for (int d = 0; d < 2; d++) { const track_t *t = loader_track(d); const deck_view *v = &U.v.d[d]; u32 g = t->generation;
-    if (g != gen[d]) { gen[d] = g; save_at[d] = 0; calm[d] = U.us + 400000; eng_cmd(C_KEYLOCK, d, G.keylock, 0); eng_cmd(C_QUANT, d, G.quant, 0); }
+    if (g != gen[d]) { gen[d] = g; save_at[d] = 0; calm[d] = U.us + 400000; eng_cmd(C_KEYSHIFT, d, 0, 0); eng_cmd(C_KEYLOCK, d, G.keylock, 0); eng_cmd(C_QUANT, d, G.quant, 0); }
     if (v->loaded && !ld[d]) calm[d] = U.us + 400000; ld[d] = v->loaded; bool same = !memcmp(hot[d], v->hot, sizeof hot[d]); memcpy(hot[d], v->hot, sizeof hot[d]);
     if (!same && v->loaded && U.us > calm[d]) cues_dirty(d); else if (save_at[d] && U.us > save_at[d]) cues_flush(d); // changed hot cues go to the SD card, those that came with the track do not
     if (told[d] != g && t->error[0] && (t->state == TRK_ERROR || t->state == TRK_READY)) { told[d] = g; toast(d ? "B: " : "A: ", t->error); } }
   U.kd = U.kr = in->held & ~prev; U.kheld = in->held; if (U.kd) rep = U.us + 350000; else if (in->held && U.us > rep) { U.kr = in->held; rep = U.us + 55000; } prev = in->held;
   bool t = in->touch; if (t) lost = 0; else if (was && !lost++) t = true; // a resistive screen drops single samples: wait one frame before believing a release
   U.td = t && !was; U.tu = !t && was; was = t; U.px = U.x; U.py = U.y; if (in->touch) { U.x = mx_iclamp(in->tx, 0, 319); U.y = mx_iclamp(in->ty, 0, 239); } if (U.td) { U.x0 = U.px = U.x; U.y0 = U.py = U.y; U.t0 = U.us; if (U.act) let_go(); U.act = 0; }
-  keys(); circle(); tilt(); ui_vis_tick(); frame();
+  watch(); keys(); circle(); tilt(); ui_vis_tick(); frame();
   if (U.act && (U.tu || (!U.seen && U.act != DEAD))) let_go(); if (U.tu) U.act = 0; // its widget has gone: end what it was holding
   if (cfg_at && U.us >= cfg_at) { cfg_at = 0; hal_mkdir("sdmc:/3ds"); hal_mkdir("sdmc:/3ds/dj3"); int fd = hal_open(CFG_PATH, 1); if (fd >= 0) { hal_write(fd, 0, &cfg, sizeof cfg); hal_close(fd); } } }
 void ui_draw(surf_t *s) { cc = NULL; for (int i = 0; i < 2; i++) if (cache[i].px == s->px) { cc = &cache[i]; last_c = i; } if (!cc) { last_c ^= 1; cc = &cache[last_c]; cc->px = s->px; cc->key = DEAD; }

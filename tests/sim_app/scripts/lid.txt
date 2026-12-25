@@ -1,0 +1,5 @@
+#! -t 12
+3.0 lid close
+5.0 lid open
+7.0 shot awake
+8.0 order

@@ -24,7 +24,8 @@ void vid_end(int blanks) {
   u32 us = (u32)((svc_tick() - t_begin) / 268); vid.draw_us = us; int late = gsp_vblanks();
   gsp_present(0, top[page][0], vid.stereo ? top[page][1] : NULL, vid.stereo ? FMT_TOP3D : FMT_TOP2D); gsp_present(1, bot[page], NULL, FMT_BOTTOM);
   int need = blanks - late; if (need < 1) need = 1;                                                // at least one, so that the old picture is really off the screen
-  for (int i = 0; need > 0 && i < 20; i++) { gsp_wait(20); need -= gsp_vblanks(); }
+  for (int i = 0; (need > 0 || gsp_pending()) && i < 20; i++) { // the lower screen switches at its own blank, not at that of the top screen
+    gsp_wait(20); need -= gsp_vblanks(); }
   vid.behind = late; if (!shown) { shown = true; gsp_black(0); }
   page ^= 1; }
 
@@ -75,7 +76,7 @@ void ctr_main(void) {
   // app_init may take several seconds (tables, built-in sounds): it runs in a thread of its own, so that the screen moves and HOME works
   static thread_t ini; r = -1; if (vid.n3ds) r = thread_start(&ini, init, loader_stack, sizeof loader_stack, 0x31, 2);
   if (r < 0) r = thread_start(&ini, init, loader_stack, sizeof loader_stack, 0x32, -2);
-  if (r < 0) init(NULL); else { while (!init_done && apt_step()) { both(paint_wait, "loading, one moment"); if (vid.in.held & K_SELECT) test = true; svc_sleep(MS(60)); } if (!init_done) { snd_exit(); hid_exit(); gsp_exit(); apt_leave(EXIT_BACK, 0); } svc_wait(ini.handle, 0, MS(1000)); svc_close(ini.handle); }
+  if (r < 0) init(NULL); else { while (!init_done && apt_step()) { both(paint_wait, "loading, one moment"); if (vid.in.held & K_SELECT) test = true; svc_sleep(MS(60)); } if (!init_done) { log_text("told to close while loading"); log_close(); snd_exit(); hid_exit(); gsp_exit(); apt_leave(EXIT_BACK, 0); } svc_wait(ini.handle, 0, MS(1000)); svc_close(ini.handle); }
   log_step("player ready", (i32)(arena_left() >> 10));
   if (test) selftest();
   snd_source = eng_render;

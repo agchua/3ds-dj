@@ -1,0 +1,13 @@
+#! -t 14
+0.0 hold SELECT
+4.0 release SELECT
+4.2 press A+X+L 200
+4.5 circle 100 -60 300
+4.6 shot test
+5.0 slider 0.8
+5.3 drag 20 200 300 60 400
+5.6 shot test3d
+6.0 slider 0
+11.0 shot testend
+12.0 press START 200
+13.5 shot player

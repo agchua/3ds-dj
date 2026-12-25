@@ -1,0 +1,5 @@
+#! -t 10 -flags 0
+# started by a loader that waits for our end
+3.0 touch 278 156 120
+4.0 touch 160 49 120
+5.0 touch 216 145 120

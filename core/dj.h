@@ -118,7 +118,7 @@ enum { CH_A, CH_B, CH_SYNTH, CH_PADS, CH_MASTER, CH_FX0, CH_FX1, CH_PART0, CH_PA
 enum { // all 0..1 with 0.5 = neutral where it has a middle, unless noted
   P_GAIN /*trim, 0.5 = 0 dB, 0 = off, 1 = +12 dB*/, P_LOW, P_MID, P_HIGH /*EQ: 0 = kill, 0.5 flat, 1 = +6 dB*/, P_FILTER /*below 0.5 low pass, above high pass*/, P_VOL, P_CUE /*headphone listen 0/1*/,
   P_SPEED /*CH_A/B: natural value, 1 = original speed*/, P_XFADE /*CH_MASTER 0 = A, 1 = B*/, P_XCURVE /*0 smooth .. 1 cut*/, P_CUEMIX, P_CUEVOL,
-  P_WET, P_FXA, P_FXB /*fx units*/, P_CUTOFF, P_RESO, P_ENV, P_ATTACK, P_DECAY, P_SUSTAIN, P_RELEASE, P_WAVE, P_DETUNE, P_MOD /*FM depth*/, P_RATIO, P_LFO, P_LFORATE, P_GLIDE, P_DRIVE, P_PSEND /*part to fx*/, P_COUNT
+  P_WET, P_FXA, P_FXB /*fx units*/, P_CUTOFF, P_RESO, P_ENV, P_ATTACK, P_DECAY, P_SUSTAIN, P_RELEASE, P_WAVE, P_DETUNE, P_MOD /*FM depth*/, P_RATIO, P_LFO, P_LFORATE, P_GLIDE, P_DRIVE, P_PSEND /*reserved, no effect: the effects are routed by channel, C_FX_ASSIGN*/, P_COUNT
 };
 enum { FX_ECHO, FX_REVERB, FX_FLANGER, FX_PHASER, FX_CRUSH, FX_GATE /*beat slicer*/, FX_ROLL /*beat repeat*/, FX_NOISE /*riser*/, FX_RINGMOD, FX_COUNT };
 

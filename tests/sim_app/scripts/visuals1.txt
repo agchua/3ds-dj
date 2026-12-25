@@ -1,0 +1,140 @@
+#! -t 80
+# all pictures one after the other while two tracks play: cost of one picture (main thread, buttons and lower screen included), speed, late sound
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.0 touch 100 111 150
+6.4 touch 286 84 150
+8.0 touch 67 226 150
+8.5 touch 25 188 150
+9.0 touch 295 188 150
+9.5 press START 100
+10.0 touch 41 156 150
+11.50 load start
+12.80 load 0
+12.80 shot v0
+12.81 touch 288 72 300
+14.41 load 1
+14.41 shot v1
+14.42 touch 288 72 300
+16.02 load 2
+16.02 shot v2
+16.03 touch 288 72 300
+17.63 load 3
+17.63 shot v3
+17.64 touch 288 72 300
+19.24 load 4
+19.24 shot v4
+19.25 touch 288 72 300
+20.85 load 5
+20.85 shot v5
+20.86 touch 288 72 300
+22.46 load 6
+22.46 shot v6
+22.47 touch 288 72 300
+24.07 load 7
+24.07 shot v7
+24.08 touch 288 72 300
+25.68 load 8
+25.68 shot v8
+25.69 touch 288 72 300
+27.29 load 9
+27.29 shot v9
+27.30 touch 288 72 300
+28.90 load 10
+28.90 shot v10
+28.91 touch 288 72 300
+30.51 load 11
+30.51 shot v11
+30.52 touch 288 72 300
+32.12 load 12
+32.12 shot v12
+32.13 touch 288 72 300
+33.73 load 13
+33.73 shot v13
+33.74 touch 288 72 300
+35.34 load 14
+35.34 shot v14
+35.35 touch 288 72 300
+36.95 load 15
+36.95 shot v15
+36.96 touch 288 72 300
+38.56 load 16
+38.56 shot v16
+38.57 touch 288 72 300
+40.17 load 17
+40.17 shot v17
+40.18 touch 288 72 300
+41.78 load 18
+41.78 shot v18
+41.79 touch 288 72 300
+43.39 load 19
+43.39 shot v19
+43.40 touch 288 72 300
+45.00 load 20
+45.00 shot v20
+45.01 touch 288 72 300
+46.61 load 21
+46.61 shot v21
+46.62 touch 288 72 300
+48.22 load 22
+48.22 shot v22
+48.23 touch 288 72 300
+49.83 load 23
+49.83 shot v23
+49.84 touch 288 72 300
+51.44 load 24
+51.44 shot v24
+51.45 touch 288 72 300
+53.05 load 25
+53.05 shot v25
+53.06 touch 288 72 300
+54.66 load 26
+54.66 shot v26
+54.67 touch 288 72 300
+56.27 load 27
+56.27 shot v27
+56.28 touch 288 72 300
+57.88 load 28
+57.88 shot v28
+57.89 touch 288 72 300
+59.49 load 29
+59.49 shot v29
+59.50 touch 288 72 300
+61.10 load 30
+61.10 shot v30
+61.11 touch 288 72 300
+62.71 load 31
+62.71 shot v31
+62.72 touch 288 72 300
+64.32 load 32
+64.32 shot v32
+64.33 touch 288 72 300
+65.93 load 33
+65.93 shot v33
+65.94 touch 288 72 300
+67.54 load 34
+67.54 shot v34
+67.55 touch 288 72 300
+69.15 load 35
+69.15 shot v35
+69.16 touch 288 72 300
+70.76 load 36
+70.76 shot v36
+70.77 touch 288 72 300
+72.37 load 37
+72.37 shot v37
+72.38 touch 288 72 300
+73.98 load 38
+73.98 shot v38
+73.99 touch 288 72 300
+75.59 load 39
+75.59 shot v39
+75.60 touch 288 72 300
+77.20 load 40
+77.20 shot v40
+77.21 touch 288 72 300
+78.81 load 41
+78.81 shot v41
+78.82 touch 288 72 300

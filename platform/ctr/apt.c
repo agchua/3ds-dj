@@ -42,9 +42,9 @@ static bool take(u32 *cmd, i64 wait) { // one parameter out of the mail box; fal
   *cmd = rep[3]; h = rep[6]; if (h) svc_close(h); return true; }
 static u32 wait_wake(bool first) {
   u32 cmd = 0; APT(0x00430040, NULL, ME); active = false; if (!first) sleep_if_closed();
-  for (int idle = 0;;) { if (take(&cmd, MS(100))) { if (cmd == 1 || (cmd >= 10 && cmd <= 15) || cmd == 17) break; } else if (closing && ++idle > 30) { cmd = 10; break; } }
-  active = true; if (cmd == 10) closing = true;
-  if (cmd != 1 && cmd != 12) { CALL(gsp_handle, 0x00160042, NULL, 0, 0, CUR_PROCESS); CALL0(gsp_handle, 0x001A0000, NULL); }
+  for (int idle = 0;;) { if (take(&cmd, MS(100))) { if (cmd == 1 || (cmd >= 10 && cmd <= 15) || cmd == 17) break; } else if (closing && ++idle > 30) { cmd = 12; break; } }
+  active = true; if (cmd == 10 || cmd == 12) closing = true;                                          // 12: closed from the HOME menu, the screen is not given back
+  if (cmd != 12 && !(first && cmd == 1)) { CALL(gsp_handle, 0x00160042, NULL, 0, 0, CUR_PROCESS); CALL0(gsp_handle, 0x001A0000, NULL); }
   if (cmd != 15) { unlock(0x10); sleep_if_closed(); } else { const u32 t[2] = { 1, 1 }; home = true; utility(5, t, 8); }
   if (!first && cmd != 15) { unlock(1); sleep_if_closed(); }
   return cmd; }
@@ -65,7 +65,7 @@ static void go_home(void) {
   for (int i = 0; i < 300; i++) if (take(&cmd, MS(10)) && cmd == 3) break;
   APT(0x00400042, NULL, 0x20, D_STATIC(0x20, 0), P(c)); CALL0(gsp_handle, 0x00170000, NULL);
   u32 z = 0; APT(0x002C0044, NULL, 0, 0, 0, D_STATIC(0, 0), P(&z)); active = false;
-  wait_wake(false); apt_busy = was; ptm_speed(); snd_pause(false); gsp_black(0); }
+  wait_wake(false); apt_busy = was; ptm_speed(); snd_pause(false); if (!closing) gsp_black(0); }
 bool apt_step(void) {
   if (closing) return false;
   if (do_sleep) { sleeping = true; do_sleep = false; snd_pause(true); svc_clear_event(woke); APT(0x003F0040, NULL, ME); while (svc_wait(woke, 0, MS(1000)) != 0 && !closing) { } sleeping = false; gsp_black(0); ptm_speed(); snd_pause(false); }

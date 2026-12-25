@@ -253,7 +253,7 @@ void smp_cmd(int op, int a, int b, f32 f) {
     for (int i = 0; i < NGRAB; i++) if (gr[i].on && gr[i].pad == a) gr[i].pad = -1; // a newer grab for the same pad
     gr[g].on = true; gr[g].pad = a; gr[g].buf = buf; deck_grab(b, f, pool + bufs[buf].off, (int)bufs[buf].len, &gr[g].got); grabbed();
   } break;
-  case C_PAD_CLEAR: rec_drop(a); pad_set(a, -1, 0, 0, 1); break;
+  case C_PAD_CLEAR: rec_drop(a); pad_set(a, -1, 0, 0, 1); dirty |= 1u << a; break;
   case C_MIC_REC: case C_RESAMPLE: if (b) rec_start(op == C_RESAMPLE, a); else rec_stop(op == C_RESAMPLE); break;
   }
 }
@@ -276,7 +276,7 @@ static void exchange(void) {                                                    
   if (save.state == 2) { hal_dmb(); unref(save.buf); save.state = 0; }
   if (save.state == 0 && dirty && dir_rec[0]) {
     int i = __builtin_ctz(dirty); pad_t *p = &pads[i]; dirty &= dirty - 1;
-    if (p->buf < 0) return;
+    if (p->buf < 0) { save.pad = i; save.ch = 1; save.buf = -1; save.fd = -1; save.off = save.done = save.bytes = 0; hal_dmb(); save.state = 1; return; } // erased: an empty file, or the old take would be back at the next start
     bufs[p->buf].refs++; save.pad = i; save.ch = p->ch; save.buf = p->buf; save.fd = -1; save.done = 0;
     save.off = bufs[p->buf].off + p->start * p->ch; save.bytes = p->len * p->ch * 2; hal_dmb(); save.state = 1;
   }
@@ -343,7 +343,7 @@ static bool wav_head(int fd, u32 bytes, int ch) {
 static void save_step(void) {                                                      // 32 KB per call; the header gets its real size last
   char name[220]; bool ok = true;
   if (save.fd < 0) { hal_mkdir(dir_rec); rec_name(name, save.pad); save.fd = hal_open(name, 1); ok = save.fd >= 0 && wav_head(save.fd, 0, save.ch); }
-  if (ok) { u32 n = umin(32768, save.bytes - save.done); ok = hal_write(save.fd, 44 + save.done, (u8 *)(pool + save.off) + save.done, n) == (i32)n; save.done += n; }
+  if (ok) { u32 n = umin(32768, save.bytes - save.done); ok = !n || hal_write(save.fd, 44 + save.done, (u8 *)(pool + save.off) + save.done, n) == (i32)n; save.done += n; }
   if (ok && save.done < save.bytes) return;
   if (ok) wav_head(save.fd, save.bytes, save.ch);
   if (save.fd >= 0) hal_close(save.fd);

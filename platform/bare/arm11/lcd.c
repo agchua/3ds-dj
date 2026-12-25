@@ -33,17 +33,17 @@ u32 lcd_measure(void) { // timer steps for 4 pictures (expected 4 x 2240568 at 2
   return (u32)(t - t0);
 }
 surf_t lcd_back(int s, int eye) { return (surf_t){ (u16 *)fb_at(s, back[s], eye), s == TOP ? 400 : 320, 240 }; }
-void lcd_show(int s) {
-  cache_clean_all(); if (!lcd_ok) return;
+static void flip(int s, bool whole) { // whole: new addresses (the extra picture), else the other buffer
   for (int i = 0;; i++) {                                                           // not inside the blanking and without interruption, so that "the next blanking" is unambiguous
     u32 c = irq_off(), l = lcd_line(s);
-    if (l < blank(s) - 2 || i >= 100) { R32(PDC(s) + 0x78) = 0x00070000u | back[s]; at_line[s] = lcd_line(s); at_time[s] = ticks64(); pending[s] = true; back[s] ^= 1; irq_back(c); return; }
+    if (l < blank(s) - 2 || i >= 100) { if (whole) addr(); else { R32(PDC(s) + 0x78) = 0x00070000u | back[s]; back[s] ^= 1; } at_line[s] = lcd_line(s); at_time[s] = ticks64(); pending[s] = true; irq_back(c); return; }
     irq_back(c); udelay(20);
   }
 }
+void lcd_show(int s) { cache_clean_all(); if (lcd_ok) flip(s, false); }
 void lcd_wait(int s) { // the shown picture has changed when the scan position started again
   if (!lcd_ok) { pending[s] = false; return; }
-  while (pending[s]) { if (lcd_line(s) < at_line[s] || ticks64() - at_time[s] > HZ / 57) pending[s] = false; else thr_yield_tick(); }
+  while (pending[s]) { if (lcd_line(s) < at_line[s] || ticks64() - at_time[s] > (s == TOP && lcd_is3d ? HZ / 28 : HZ / 57)) pending[s] = false; else thr_yield_tick(); }
 }
 void lcd_3d(bool on) {
   if (!lcd_ok || on == lcd_is3d) return;
@@ -53,5 +53,5 @@ void lcd_3d(bool on) {
   R32(0x10202000) = on ? 0x00010001 : 0;
   u8 v = on; mcu_write(0x2C, &v, 1); msleep(35); R32(0x10202204) = 0;
 }
-surf_t lcd_over(void) { return (surf_t){ (u16 *)OVER(over_i ^ 1), 320, 240 }; }
-void lcd_over_show(bool on) { cache_clean_all(); over = on; if (on) over_i ^= 1; if (lcd_ok) addr(); }
+surf_t lcd_over(void) { if (!sys_crashed) lcd_wait(BOT); return (surf_t){ (u16 *)OVER(over_i ^ 1), 320, 240 }; }
+void lcd_over_show(bool on) { cache_clean_all(); if (!sys_crashed) lcd_wait(BOT); over = on; if (on) over_i ^= 1; if (lcd_ok) flip(BOT, true); }

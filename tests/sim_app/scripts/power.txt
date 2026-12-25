@@ -1,0 +1,4 @@
+#! -t 12
+3.0 power
+4.0 shot power
+5.0 shutdown

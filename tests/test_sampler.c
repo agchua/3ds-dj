@@ -32,7 +32,7 @@ static void check_pool(void) { // no overlap, and every reference is accounted f
   for (int i = 0; i < NVOICE; i++) if (vs[i].buf >= 0) refs[vs[i].buf]++;
   for (int i = 0; i < 2; i++) if (rec[i].state) refs[rec[i].buf]++;
   if (job.state) refs[job.buf]++;
-  if (save.state) refs[save.buf]++;
+  if (save.state && save.buf >= 0) refs[save.buf]++; // -1: the empty file of an erased pad
   for (int i = 0; i < NBUF; i++) {
     if (refs[i] != bufs[i].refs) { printf("FAIL buffer %d refs %d, counted %d\n", i, bufs[i].refs, refs[i]); exit(1); }
     if (!refs[i]) continue;

@@ -1,0 +1,15 @@
+#! -t 16
+# record the mix, HOME and back while it runs, told to close while it runs: the file must be complete
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.5 touch 67 226 150
+7.0 touch 25 188 150
+7.5 touch 112 226 150
+8.3 touch 288 160 150
+9.5 shot mixer
+10.0 home
+11.0 resume
+13.0 shot back
+13.5 order

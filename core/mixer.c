@@ -42,6 +42,11 @@ static i32 peak_bits(const f32 *p, int n, int step) {           // largest magni
   for (int i = 0; i < n; i += step) { i32 a = q[i] & 0x7FFFFFFF; if (a > m) m = a; }
   return m;
 }
+static i32 settle(void *p, int n) {                              // filter memory after a block: largest magnitude as above, and everything under 1e-15 becomes 0,
+  i32a *q = p; i32 m = 0;                                       // so that one silent side does not fade through subnormal numbers (a trap for every sample when the VFP does not flush them)
+  for (int i = 0; i < n; i++) { i32 a = q[i] & 0x7FFFFFFF; if (a < 0x26901D7D) q[i] = 0; else if (a > m) m = a; }
+  return m;
+}
 #define NOT_FINITE(bits) ((bits) >= 0x7F800000)
 static f32 tan_hz(f32 hz) { f32 t = hz * (.5f / SR); return mx_sin(t) / mx_cos(t); }
 static f32 taper(f32 v, f32 top_db) { return v <= .5f ? 4 * v * v : mx_db((v - .5f) * 2 * top_db); }
@@ -123,7 +128,7 @@ void mix_strip(int ch, f32 *l, f32 *r) {
   split(&s->b, &X[1], l, r, mid[0], mid[1]);
   bands(s, to, l, r);
   sweep(s, l, r);
-  if (NOT_FINITE(peak_bits((f32 *)s, STATE_BYTES / 4, 1))) { memset(s, 0, STATE_BYTES); memset(l, 0, BLK * 4); memset(r, 0, BLK * 4); } // recover from a bad input
+  if (NOT_FINITE(settle(s, STATE_BYTES / 4))) { memset(s, 0, STATE_BYTES); memset(l, 0, BLK * 4); memset(r, 0, BLK * 4); } // recover from a bad input
 }
 
 // ------------------------------------------------------------------ parameters and faders
@@ -227,6 +232,7 @@ static void pulses(const u8 *flag) {                            // a rising flag
   if (flag) memcpy(pulse_tail, flag + BLK - LA, LA); else memset(pulse_tail, 0, LA);
 }
 static void route(int m, i16 *o) {
+  if (m == OUT_MIDI) { for (int i = 0; i < BLK; i++) { o[2 * i] = (i16)((mas[2 * i] + mas[2 * i + 1]) >> 1); o[2 * i + 1] = 0; } return; } // midi_render fills the right side afterwards
   if (m != OUT_SPLIT_CUE && m != OUT_SYNC) { memcpy(o, mas, sizeof mas); return; }
   const i16 *r = m == OUT_SYNC ? pul : hpo; int step = m == OUT_SYNC ? 1 : 2;
   for (int i = 0; i < BLK; i++) { o[2 * i] = (i16)((mas[2 * i] + mas[2 * i + 1]) >> 1); o[2 * i + 1] = r[i * step]; }

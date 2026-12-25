@@ -35,15 +35,15 @@ static void t_reverb(void) {
     for (int k = 0; k < SR * 8 / BLK; k++) { zero(); if (!k) L[0] = R[0] = 1; run(1, 120); if (!k) L[0] = R[0] = 0; for (int i = 0; i < BLK; i++, n++) { ir[n] = L[i]; lr += L[i] * R[i]; ll += L[i] * L[i]; rr += R[i] * R[i]; } }
     double e = 0, tot = 0; int t5 = 0, t25 = 0; for (int i = 0; i < n; i++) tot += ir[i] * ir[i];
     for (int i = n - 1; i >= 0; i--) { e += ir[i] * ir[i]; if (!t25 && e > tot * 0.003162) t25 = i; if (!t5 && e > tot * 0.3162) { t5 = i; break; } }
-    f32 want = 0.25f * powf(64, as[c]), got = 3.0f * (t25 - t5) / SR; int s0 = SR / 20, dense = 0; double sd = 0; for (int i = 0; i < 1024; i++) sd += ir[s0 + i] * ir[s0 + i]; sd = sqrt(sd / 1024); for (int i = 0; i < 1024; i++) dense += fabs(ir[s0 + i]) > sd;
+    f32 want = 0.25f * powf(64, as[c]), got = 3.0f * (t25 - t5) / SR; f32 dn[3]; for (int z = 0; z < 3; z++) { int s0 = SR / 20 << z; double sd = 0; for (int i = 0; i < 1024; i++) sd += ir[s0 + i] * ir[s0 + i]; sd = sqrt(sd / 1024); dn[z] = 0; for (int i = 0; i < 1024; i++) dn[z] += (fabs(ir[s0 + i]) > sd) / 1024.0f; }
     for (int k = 0; k < 256; k++) { for (int i = 0; i < BLK; i++) { L[i] = mx_randf(&rs) * 0.5f; R[i] = mx_randf(&rs) * 0.5f; } run(1, 120); } double q = 0; for (int i = 0; i < BLK; i++) q += L[i] * L[i] + R[i] * R[i];
-    CHECK(got > want * 0.45f && got < want * 1.2f && fabs(lr / sqrt(ll * rr)) < 0.4, "reverb A=%.1f: T60 %.2f s (knob says %.2f, the damping shortens), L/R correlation %+.2f, density at 50 ms %.2f (noise 0.32), gain for noise %.2f", as[c], got, want, lr / sqrt(ll * rr), dense / 1024.0, sqrt(q / (2 * BLK)) / 0.2887);
+    CHECK(got > want * 0.45f && got < want * 1.2f && fabs(lr / sqrt(ll * rr)) < 0.4, "reverb A=%.1f: T60 %.2f s (knob says %.2f, the damping shortens), L/R correlation %+.2f, density at 50, 100, 200 ms %.2f %.2f %.2f (noise 0.32), gain for noise %.2f", as[c], got, want, lr / sqrt(ll * rr), dn[0], dn[1], dn[2], sqrt(q / (2 * BLK)) / 0.2887);
   }
 }
 static void t_gate(void) { // step edges against the beat while the tempo runs from 90 to 150
   fresh(); set(0, FX_GATE, 1, 0.01f, 0.5f, 1); fx_on(0, true); double lo = 9, hi = -9; int n = 0; f32 prev = 1;
   for (int k = 0; k < 128 * 20; k++) { f32 bpm = 90 + k * (60.0f / 2560); double b0 = beat; for (int i = 0; i < BLK; i++) L[i] = R[i] = 1; run(0, bpm); double fpb = 60.0 * SR / bpm;
-    for (int i = 0; i < BLK; i++) { if (prev < 0.5f && L[i] >= 0.5f && k > 9) { double s = (b0 + i / fpb) * 4, e = (s - floor(s + 0.5)) / 4 * fpb; if (e < lo) lo = e; if (e > hi) hi = e; n++; } prev = L[i]; } }
+    for (int i = 0; i < BLK; i++) { if (prev < 0.5f && L[i] >= 0.5f && k > 9) { double s = (b0 + i / fpb) * 4, e = (s - floor(s + 0.5)) / 4 * fpb; if (e < 60 && e > -60) printf("     early opening: %.2f frames, block %d sample %d bpm %.1f beat %.4f prev %.3f now %.3f\n", e, k, i, bpm, b0 + i / fpb, prev, L[i]); if (e < lo) lo = e; if (e > hi) hi = e; n++; } prev = L[i]; } }
   CHECK(n > 150 && hi - lo < 3, "gate: %d openings during a tempo ramp 90..150, half open %.1f .. %.1f frames after the step", n, lo, hi);
   bool diff = true; f32 sum[16]; for (int p = 0; p < 16; p++) { fresh(); set(0, FX_GATE, 1, (p + 0.5f) / 16, 0.4f, 1); f32 s = 0; for (int k = 0; k < 768; k++) { if (k == 512) fx_on(0, true); for (int i = 0; i < BLK; i++) L[i] = R[i] = sinf((float)fmod(beat, 4) * 0.3f) ; run(0, 120); if (k > 513) for (int i = 0; i < BLK; i++) s += L[i] * (1 + (k % 64) * 0.01f); } sum[p] = s; for (int q = 0; q < p; q++) if (sum[q] == s) diff = false; }
   CHECK(diff, "gate: 16 patterns, all different");
@@ -52,9 +52,9 @@ static f32 per(double b, f32 f) { double x = b * f; return sinf((f32)((x - floor
 static void t_roll(void) {
   static const f32 sz[] = { 1 / 32.0f, 0.125f, 0.5f, 1, 2, 4 };
   for (int c = 0; c < 6; c++) { // a sound made of the beat itself: the loop must keep giving the sound of the present beat
-    fresh(); set(0, FX_ROLL, 1, 0.5f, 0.5f, sz[c]); f32 f = 64, worst = 0, bpm = 124; double sum = 0, amp = 0; int n = 0;
+    fresh(); set(0, FX_ROLL, 1, 0.5f, 0.5f, sz[c]); f32 f = 64, worst = 0, bpm = 124; double sum = 0, amp = 0;
     for (int k = 0; k < 128 * 8; k++) { if (k == 128 * 3 + 5) fx_on(0, true); if (k > 128 * 3 + 5) bpm = 124 + 20 * sinf((k - 389) * 0.01f); double b0 = beat, d = bpm / 60.0 / SR; for (int i = 0; i < BLK; i++) L[i] = R[i] = k < 389 ? 0.5f * per(b0 + i * d, f) : 0; run(0, bpm);
-      if (k > 391) for (int i = 0; i < BLK; i++) { f32 w = 0.5f * per(b0 + i * d, f), e = fabsf(L[i] - w); worst = fmaxf(worst, e); sum += e * e; amp += w * w; n++; } }
+      if (k > 391) for (int i = 0; i < BLK; i++) { f32 w = 0.5f * per(b0 + i * d, f), e = fabsf(L[i] - w); worst = fmaxf(worst, e); sum += e * e; amp += w * w; } }
     double er = sqrt(sum / amp) / 6.2832 / f * 60 * SR / 124; // phase error in frames
     CHECK(er < 1.5, "roll %.3f beats: over 5 s of tempo swings 104..144 without input, RMS error equals %.2f frames, worst sample %.4f", sz[c], er, worst);
   }

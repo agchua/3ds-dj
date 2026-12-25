@@ -4,18 +4,21 @@
 
   --seconds N     run time after the program has started (at most 150; cc.py stops a job at 180)
   --shot a,b,..   times of the pictures (default: one, 1 s before the end); written to build/emu/<name>_<time>.png
-  --do "t:what"   touch x,y [hold] | drag x0,y0,x1,y1 [time] | key A+B [hold] | pad x,y [hold] | peek hexaddr count
+  --do "t:what"   touch x,y [hold] | drag x0,y0,x1,y1 [time] | key A+B [hold]   (keys: A B X Y L R UP DOWN LEFT RIGHT START
+                  SELECT, circle pad: CUP CDOWN CLEFT CRIGHT)
                   (touch in bottom-screen pixels, 320x240; hold in seconds, default 0.25)
   --sd DIR        copy the contents of DIR into the root of the virtual SD card first
   --gl            OpenGL instead of the software renderer        --sound   audible sound (default: none)
   --all           print the whole log                            --new3ds  New 3DS instead of Old 3DS
-  --window        also save a picture of the emulator window itself
+  --window        also save a picture of the whole emulator window (its status bar shows the speed)
 
+Input and pictures use messages to the emulator's own window, which stays behind the others. The emulator's scripting
+interface is left off on purpose: it listens on every network interface and makes Windows show a firewall question.
 Everything the emulator stores stays in the "user" folder beside azahar.exe (its portable mode). Only the process started
 here is ever closed; it lives in a job object, so it also dies if this script is killed. Exit code: 0 = ran, no fatal line in the log."""
-import sys,os,time,re,struct,zlib,random,socket,subprocess,pathlib,shutil,argparse,ctypes as C
+import sys,os,time,re,struct,zlib,subprocess,pathlib,shutil,argparse,ctypes as C
 from ctypes import wintypes as W
-R=pathlib.Path(__file__).resolve().parent.parent; OUT=R/'build/emu'; EXE=next((R/'.tools/azahar').glob('*/azahar.exe'),None); PORT=45987
+R=pathlib.Path(__file__).resolve().parent.parent; OUT=R/'build/emu'; EXE=next((R/'.tools/azahar').glob('*/azahar.exe'),None)
 k32=C.WinDLL('kernel32',use_last_error=True); u32=C.WinDLL('user32',use_last_error=True); g32=C.WinDLL('gdi32')
 
 SVC='SRV FRD FS ERR APT BOSS GSP AC AM PTM LDR MIC NDM NFC NIM NS NWM CAM CECD CFG CSND DSP DLP HID HTTP SOC IR Y2R PS NEWS'.split()
@@ -28,7 +31,7 @@ def config(a):
      'Audio':{'audio_emulation':0,'output_type':0 if a.sound else 1,'input_type':1,'enable_audio_stretching':'false'},
      'Data%20Storage':{'use_virtual_sd':'true','use_custom_storage':'false'},
      'System':{'is_new_3ds':'true' if a.new3ds else 'false','region_value':2,'plugin_loader':'false','allow_plugin_loader':'false','enable_required_online_lle_modules':'false'},
-     'Debugging':{'enable_rpc_server':'true','instant_debug_log':'true','use_gdbstub':'false'},
+     'Debugging':{'enable_rpc_server':'false','instant_debug_log':'true','use_gdbstub':'false'},
      'Miscellaneous':{'log_filter':FILTER,'log_regex_filter':'','check_for_update_on_start':'false','enable_gamemode':'false'},
      'UI':{'Updater\\check_for_update_on_start':'false','check_for_update_on_start':'false','enable_discord_presence':'false','firstStart':'false','confirmClose':'false','singleWindowMode':'true','fullscreen':'false','pauseWhenInBackground':'false','muteWhenInBackground':'false','saveStateWarning':'false','calloutFlags':1,'showConsole':'false','displayTitleBars':'false','showFilterBar':'false','showStatusBar':'true'}}
     t=''
@@ -37,44 +40,15 @@ def config(a):
         for k,v in kv.items():
             v=f'"{v}"' if isinstance(v,str) and (' ' in v or v=='') else v
             t+=f'{k}\\default=false\n{k}={v}\n'
-    p=EXE.parent/'user/config'; p.mkdir(parents=True,exist_ok=True); (p/'qt-config.ini').write_text(t,encoding='utf-8')
+    p=EXE.parent/'user/config'; p.mkdir(parents=True,exist_ok=True); (p/'qt-config.ini').write_text(t,encoding='utf-8')   # written anew each time: default keys
 
 def png(path,w,h,rgb):
     c=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d))
     raw=b''.join(b'\0'+rgb[y*w*3:(y+1)*w*3] for y in range(h))
     pathlib.Path(path).write_bytes(b'\x89PNG\r\n\x1a\n'+c(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+c(b'IDAT',zlib.compress(raw,6))+c(b'IEND',b''))
 
-class Rpc:   # the emulator's scripting interface: UDP on this PC only, 16-byte header (version, id, type, size)
-    def __init__(s): s.s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.s.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1<<18)
-    def ask(s,kind,data,wait=2.0,tries=3):
-        n=random.getrandbits(32); q=struct.pack('<4I',2,n,kind,len(data))+data
-        for _ in range(tries):
-            s.s.sendto(q,('127.0.0.1',PORT)); end=time.time()+wait
-            while (left:=end-time.time())>0:
-                s.s.settimeout(left)
-                try: r=s.s.recv(65536)
-                except (socket.timeout,ConnectionResetError): break
-                if len(r)>=16 and struct.unpack('<4I',r[:16])[1:3]==(n,kind): return r[16:]
-            time.sleep(.05)
-        raise TimeoutError(f'emulator does not answer request {kind}')
-    def shot(s):
-        r=s.ask(5,struct.pack('<2I',1,2),10,1)
-        if len(r)<16: raise RuntimeError('picture request refused')
-        e,w,h,n=struct.unpack('<4I',r[:16])
-        if e: raise RuntimeError(f'picture failed, code {e}')
-        d=b''
-        while len(d)<n:
-            x=s.ask(6,struct.pack('<2I',len(d),min(32768,n-len(d))))
-            if not x: raise RuntimeError('picture data missing')
-            d+=x
-        return w,h,d
-    def perf(s):
-        r=s.ask(7,struct.pack('<2I',0,0)); return struct.unpack('<10d',r[:80]) if len(r)>=84 else None
-    def put(s,keys=0,touch=None,pad=None):
-        s.ask(11,struct.pack('<IIHHhh',keys,(4 if touch else 0)|(8 if pad else 0),*(touch or (0,0)),*(pad or (0,0))))
-    def peek(s,addr,n): return s.ask(1,struct.pack('<2I',addr,n))
-
-BIT={'A':0,'B':1,'SELECT':2,'START':3,'RIGHT':4,'LEFT':5,'UP':6,'DOWN':7,'R':8,'L':9,'X':10,'Y':11}
+# default keyboard layout of the emulator: (virtual key, extended)
+KEY={'A':(65,0),'B':(83,0),'X':(90,0),'Y':(88,0),'UP':(84,0),'DOWN':(71,0),'LEFT':(70,0),'RIGHT':(72,0),'L':(81,0),'R':(87,0),'START':(77,0),'SELECT':(78,0),'CUP':(0x26,1),'CDOWN':(0x28,1),'CLEFT':(0x25,1),'CRIGHT':(0x27,1)}
 
 def windows(pid):   # visible top-level windows of our own process only
     got=[]
@@ -86,14 +60,44 @@ def windows(pid):   # visible top-level windows of our own process only
         return True
     u32.EnumWindows(f,0); return got
 
-def grab(h,path):   # picture of one window, also when it is covered
+def rect(h): r=W.RECT(); u32.GetWindowRect(W.HWND(h),C.byref(r)); return r.left,r.top,r.right-r.left,r.bottom-r.top
+
+def picture(h):     # (width, height, RGB) of one window, also when it is covered
     for f in (u32.GetWindowDC,g32.CreateCompatibleDC,g32.CreateCompatibleBitmap,g32.SelectObject): f.restype=C.c_void_p
-    r=W.RECT(); u32.GetWindowRect(W.HWND(h),C.byref(r)); w,ht=r.right-r.left,r.bottom-r.top
-    if w<=0 or ht<=0: return
-    dc=C.c_void_p(u32.GetWindowDC(W.HWND(h))); m=C.c_void_p(g32.CreateCompatibleDC(dc)); b=C.c_void_p(g32.CreateCompatibleBitmap(dc,w,ht)); g32.SelectObject(m,b)
-    u32.PrintWindow(W.HWND(h),m,2); hd=struct.pack('<IiiHHIIiiII',40,w,-ht,1,32,0,0,0,0,0,0); buf=C.create_string_buffer(w*ht*4)
+    _,_,w,ht=rect(h)
+    if w<=0 or ht<=0: raise RuntimeError('window has no size')
+    dc=C.c_void_p(u32.GetWindowDC(W.HWND(h))); m=C.c_void_p(g32.CreateCompatibleDC(dc)); b=C.c_void_p(g32.CreateCompatibleBitmap(dc,w,ht)); old=C.c_void_p(g32.SelectObject(m,b))
+    ok=u32.PrintWindow(W.HWND(h),m,2); g32.SelectObject(m,old); hd=struct.pack('<IiiHHIIiiII',40,w,-ht,1,32,0,0,0,0,0,0); buf=C.create_string_buffer(w*ht*4)
     g32.GetDIBits(m,b,0,ht,buf,C.create_string_buffer(hd,len(hd)),0); g32.DeleteObject(b); g32.DeleteDC(m); u32.ReleaseDC(W.HWND(h),dc)
-    a=buf.raw; o=bytearray(w*ht*3); o[0::3]=a[2::4]; o[1::3]=a[1::4]; o[2::3]=a[0::4]; png(path,w,ht,bytes(o))
+    if not ok: raise RuntimeError('PrintWindow failed')
+    a=buf.raw; o=bytearray(w*ht*3); o[0::3]=a[2::4]; o[1::3]=a[1::4]; o[2::3]=a[0::4]; return w,ht,bytes(o)
+
+class View:         # the window that shows both screens (400x240 above 320x240) and takes the input
+    def __init__(s,pid):
+        for _ in range(60):
+            w=windows(pid)
+            if w: break
+            time.sleep(.05)
+        if not w: raise RuntimeError('the emulator has no window')
+        s.main=max(w,key=lambda x:rect(x[0])[2]*rect(x[0])[3])[0]; kids=[]
+        @C.WINFUNCTYPE(W.BOOL,W.HWND,W.LPARAM)
+        def f(h,_):
+            if u32.IsWindowVisible(h): kids.append(h)
+            return True
+        u32.EnumChildWindows(W.HWND(s.main),f,0); s.kids=[(h,rect(h)) for h in kids]; s.game=max(kids,key=lambda h:rect(h)[2]*rect(h)[3]) if kids else s.main
+        for _ in range(3):   # 1:1 pixels
+            _,_,w,h=rect(s.game); _,_,W0,H0=rect(s.main)
+            if (w,h)==(400,480): break
+            u32.SetWindowPos(W.HWND(s.main),W.HWND(1),0,0,W0+400-w,H0+480-h,0x12); time.sleep(.3)
+        s.size=rect(s.game)[2:]; s.area()
+    def area(s):     # where the two screens are inside the window: scaled to fit, centred
+        w,h=s.size; k=min(w/400,h/480); s.k=k; s.x0=(w-400*k)/2; s.y0=(h-480*k)/2
+    def post(s,m,wp,lp): u32.PostMessageW(W.HWND(s.game),m,W.WPARAM(wp),W.LPARAM(lp))
+    def touch(s,kind,x,y):
+        px=int(s.x0+(40+x+.5)*s.k); py=int(s.y0+(240+y+.5)*s.k); s.post({'down':0x201,'move':0x200,'up':0x202}[kind],0 if kind=='up' else 1,py<<16|px)
+    def key(s,down,names):
+        for n in names:
+            v,e=KEY[n]; sc=u32.MapVirtualKeyW(v,0); s.post(0x100 if down else 0x101,v,1|sc<<16|e<<24|(0 if down else 0xC0000000)-(0 if down else 1<<32))
 
 def job(handle):    # closes the emulator when this script ends for any reason
     k32.CreateJobObjectW.restype=C.c_void_p; j=C.c_void_p(k32.CreateJobObjectW(None,None)); info=C.create_string_buffer(144); struct.pack_into('<I',info,16,0x2000)
@@ -110,7 +114,7 @@ def change(a,b):    # share of pixels that differ, top screen and bottom screen 
 
 BAD=re.compile(r'<(Error|Critical)>|unimplemented|not implemented|STUBBED|svcBreak|Break reason|[Ee]xception|[Ff]atal|unknown|Unmapped|unmapped')
 OURS=re.compile(r'Debug\.Emulated|OutputDebugString|ExitProcess|ExitThread|Break|ConnectToPort|GetServiceHandle|Loader|CSND|Core .*(Shutdown|Load)')
-FATAL=re.compile(r'<Critical>|Break reason|Unmapped (Read|Write)|[Uu]nmapped memory|Failed to load|Undefined instruction|data abort',re.I)
+FATAL=re.compile(r'<Critical>|Break reason|unmapped (Read|Write)|unmapped memory|Failed to load|Undefined instruction|data abort',re.I)
 
 def report(txt,full):
     seen={}; order=[]
@@ -139,52 +143,59 @@ def main():
     ev=[(float(t),'shot','') for t in a.shot.split(',') if t] or [(max(0.5,a.seconds-1),'shot','')]
     for d in a.do:
         t,_,w=d.partition(':'); v=w.split(); t=float(t); c=v[0]
-        if c=='touch': xy=tuple(map(int,v[1].split(','))); h=float(v[2]) if len(v)>2 else .25; ev+=[(t,'put',dict(touch=xy)),(t+h,'put',{})]
+        if c=='touch': x,y=map(int,v[1].split(',')); h=float(v[2]) if len(v)>2 else .25; ev+=[(t,'touch',('down',x,y)),(t+h,'touch',('up',x,y))]
         elif c=='drag':
-            x0,y0,x1,y1=map(int,v[1].split(',')); h=float(v[2]) if len(v)>2 else .5; n=max(2,int(h*20))
-            ev+=[(t+h*i/n,'put',dict(touch=(x0+(x1-x0)*i//n,y0+(y1-y0)*i//n))) for i in range(n+1)]+[(t+h+.1,'put',{})]
-        elif c=='key': m=sum(1<<BIT[k.upper()] for k in v[1].split('+')); h=float(v[2]) if len(v)>2 else .25; ev+=[(t,'put',dict(keys=m)),(t+h,'put',{})]
-        elif c=='pad': xy=tuple(map(int,v[1].split(','))); h=float(v[2]) if len(v)>2 else .25; ev+=[(t,'put',dict(pad=xy)),(t+h,'put',{})]
-        elif c=='peek': ev.append((t,'peek',(int(v[1],16),int(v[2]))))
+            x0,y0,x1,y1=map(int,v[1].split(',')); h=float(v[2]) if len(v)>2 else .5; n=max(2,int(h*30))
+            ev+=[(t,'touch',('down',x0,y0))]+[(t+h*i/n,'touch',('move',x0+(x1-x0)*i//n,y0+(y1-y0)*i//n)) for i in range(1,n+1)]+[(t+h+.1,'touch',('up',x1,y1))]
+        elif c=='key':
+            m=v[1].upper().split('+'); h=float(v[2]) if len(v)>2 else .25
+            if any(k not in KEY for k in m): sys.exit(f'unknown key in: {w}')
+            ev+=[(t,'key',(True,m)),(t+h,'key',(False,m))]
         else: sys.exit(f'unknown action: {w}')
     ev.sort(key=lambda e:e[0])
     si=subprocess.STARTUPINFO(); si.dwFlags|=1; si.wShowWindow=4       # shown without taking the focus
     front=u32.GetForegroundWindow(); pr=subprocess.Popen([str(EXE),'-w',str(app)],cwd=EXE.parent,startupinfo=si,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=0x4000)  # below normal priority
-    jb=job(int(pr._handle)); print(f'started azahar, process {pr.pid}{"" if jb else " (no job object!)"}'); rpc=Rpc(); shots=[]; logf=user/'log/azahar_log.txt'; t0=None; how='?'
+    jb=job(int(pr._handle)); print(f'started azahar, process {pr.pid}{"" if jb else " (no job object!)"}'); shots=[]; logf=user/'log/azahar_log.txt'; t0=None; view=None; how='?'; stolen=0
+    def focus():     # give the focus back to the window that had it, if ours took it
+        nonlocal stolen
+        if front and u32.GetForegroundWindow() in [h for h,_ in windows(pr.pid)]: stolen+=1; u32.SetForegroundWindow(W.HWND(front))
     try:
         end=time.time()+25; down=False
         while time.time()<end and pr.poll() is None:
-            if not down and (w:=windows(pr.pid)):
+            w=windows(pr.pid)
+            if w and not down:
                 for h,_ in w: u32.SetWindowPos(W.HWND(h),W.HWND(1),0,0,0,0,0x13)   # behind the user's windows, not activated
                 down=True
-            if logf.exists() and re.search(r'Loader|Core.*Load',logf.read_text('utf-8','replace')):
-                try: rpc.ask(3,struct.pack('<2I',0,16),.5,1); t0=time.time(); break
-                except TimeoutError: pass
-            time.sleep(.1)
-        if t0 is None: print('the program did not start (or the scripting interface is silent)'); t0=time.time(); ev=[]; a.seconds=min(a.seconds,3)
-        print('windows: '+' | '.join(t for _,t in windows(pr.pid)))
+            if w: focus()
+            if w and logf.exists() and re.search(r'Core::System::Load|Load3DSXFile|Kernel::Process::Run',logf.read_text('utf-8','replace')): t0=time.time(); break
+            time.sleep(.03)
+        if t0 is None: print('the program did not start'); t0=time.time(); ev=[]; a.seconds=min(a.seconds,3)
+        elif pr.poll() is None:
+            time.sleep(.5); view=View(pr.pid); print('windows: '+' | '.join(t for _,t in windows(pr.pid))+f'; screens drawn at {view.size[0]}x{view.size[1]}')
         while pr.poll() is None and time.time()-t0<a.seconds:
             now=time.time()-t0
             if ev and ev[0][0]<=now:
                 t,c,v=ev.pop(0)
                 try:
-                    if c=='put': rpc.put(**v)
-                    elif c=='peek': print(f'{now:5.1f} s  memory {v[0]:08x}: '+rpc.peek(*v).hex(' ',4))
+                    if c=='touch': view.touch(*v)
+                    elif c=='key': view.key(*v)
                     else:
-                        s=rpc.shot(); n=OUT/f'{app.stem}_{t:05.1f}.png'; png(n,*s); d=change(shots[-1],s) if shots else None; shots.append(s); pf=rpc.perf()
-                        print(f'{now:5.1f} s  {n.relative_to(R)}  {s[0]}x{s[1]}'+(f', changed since the last picture: top {d[0]:.1f} %, bottom {d[1]:.1f} %' if d else '')+(f', screen updates {pf[0]:.0f}/s, program pictures {pf[1]:.0f}/s, speed {pf[8]*100:.0f} %' if pf else ''))
-                except (TimeoutError,RuntimeError) as e: print(f'{now:5.1f} s  {c}: {e}')
-            else: time.sleep(.02)
+                        s=picture(view.game); n=OUT/f'{app.stem}_{t:05.1f}.png'; png(n,*s); d=change(shots[-1],s) if shots else None; shots.append(s)
+                        print(f'{now:5.1f} s  {n.relative_to(R)}  {s[0]}x{s[1]}'+(f', changed since the last picture: top {d[0]:.1f} %, bottom {d[1]:.1f} %' if d else ''))
+                except RuntimeError as e: print(f'{now:5.1f} s  {c}: {e}')
+            else: focus(); time.sleep(.01)
         if a.window:
-            for i,(h,t) in enumerate(windows(pr.pid)): n=OUT/f'{app.stem}_window{i}.png'; grab(h,n); print(f'window "{t}": {n.relative_to(R)}')
+            for i,(h,t) in enumerate(windows(pr.pid)): n=OUT/f'{app.stem}_window{i}.png'; png(n,*picture(h)); print(f'window "{t}": {n.relative_to(R)}')
         how='closed by itself' if pr.poll() is not None else 'closed by this script'
-        if front and u32.GetForegroundWindow() in [h for h,_ in windows(pr.pid)]: print('note: the emulator had taken the focus')
+        if stolen: print(f'note: the emulator took the focus {stolen} time(s); it was given back')
     finally:
         if pr.poll() is None:
-            for h,_ in windows(pr.pid): u32.PostMessageW(W.HWND(h),0x10,0,0)
+            for h,_ in windows(pr.pid): u32.PostMessageW(W.HWND(h),0x10,W.WPARAM(0),W.LPARAM(0))
             try: pr.wait(8)
             except subprocess.TimeoutExpired: pr.kill(); pr.wait(5); how='did not close, killed'
     print(f'emulator {how}, exit code {pr.returncode}')
     txt=logf.read_text('utf-8','replace') if logf.exists() else ''; (OUT/f'{app.stem}.log').write_text(txt,encoding='utf-8')
-    bad=report(txt,a.all); print('RESULT: '+('fatal lines: '+str(len(bad)) if bad else 'no fatal line')); return 1 if bad or not txt else 0
+    bad=report(txt,a.all)
+    if pr.returncode not in (0,1) and 'killed' not in how: bad.append(f'the emulator itself crashed ({pr.returncode:#x})')
+    print('RESULT: '+('FATAL: '+' || '.join(x[:200] for x in bad[:5]) if bad else 'no fatal line')); return 1 if bad or not txt else 0
 if __name__=='__main__': sys.exit(main())

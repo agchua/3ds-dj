@@ -91,7 +91,7 @@ static void onset(ana *a, const f32 *e) { // e: energy sums of the three bands o
     if (d > 0.15f) q[b] = minf(255, d * 24 * mx_exp2((b ? 0.25f : 0.5f) * (l - a->lmax[b]))); // steps count less when the band is quiet for this track
     if (a->nhop < NENV) a->env[b][a->nhop] = (u8)q[b];
   }
-  a->nhop++; f32 s = q[0] + q[1] + 0.6f * q[2]; a->flux += s; a->ac_v1 += s;
+  a->nhop++; f32 s = q[0] + q[1] + 0.6f * q[2]; a->flux += q[0] + q[2]; a->ac_v1 += s;
 }
 
 void ana_block(void *st, const i16 *lr, wave_pt *out) {
@@ -179,7 +179,7 @@ static f32 beat_phase(const ana *a, int n, f32 P) { // folds the envelope into o
   enum { B = 64 }; f32 f[3][B] = {{0}}, best = -1; int bi = 0; u32 inc = (u32)(4294967296.0f / P), ph = 0;
   for (int i = 0; i < n; i++, ph += inc) { int b = ph >> 26; f[0][b] += a->env[0][i]; f[1][b] += a->env[1][i]; f[2][b] += a->env[2][i]; }
   for (int k = 0; k < 3; k++) {
-    f32 t[B], m = 1e-6f; for (int i = 0; i < B; i++) { t[i] = f[k][(i + B - 1) % B] + 2 * f[k][i] + f[k][(i + 1) % B]; if (t[i] > m) m = t[i]; }
+    f32 t[B], m = 1e-6f; for (int i = 0; i < B; i++) { t[i] = 0; for (int d = -3; d <= 3; d++) t[i] += f[k][(i + d + B) % B] * (4 - (d < 0 ? -d : d)); if (t[i] > m) m = t[i]; } // about +-20 ms, for loose timing
     for (int i = 0; i < B; i++) f[k][i] = t[i] / m;
   }
   for (int i = 0; i < B; i++) { f32 s = 1.2f * f[0][i] + f[1][i] + 0.3f * f[2][i] + 1.5f * f[0][i] * f[1][i]; if (s > best) best = s, bi = i; }
@@ -234,13 +234,15 @@ static u8 find_key(const ana *a, f32 t0, f32 P) { // the grid (P = 0: unknown) i
     f32 bar = 1 / (4 * P), first = mx_floor(((j + 1.5f) * (CHOP / HOP) - t0) * bar + 0.5f); // the bar in which the music starts
     for (; j < (int)a->nchr; j++) { f32 x = ((j + 1) * (CHOP / HOP) - t0) * bar - first, b = mx_floor(x); x -= b; if (((int)b & 3) == 0 && x > 0.1f && x < 0.9f) for (int i = 0; i < 12; i++) q[i] += a->chr[j][i], qs += a->chr[j][i]; }
   }
-  f32 top = -9; int key = 255;
+  f32 top = -9, sc[24], tri[24]; int key = 255;
   for (int m = 0; m < 2; m++) {
     f32 pm = 0, pv = 0; for (int i = 0; i < 12; i++) pm += prof[m][i] / 12;
     for (int i = 0; i < 12; i++) pv += (prof[m][i] - pm) * (prof[m][i] - pm);
-    for (int k = 0; k < 12; k++) { f32 s = 0; for (int i = 0; i < 12; i++) s += (c[(i + k) % 12] - mean) * (prof[m][i] - pm); s /= mx_sqrt(pv * var) + 1e-9f; s += 0.25f / qs * (1.5f * q[k] + q[(k + (m ? 3 : 4)) % 12] + q[(k + 7) % 12]); if (s > top) top = s, key = m * 12 + k; }
+    for (int k = 0; k < 12; k++) { f32 s = 0; for (int i = 0; i < 12; i++) s += (c[(i + k) % 12] - mean) * (prof[m][i] - pm); s /= mx_sqrt(pv * var) + 1e-9f; tri[m * 12 + k] = (1.5f * q[k] + q[(k + (m ? 3 : 4)) % 12] + q[(k + 7) % 12]) / qs; sc[m * 12 + k] = s += 0.1f * tri[m * 12 + k]; if (s > top) top = s, key = m * 12 + k; }
   }
-  return top > 0.25f ? (u8)key : 255;
+  if (top < 0.35f) return 255;
+  int rel = key < 12 ? (key + 9) % 12 + 12 : (key - 9) % 12; if (sc[rel] + 0.4f * tri[rel] > sc[key] + 0.4f * tri[key]) key = rel;
+  return (u8)key;
 }
 
 void ana_finish(void *st, u32 frames, f32 *bpm, i32 *beat0, u8 *key, u8 *energy, f32 *gain) {

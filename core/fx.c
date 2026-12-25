@@ -26,12 +26,12 @@ typedef struct { bool act, kill; f32 g, wet, a, b, send; } inst;               /
 typedef struct { i64 q, len, inc; f32 beats; } loop_t;                         // q: 32.32 frames, -len..0 = distance to the capture point
 typedef struct {
   int type; bool on, was_on; f32 p[3], beats, dry;
-  double b, last; bool started;                                                // b = own beat, glides onto the given one
+  double b, last, dl; bool started;                                            // b = own beat, glides onto the given one
   inst in[FX_COUNT];
   struct { i16 *t; int w, valid, quiet; f32 d, lpl, lpr, hpl, hpr, fb; } ec;
-  struct { f32 *line[NL], *ap[4]; int w[NL], aw[4], quiet; f32 lp[NL], hl, hr, ph; } rv;
-  struct { f32 *t; int w; f32 dl, dr, lfl, lfr; } fl;
-  struct { f32 s[2][6], y[2], c[2], lfl, lfr; } ph;
+  struct { f32 *line[NL], *ap[6]; int w[NL], aw[6], quiet; f32 lp[NL], g[NL], hl, hr, ph, out; } rv;
+  struct { f32 *t; int w; f32 dl, dr, lfl, lfr, fb, gi; } fl;
+  struct { f32 s[2][6], y[2], c[2], lfl, lfr, fb, gi; } ph;
   struct { f32 cnt, hl, hr; } cr;
   struct { i16 *t; int w, valid; bool mono, rolling; } hi;                     // the last seconds of input, for roll and slicer
   struct { int step, d0, d1, x; bool open; f32 g; } ga;
@@ -43,7 +43,7 @@ typedef struct { const f32 *l, *r; f32 *wl, *wr; f32 spb, db; double b; bool jum
 static unit U[2];
 static i16 *ring[NRING]; static bool ring_used[NRING], ready;
 static u32 seed;
-static const u16 rv_len[NL] = { 809, 947, 1103, 1277, 1447, 1621, 1823, 2029 }, ap_len[4] = { 149, 421, 173, 389 };
+static const u16 rv_len[NL] = { 809, 947, 1103, 1277, 1447, 1621, 1823, 2029 }, ap_len[6] = { 59, 167, 397, 71, 191, 367 };
 
 // ------------------------------------------------------------------ small tools
 static inline f32 fabs1(f32 x) { return x < 0 ? -x : x; }
@@ -56,9 +56,9 @@ static f32 tan_w(f32 hz) { f32 x = hz * (0.5f / SR); return mx_sin(x) / mx_cos(x
 static double floord(double x) { i32 i = (i32)x; return i > x ? i - 1 : i; }
 static i64 fix(double x) { double f = floord(x); return (i64)(i32)f * 4294967296LL + (u32)((x - f) * 4294967295.0); }
 static f32 cycle(double b, f32 beats) { double x = b / (double)beats; return (f32)(x - floord(x)); }
-static void tone(f32 b, f32 top, f32 *lp, f32 *hp) { // one knob: low pass below the middle, high pass above
+static void tone(f32 b, f32 low, f32 top, f32 *lp, f32 *hp) { // one knob: low pass below the middle, high pass above
   f32 x = 2 * b - 1;
-  *lp = pole(x < 0 ? top * mx_exp2(x * 5.3f) : top); *hp = pole(x > 0 ? 25 * mx_exp2(x * 6.9f) : 25);
+  *lp = pole(x < 0 ? top * mx_exp2(x * 5.3f) : top); *hp = pole(x > 0 ? low + 25 * (mx_exp2(x * 6.9f) - 1) : low);
 }
 static i16 *ring_get(void) {
   for (int i = 0; i < NRING; i++) if (!ring_used[i]) { ring_used[i] = true; return ring[i]; }
@@ -77,7 +77,7 @@ static bool fx_echo(unit *u, inst *in, const ctx *c, bool on) {
   f32 T = cur || u->ec.d == 0 ? (f32)(int)(bt * c->spb + 0.5f) : (f32)(int)(u->ec.d + 0.5f), d = u->ec.d; // a tail keeps its time
   if (!val) { d = T; u->ec.lpl = u->ec.lpr = u->ec.hpl = u->ec.hpr = 0; }
   f32 fb = in->a * (1.4f - 0.4f * in->a), top = on ? 1 : cur ? 0.85f : 0.7f; if (fb > top) fb = top; // after switching off even an endless echo ends
-  f32 f = u->ec.fb, df = (fb - f) * (1.0f / BLK), kl, kh; tone(in->b, 12000, &kl, &kh);
+  f32 f = u->ec.fb, df = (fb - f) * (1.0f / BLK), kl, kh; tone(in->b, 25, 12000, &kl, &kh);
   f32 s = in->send, ds = ((on ? 1 : 0) - s) * (1.0f / BLK), ll = u->ec.lpl, lr = u->ec.lpr, hl = u->ec.hpl, hr = u->ec.hpr; i16 *t = u->ec.t;
   for (int i = 0; i < BLK; i++) {
     f32 e = T - d, yl = 0, yr = 0;
@@ -110,21 +110,23 @@ static bool fx_reverb(unit *u, inst *in, const ctx *c, bool on) { // 2 all-passe
   f32 T = 0.25f * mx_exp2(in->a * 6), x = 2 * in->b - 1, kd = pole(x < 0 ? 7000 * mx_exp2(x * 3) : 7000 * mx_exp2(x * 1.1f)), kh = pole(x > 0 ? 60 * mx_exp2(x * 3.9f) : 60);
   f32 g[NL], per = -9.9657843f / (T * SR), out, s = in->send, ds = ((on ? 1 : 0) - s) * (1.0f / BLK), pk = 0;
   for (int j = 0; j < NL; j++) g[j] = 0.35355339f * mx_exp2(per * rv_len[j]);
-  out = 0.55f * mx_sqrt(mx_sqrt(1 - mx_exp2(per * 2764)));              // long rooms build up more: hold the level
+  out = 1.5f * mx_sqrt(1 - mx_exp2(per * 2764));                        // long rooms build up more: hold the level
+  if (u->rv.out == 0) { u->rv.out = out; for (int j = 0; j < NL; j++) u->rv.g[j] = g[j]; }
+  f32 om = u->rv.out, dom = (out - om) * (1.0f / BLK);
   static f32 t[NL][SUB * 2]; const int n = SUB * 2;
   for (int o = 0; o < BLK; o += n) {
     u->rv.ph += 0.7f * n / SR; if (u->rv.ph >= 1) u->rv.ph -= 1;
     for (int j = 0; j < NL; j++) {
-      const f32 *b = u->rv.line[j]; int L = rv_len[j], r = u->rv.w[j]; f32 lp = u->rv.lp[j], gj = g[j];
+      const f32 *b = u->rv.line[j]; int L = rv_len[j], r = u->rv.w[j]; f32 lp = u->rv.lp[j], dj = (g[j] - u->rv.g[j]) * (1.0f / BLK), gj = u->rv.g[j] + dj * o;
       if (j == 1 || j == 6) { // two lines drift slowly, against ringing
         f32 p = u->rv.ph + (j == 6 ? 0.25f : 0), q = p - 0.7f * n / SR, a = 8 + 7 * mx_sin(q + 1), e = 8 + 7 * mx_sin(p), da = (e - a) * (1.0f / (SUB * 2));
-        for (int i = 0; i < n; i++, a += da) { int k = (int)a, y = r + k; f32 f = a - k; if (y >= L) y -= L; int z = y + 1 == L ? 0 : y + 1; f32 v = b[y] + (b[z] - b[y]) * f; lp += kd * (v - lp) + DN; t[j][i] = lp * gj; if (++r == L) r = 0; }
-      } else for (int i = 0; i < n; i++) { lp += kd * (b[r] - lp) + DN; t[j][i] = lp * gj; if (++r == L) r = 0; }
+        for (int i = 0; i < n; i++, a += da) { int k = (int)a, y = r + k; f32 f = a - k; if (y >= L) y -= L; int z = y + 1 == L ? 0 : y + 1; f32 v = b[y] + (b[z] - b[y]) * f; lp += kd * (v - lp) + DN; t[j][i] = lp * gj; gj += dj; if (++r == L) r = 0; }
+      } else for (int i = 0; i < n; i++) { lp += kd * (b[r] - lp) + DN; t[j][i] = lp * gj; gj += dj; if (++r == L) r = 0; }
       u->rv.lp[j] = lp;
     }
     for (int i = 0; i < n; i++) {
       s += ds; f32 v[2] = { c->l[o + i] * s, c->r[o + i] * s };
-      for (int j = 0; j < 4; j++) { f32 *b = u->rv.ap[j]; int k = u->rv.aw[j]; f32 d = b[k], y = v[j >> 1] + 0.6f * d + DN; b[k] = y; v[j >> 1] = d - 0.6f * y; u->rv.aw[j] = k + 1 == ap_len[j] ? 0 : k + 1; }
+      for (int j = 0; j < 6; j++) { f32 *b = u->rv.ap[j]; int k = u->rv.aw[j], h = j > 2; f32 d = b[k], y = v[h] + 0.6f * d + DN; b[k] = y; v[h] = d - 0.6f * y; u->rv.aw[j] = k + 1 == ap_len[j] ? 0 : k + 1; }
       f32 a0 = t[0][i], a1 = t[1][i], a2 = t[2][i], a3 = t[3][i], a4 = t[4][i], a5 = t[5][i], a6 = t[6][i], a7 = t[7][i], b0, b1, b2, b3, b4, b5, b6, b7;
       b0 = a0 + a1; b1 = a0 - a1; b2 = a2 + a3; b3 = a2 - a3; b4 = a4 + a5; b5 = a4 - a5; b6 = a6 + a7; b7 = a6 - a7;
       a0 = b0 + b2; a2 = b0 - b2; a1 = b1 + b3; a3 = b1 - b3; a4 = b4 + b6; a6 = b4 - b6; a5 = b5 + b7; a7 = b5 - b7;
@@ -132,49 +134,51 @@ static bool fx_reverb(unit *u, inst *in, const ctx *c, bool on) { // 2 all-passe
       t[2][i] = a2 + a6 - v[0]; t[6][i] = a2 - a6 + v[0]; t[3][i] = a3 + a7 - v[1]; t[7][i] = a3 - a7 + v[1];
       f32 yl = a0 + a2 * 0.7f - a5, yr = a1 + a3 * 0.7f - a4; // taps after the mixing: every line is in both sides, differently
       u->rv.hl += kh * (yl - u->rv.hl) + DN; u->rv.hr += kh * (yr - u->rv.hr) + DN;
-      c->wl[o + i] = yl = (yl - u->rv.hl) * out; c->wr[o + i] = yr = (yr - u->rv.hr) * out;
+      om += dom; c->wl[o + i] = yl = (yl - u->rv.hl) * om; c->wr[o + i] = yr = (yr - u->rv.hr) * om;
       yl = fabs1(yl) + fabs1(yr); if (yl > pk) pk = yl;
     }
     for (int j = 0; j < NL; j++) { f32 *b = u->rv.line[j]; int L = rv_len[j], w = u->rv.w[j]; for (int i = 0; i < n; i++) { b[w] = t[j][i]; if (++w == L) w = 0; } u->rv.w[j] = w; }
   }
+  u->rv.out = out; for (int j = 0; j < NL; j++) u->rv.g[j] = g[j];
   in->send = on ? 1 : 0; u->rv.quiet = pk > 1e-5f ? 0 : u->rv.quiet + BLK;
   return on || u->rv.quiet < 4096;
 }
 
 static bool fx_flanger(unit *u, inst *in, const ctx *c, bool on) {
-  f32 fb = (in->b - 0.5f) * 1.8f, gi = mx_sqrt(1 - fb * fb), *t = u->fl.t; int w = u->fl.w;
+  f32 fb = u->fl.fb, gi = u->fl.gi, fe = (in->b - 0.5f) * 1.8f, ge = mx_sqrt(1 - fe * fe), df = (fe - fb) * (1.0f / BLK), dg = (ge - gi) * (1.0f / BLK), *t = u->fl.t; int w = u->fl.w;
   for (int o = 0; o < BLK; o += SUB) {
     f32 p = cycle(c->b + (double)c->db * (o + SUB), u->beats * 4);
-    u->fl.lfl += 0.3f * (0.5f + in->a * -0.5f * mx_cos(p) - u->fl.lfl); u->fl.lfr += 0.3f * (0.5f + in->a * -0.5f * mx_cos(p + 0.2f) - u->fl.lfr);
+    u->fl.lfl += 0.12f * (0.5f + in->a * -0.5f * mx_cos(p) - u->fl.lfl); u->fl.lfr += 0.12f * (0.5f + in->a * -0.5f * mx_cos(p + 0.2f) - u->fl.lfr);
     f32 dl = u->fl.dl, dr = u->fl.dr, sl = (10 * mx_exp2(4.7f * u->fl.lfl) - dl) * (1.0f / SUB), sr = (10 * mx_exp2(4.7f * u->fl.lfr) - dr) * (1.0f / SUB); // 0.3 .. 8 ms
     for (int i = o; i < o + SUB; i++) {
-      dl += sl; dr += sr; int k = (int)dl, m = (int)dr; f32 f = dl - k, g = dr - m;
+      dl += sl; dr += sr; fb += df; gi += dg; int k = (int)dl, m = (int)dr; f32 f = dl - k, g = dr - m;
       f32 a = t[((w - k) & (FLN - 1)) * 2], b = t[((w - k - 1) & (FLN - 1)) * 2], x = t[((w - m) & (FLN - 1)) * 2 + 1], y = t[((w - m - 1) & (FLN - 1)) * 2 + 1];
       a += (b - a) * f; x += (y - x) * g; c->wl[i] = a; c->wr[i] = x;
       t[2 * w] = clip2(c->l[i] * gi + a * fb) + DN; t[2 * w + 1] = clip2(c->r[i] * gi + x * fb) + DN; w = (w + 1) & (FLN - 1);
     }
     u->fl.dl = dl; u->fl.dr = dr;
   }
-  u->fl.w = w; return on;
+  u->fl.w = w; u->fl.fb = fe; u->fl.gi = ge; return on;
 }
 
 static bool fx_phaser(unit *u, inst *in, const ctx *c, bool on) {
-  f32 fb = (in->b - 0.5f) * 1.7f, gi = mx_sqrt(1 - fb * fb);
+  f32 fe = (in->b - 0.5f) * 1.7f, ge = mx_sqrt(1 - fe * fe), df = (fe - u->ph.fb) * (1.0f / BLK), dg = (ge - u->ph.gi) * (1.0f / BLK);
   for (int o = 0; o < BLK; o += SUB) {
     f32 p = cycle(c->b + (double)c->db * (o + SUB), u->beats * 4);
-    u->ph.lfl += 0.3f * (0.5f + in->a * -0.5f * mx_cos(p) - u->ph.lfl); u->ph.lfr += 0.3f * (0.5f + in->a * -0.5f * mx_cos(p + 0.2f) - u->ph.lfr);
+    u->ph.lfl += 0.12f * (0.5f + in->a * -0.5f * mx_cos(p) - u->ph.lfl); u->ph.lfr += 0.12f * (0.5f + in->a * -0.5f * mx_cos(p + 0.2f) - u->ph.lfr);
     for (int ch = 0; ch < 2; ch++) {
       const f32 *x = ch ? c->r : c->l; f32 *y = ch ? c->wr : c->wl, *s = u->ph.s[ch], v = u->ph.y[ch], k = u->ph.c[ch];
       f32 t = tan_w(220 * mx_exp2(4.4f * (ch ? u->ph.lfr : u->ph.lfl))), dk = ((t - 1) / (t + 1) - k) * (1.0f / SUB); // 220 .. 4600 Hz
+      f32 fb = u->ph.fb + df * o, gi = u->ph.gi + dg * o;
       for (int i = o; i < o + SUB; i++) {
-        k += dk; v = clip2(x[i] * gi + v * fb) + DN;
+        k += dk; fb += df; gi += dg; v = clip2(x[i] * gi + v * fb) + DN;
         for (int j = 0; j < 6; j++) { f32 q = v - k * s[j]; v = k * q + s[j]; s[j] = q; }
         y[i] = v;
       }
       u->ph.y[ch] = v; u->ph.c[ch] = k;
     }
   }
-  return on;
+  u->ph.fb = fe; u->ph.gi = ge; return on;
 }
 
 static bool fx_crush(unit *u, inst *in, const ctx *c, bool on) {
@@ -253,7 +257,7 @@ static bool fx_roll(unit *u, inst *in, const ctx *c, bool on) {
   o->beats = s; o->len = fix(len); o->q = fix(x * len) - o->len; if (o->q >= 0) o->q -= o->len; o->inc = fix((double)c->db * u->ro.spb);
   int xn = XF, xo = XF; if (xn > len * 0.25) xn = (int)(len * 0.25); if (fade && xo > olen * 0.25) xo = (int)(olen * 0.25);
   i64 xf = (i64)xn << 32, xfo = (i64)xo << 32; f32 rx = 1 / (65536.0f * xn), rxo = 1 / (65536.0f * xo);
-  f32 a = 2 * in->a - 1, kl, kh; tone(in->b, 30000, &kl, &kh); u->ro.el += (double)c->db * BLK;
+  f32 a = 2 * in->a - 1, kl, kh; tone(in->b, 0.5f, 30000, &kl, &kh); u->ro.el += (double)fabs1(c->db) * BLK;
   f32 ft = a < 0 ? mx_exp2(1.6f * a * (f32)u->ro.el) : 1, dg = (ft - u->ro.fade) * (1.0f / BLK), fg = u->ro.fade, g = u->ro.gate;
   i64 shut = a > 0.02f ? fix(-len * (double)(0.85f * a)) : 1; if (!on) shut = 1;             // chopped: the last part of each repeat is silent
   f32 ll = u->ro.lpl, lr = u->ro.lpr, hl = u->ro.hpl, hr = u->ro.hpr;
@@ -299,14 +303,14 @@ typedef bool (*fx_fn)(unit *, inst *, const ctx *, bool);
 static const fx_fn fn[FX_COUNT] = { fx_echo, fx_reverb, fx_flanger, fx_phaser, fx_crush, fx_gate, fx_roll, fx_noise, fx_ring };
 
 static void fresh(unit *u, int t) { // a type starts from silence; delay lines that ended quietly need no clearing
-  if (t == FX_FLANGER) { memset(u->fl.t, 0, FLN * 8); u->fl.lfl = u->fl.lfr = 0.5f; u->fl.dl = u->fl.dr = 51; }
-  if (t == FX_PHASER) { memset(&u->ph, 0, sizeof u->ph); u->ph.lfl = u->ph.lfr = 0.5f; u->ph.c[0] = u->ph.c[1] = -0.8f; }
+  if (t == FX_FLANGER) { memset(u->fl.t, 0, FLN * 8); u->fl.fb = 0; u->fl.gi = 1; u->fl.lfl = u->fl.lfr = 0.5f; u->fl.dl = u->fl.dr = 51; }
+  if (t == FX_PHASER) { memset(&u->ph, 0, sizeof u->ph); u->ph.gi = 1; u->ph.lfl = u->ph.lfr = 0.5f; u->ph.c[0] = u->ph.c[1] = -0.8f; }
   if (t == FX_CRUSH) u->cr.cnt = 1;
   if (t == FX_GATE) { u->ga.step = -(1 << 30); u->ga.g = 1; u->ga.open = true; u->ga.d0 = u->ga.d1 = u->ga.x = 0; }
   if (t == FX_NOISE) memset(&u->no, 0, sizeof u->no);
   if (t == FX_RINGMOD) u->rm.f = 20 * mx_exp2(7.6f * u->p[1]) * (1.0f / SR);
   if (t == FX_ECHO) { u->ec.valid = u->ec.quiet = 0; u->ec.fb = 0; }
-  if (t == FX_REVERB) u->rv.quiet = 0;
+  if (t == FX_REVERB) { u->rv.quiet = 0; u->rv.out = 0; }
 }
 
 // ------------------------------------------------------------------ interface
@@ -316,7 +320,7 @@ void fx_init(void) {
   for (int k = 0; k < 2; k++) {
     unit *u = &U[k]; u->type = k ? FX_REVERB : FX_ECHO; u->p[0] = u->p[1] = u->p[2] = 0.5f; u->beats = k ? 1 : 0.5f; u->dry = 1;
     for (int j = 0; j < NL; j++) if (!(u->rv.line[j] = arena_alloc(rv_len[j] * 4u, 32))) ready = false;
-    for (int j = 0; j < 4; j++) if (!(u->rv.ap[j] = arena_alloc(ap_len[j] * 4u, 32))) ready = false;
+    for (int j = 0; j < 6; j++) if (!(u->rv.ap[j] = arena_alloc(ap_len[j] * 4u, 32))) ready = false;
     if (!(u->fl.t = arena_alloc(FLN * 8, 32))) ready = false;
   }
 }
@@ -332,10 +336,10 @@ static bool clock_to(unit *u, f32 bpm, double beat, ctx *c) { // the own beat me
   if (dl == 0) end = u->b + e;                                                    // stopped clock: go on alone
   else {
     double err = beat - u->b; if (err > 0.02 || err < -0.02) { u->b = beat; jump = true; }
-    double off = dl - e; if (off < 0) off = -off;
-    end = beat + (off < 0.5 * e || dl > 0.25 || dl < -0.25 ? e : dl);             // follows a clock that runs backwards, too
+    double off = dl - e, ch = dl - u->dl;                                           // a clock at another speed than bpm says, or backwards: follow it once it is steady
+    end = beat + ((off > 0.5 * e || off < -0.5 * e) && ch < 0.5 * e && ch > -0.5 * e ? dl : e);
   }
-  c->b = u->b; c->db = (f32)((end - u->b) * (1.0 / BLK)); c->jump = jump; u->b = end; return jump;
+  u->dl = dl; c->b = u->b; c->db = (f32)((end - u->b) * (1.0 / BLK)); c->jump = jump; u->b = end; return jump;
 }
 
 void fx_run(int k, f32 *l, f32 *r, f32 bpm, double beat) {
@@ -369,7 +373,7 @@ void fx_run(int k, f32 *l, f32 *r, f32 bpm, double beat) {
   for (int t = 0; t < FX_COUNT; t++) {
     inst *in = &u->in[t]; bool me = t == cur, run = me && on, tail = t <= FX_REVERB; f32 gt;
     if (!in->act) { if (!run) continue; in->act = true; in->kill = false; in->g = in->send = 0; in->a = u->p[1]; in->b = u->p[2]; fresh(u, t); }
-    if (me) { in->a += 0.35f * (u->p[1] - in->a); in->b += 0.35f * (u->p[2] - in->b); in->wet = tail ? w * (2 - w) : t <= FX_PHASER ? 0.5f * w : t == FX_NOISE ? w * w : w; in->kill = false; }
+    if (me) { in->a += 0.2f * (u->p[1] - in->a); in->b += 0.2f * (u->p[2] - in->b); in->wet = tail ? w * (2 - w) : t <= FX_PHASER ? 0.5f * w : t == FX_NOISE ? w * w : w; in->kill = false; }
     if (t == FX_NOISE && me && fresh_on) u->no.t = 0;
     gt = in->kill ? 0 : run || tail ? in->wet : t == FX_NOISE && in->g > 1e-4f ? in->g * 0.8f : 0;
     memset(wl, 0, sizeof wl); memset(wr, 0, sizeof wr);

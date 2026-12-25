@@ -117,17 +117,17 @@ static void tempo(void) { // 20 tempos, 6 minutes each
 }
 static void rhythm(int rounds, u32 seed) { rng = seed; // every style at its usual tempos, with swing, sparse intro, break; 100 s each
   static const struct { int style; double lo, hi; } R[NSTYLE] = { { HOUSE, 118, 130 }, { BREAK, 100, 140 }, { DNB, 165, 178 }, { HIPHOP, 78, 100 }, { TRANCE, 128, 145 }, { ROCK, 90, 150 }, { TWOSTEP, 128, 136 }, { DEMBOW, 88, 102 }, { HALFTIME, 136, 150 } };
-  int all[5] = {0}, n = 0; double worst = 0;
+  int all[5] = {0}, n = 0; double worst = 0, wh = 0;
   int tally[5][2] = {{0}}, sty[NSTYLE] = {0};
   for (int round = 0; round < rounds; round++) for (int c = 0; c < 5; c++) for (int y = 0; y < NSTYLE; y++) {
     double b = R[y].lo + (R[y].hi - R[y].lo) * (0.5 + 0.5 * (double)nz());
     spec s = { .style = y, .bpm = floor(b * 100) / 100, .start = 0.7 + 0.6 * (double)nz(), .key = c == 3 ? -1 : (int)(mx_rand(&rng) % 24), .prog = y % 3, .drums = 0.8f, .chords = 1, .secs = 100, .swing = c == 1 ? 0.6f : 0, .intro = c == 2 ? 48 : 0, .brk = c == 2 ? 32 : 0, .human = c == 4 ? 0.01 : 0 };
     static const char *const cn[5] = { "straight", "swing", "sparse+break", "drums only", "human" }; char l[64]; snprintf(l, sizeof l, "%.9s %.12s", sname[y], cn[c]);
-    res r = run(make(&s)); verdict v = judge(&s, &r, false, l); if (!v.bar || getenv("ALL")) judge(&s, &r, true, l); n++; tally[c][0]++; tally[c][1] += v.tempo; sty[y] += v.tempo; all[0] += v.tempo; all[1] += v.octave; all[2] += v.phase; all[3] += v.bar; if (v.tempo && v.drift > worst) worst = v.drift;
+    res r = run(make(&s)); verdict v = judge(&s, &r, false, l); if (!v.bar || getenv("ALL")) judge(&s, &r, true, l); n++; tally[c][0]++; tally[c][1] += v.tempo; sty[y] += v.tempo; all[0] += v.tempo; all[1] += v.octave; all[2] += v.phase; all[3] += v.bar; if (v.tempo) { double e = v.drift * s.secs / 360, *w = c == 4 ? &wh : &worst; if (e > *w) *w = e; }
   }
   for (int c = 0; c < 5; c++) printf("%s %d/%d  ", ((const char *[]){ "straight", "swing", "sparse+break", "drums only", "human" })[c], tally[c][1], tally[c][0]);
   for (int y = 0; y < NSTYLE; y++) printf("%s%s %d/%d", y ? ", " : "\n", sname[y], sty[y], rounds * 5);
-  printf("\nRHYTHM, only tracks with an error are listed: right %d/%d, octave errors %d, beat phase %d, bar start %d, worst drift %.2f ms per 6 min (from 100 s tracks)\n", all[0], n, all[1], all[2], all[3], worst);
+  printf("\nRHYTHM, only tracks with an error are listed: right %d/%d, octave errors %d, beat phase %d, bar start %d, worst drift inside the 100 s track %.2f ms, with +-10 ms human timing %.2f ms\n", all[0], n, all[1], all[2], all[3], worst, wh);
   need(all[0] >= n * 8 / 10, "rhythm tempo"); need(all[2] >= n * 3 / 4, "rhythm phase");
 }
 static const char *kname(int k) { static char b[2][8]; static int i; static const char *const N[12] = { "C","Db","D","Eb","E","F","F#","G","Ab","A","Bb","B" }; if (k > 23) return "?"; i ^= 1; snprintf(b[i], 8, "%s%s", N[k % 12], k > 11 ? "m" : ""); return b[i]; }

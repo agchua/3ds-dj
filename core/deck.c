@@ -15,10 +15,10 @@
 
 typedef struct {
   track_t *t; trk_cache *c; u32 gen; bool loaded;
-  i64 pos, rd, a, b, ghost, oa, ob, mute_to;
+  i64 pos, rd, a, b, ghost, ga, gb, oa, ob, mute_to; // ghost wraps in ga..gb; oa..ob = the loop to restore after a roll
   int pre;                                   // rd already jumped ahead over the loop seam: rd = pos + pre * (b - a)
-  bool playing, on, touched, glide, synced, keylock, quant, slip, rev, censor, preview, stalled, align, muted, wasmute;
-  bool loop, have_loop, in_set, ghost_on, rolling, oloop, kl;
+  bool playing, on, touched, glide, synced, keylock, quant, slip, rev, censor, preview, stalled, align, muted;
+  bool loop, have_loop, in_set, ghost_on, gwrap, rolling, oloop, kl;
   f32 loop_beats, obeats, speed, sp, bend, bend_t, corr, v, s1, scr, m, brake, spinup, rate, shift, pitch;
   f32 fg, dfg, gv, gt, last[2], level, peak;
   int set; double cue;
@@ -34,6 +34,7 @@ static u32 now;                               // frames rendered by deck 0
 static struct { f32 bpm; double beat; int deck; bool moving; } M = {0, 0, -1, false};
 
 static f32 fabs_(f32 x) { return x < 0 ? -x : x; }
+static f32 copy_sign(f32 x, f32 s) { return s < 0 ? -x : x; }
 static double dfloor(double x) { double r; if (!(x > -4e15 && x < 4e15)) return 0; r = (double)(i64)x; return r > x ? r - 1 : r; }
 static double dround(double x) { return dfloor(x + .5); }
 static double dclamp(double x, double a, double b) { return x < a ? a : x > b ? b : x; }
@@ -47,7 +48,8 @@ static double beat_at(const deck_t *d, i64 p) { return d->t ? (fr(p) - d->t->bea
 static double at_beat(const deck_t *d, double b) { return d->t->beat0 + b * fpb(d); }
 static double snap(const deck_t *d, i64 p) { return d->quant && grid(d) ? at_beat(d, dround(beat_at(d, p))) : fr(p); }
 static u32 track_end(const deck_t *d) {
-  const track_t *t = d->t; u32 e = t->state == TRK_ERROR ? t->blocks_ready * BLK : t->frames;
+  const track_t *t = d->t; u32 ready = t->blocks_ready * BLK, e = t->state == TRK_ERROR ? ready : t->frames;
+  if (t->state == TRK_LOADING) { if (!e) e = ~0u; else if (e < ready) e = ready; }
   return e > 1000000000u ? 1000000000u : e;
 }
 
@@ -74,19 +76,18 @@ static void read_voice(deck_t *d, i64 p, i64 st, i64 ds, int n, int set, f32 *l,
   static i16 src[2 * 440]; const f32 k = 1.f / 536870912.f;
   i64 e = st + ds * n, mn = st < e ? st : e, mx = st < e ? e : st;
   i32 lo = in(p + (mn < 0 ? mn * n : 0)) - 8, cnt = in(p + (mx > 0 ? mx * n : 0)) + 10 - lo;
-  trk_fetch(d->t, d->c, lo, cnt, src);
+  trk_fetch(d->t, d->c, lo, cnt, src); p -= (i64)(lo + (set ? 7 : 3)) * (1ll << 32);
   if (set == 0) {
-    const i16 *base = src - 2 * (lo + 3);
     for (int i = 0; i < n; i++) {
-      u32 f = (u32)p; const i16 *h = K0 + 8 * ((f >> 23) + (f >> 22 & 1)), *s = base + 2 * in(p); i32 x, y;
+      u32 f = (u32)p; const i16 *h = K0 + 8 * ((f >> 23) + (f >> 22 & 1)), *s = src + 2 * in(p); i32 x, y;
       x = s[0] * h[0]; y = s[1] * h[0]; x += s[2] * h[1]; y += s[3] * h[1]; x += s[4] * h[2]; y += s[5] * h[2]; x += s[6] * h[3]; y += s[7] * h[3];
       x += s[8] * h[4]; y += s[9] * h[4]; x += s[10] * h[5]; y += s[11] * h[5]; x += s[12] * h[6]; y += s[13] * h[6]; x += s[14] * h[7]; y += s[15] * h[7];
       l[i] = (f32)x * k; r[i] = (f32)y * k; p += st; st += ds;
     }
   } else {
-    const i16 *base = src - 2 * (lo + 7), *tab = K1 + (set - 1) * 257 * 16;
+    const i16 *tab = K1 + (set - 1) * 257 * 16;
     for (int i = 0; i < n; i++) {
-      u32 f = (u32)p; const i16 *h = tab + 16 * ((f >> 24) + (f >> 23 & 1)), *s = base + 2 * in(p); i32 x = 0, y = 0;
+      u32 f = (u32)p; const i16 *h = tab + 16 * ((f >> 24) + (f >> 23 & 1)), *s = src + 2 * in(p); i32 x = 0, y = 0;
       for (int j = 0; j < 16; j += 2) { x += s[2 * j] * h[j]; y += s[2 * j + 1] * h[j]; x += s[2 * j + 2] * h[j + 1]; y += s[2 * j + 3] * h[j + 1]; }
       l[i] = (f32)x * k; r[i] = (f32)y * k; p += st; st += ds;
     }
@@ -118,12 +119,12 @@ static void halt(deck_t *d) { voice_off(d); d->playing = d->glide = d->preview =
 
 // ------------------------------------------------------------------ slip: a ghost playhead goes on while loops, scratches and reverse happen
 static bool slipping(const deck_t *d) { return d->rolling || d->censor || (d->slip && (d->loop || d->touched || d->glide || d->rev)); }
-static void ghost_begin(deck_t *d) { if (!d->ghost_on) { d->ghost_on = true; d->ghost = d->pos; d->oloop = d->loop && !d->slip; d->oa = d->a; d->ob = d->b; d->obeats = d->loop_beats; } }
+static void ghost_begin(deck_t *d) { if (!d->ghost_on) { d->ghost_on = true; d->ghost = d->pos; d->gwrap = d->loop && !d->slip; d->ga = d->a; d->gb = d->b; } }
 static void ghost_check(deck_t *d) {
   if (slipping(d)) { ghost_begin(d); return; }
   if (d->ghost_on) { d->ghost_on = false; go(d, fr(d->ghost), false); }
 }
-static void put(deck_t *d, double to, bool preroll) { go(d, to, preroll); if (d->ghost_on) d->ghost = d->pos; }
+static void put(deck_t *d, double to, bool preroll) { go(d, to, preroll); if (d->ghost_on) { d->ghost = d->pos; d->ghost_on = slipping(d); if (d->pos >= d->gb) d->gwrap = false; } }
 
 // ------------------------------------------------------------------ loops
 static double loop_min(const deck_t *d) { double m = fpb(d) / 32; return m < 128 ? 128 : m; }
@@ -192,7 +193,7 @@ static double search(deck_t *d, int lo, int hi, bool back) {
 }
 static void scan(deck_t *d, i32 upto) {       // find attacks, 64 frames at a time
   i32 p = in(d->pos);
-  if (!d->on_ok || p < d->sc0 || p > d->sc) { d->sc = d->sc0 = p - 1024; d->on_n = 0; d->on_avg = -1; d->on_ok = true; d->last_on = d->aimed = INT32_MIN / 2; }
+  if (!d->on_ok || p < d->sc0 || p > d->sc) { d->sc = d->sc0 = p - 1024; d->on_n = 0; d->on_avg = -1; d->on_ok = true; d->last_on = d->aimed = -1000000; }
   for (int g = 0; g < 24 && d->sc < upto; g++, d->sc += 64) {
     int c[8], mx = 0, e = 0; i16 *s = sbuf; trk_fetch(d->t, d->c, d->sc - 1, 65, s);
     for (int j = 0, k = 1; j < 8; j++) { int z = 0; for (int i = 0; i < 8; i++, k++) { int m = mono(s + 2 * k), h = m - mono(s + 2 * k - 2); z += (m < 0 ? -m : m) + 2 * (h < 0 ? -h : h); } c[j] = z; e += z; if (z > mx) mx = z; }
@@ -238,13 +239,14 @@ static void keylock(deck_t *d, f32 v) {       // decide on a splice before this 
 static double wrap1(double x, double q) { return x - q * dround(x / q); }
 static bool clock_ok(const deck_t *d) { return grid(d) && M.bpm >= 20 && M.bpm <= 500 && M.deck != (int)(d - D); }
 static void choose_mul(deck_t *d) {           // half or double tempo, whichever is nearest; keeps its choice near the border
-  f32 r = M.bpm / d->t->bpm, h = d->mul == 0 ? 1.f : .93f, x = 1.4142f;
-  if (d->mul == 1 ? r > x * h : r > x * 1.07f) d->mul = 1; else if (d->mul == -1 ? r < h / 0.93f / x * 1.07f : r < 1 / (x * 1.07f)) d->mul = -1; else d->mul = 0;
+  f32 r = M.bpm / d->t->bpm;
+  d->mul = r > (d->mul == 1 ? 1.40f : 1.43f) ? 1 : r < (d->mul == -1 ? .714f : .70f) ? -1 : 0;
 }
 static f32 matched(const deck_t *d) { return mx_clamp(M.bpm / (d->t->bpm * (d->mul > 0 ? 2.f : d->mul < 0 ? .5f : 1.f)), .25f, 4.f); }
+static double period(const deck_t *d, double q) { double k = d->mul > 0 ? 2 : 1; return (q * k > 1 ? 1 : q * k) / k * fpb(d); }
 static double phase_err(const deck_t *d, double q) { // track frames the deck is ahead of the master
-  double b = beat_at(d, d->pos), k = d->mul > 0 ? 2 : 1;
-  return wrap1(b * k - M.beat * (d->mul < 0 ? 2 : 1), q * k > 1 ? 1 : q * k) * fpb(d) / k;
+  double k = d->mul > 0 ? 2 : 1, F = fpb(d);
+  return wrap1(beat_at(d, d->pos) * k - M.beat * (d->mul < 0 ? 2 : 1), period(d, q) * k / F) * F / k;
 }
 static void block_sync(deck_t *d) {
   bool ok = clock_ok(d); f32 want = 0;
@@ -268,8 +270,8 @@ static void block_sync(deck_t *d) {
       f32 e = (f32)phase_err(d, q);
       if (d->bend_t != 0 || fabs_(d->bend) > 1e-4f) { d->pofs = e; d->estable = 0; }      // a nudge by hand is kept
       else {
-        f32 x = (f32)wrap1((double)(e - d->pofs), q * fpb(d));
-        d->estable = fabs_(e - d->eprev) < 100 ? d->estable + 1 : 0;
+        f32 x = (f32)wrap1((double)(e - d->pofs), period(d, q));
+        d->estable = fabs_((f32)wrap1((double)(e - d->eprev), period(d, q))) < 100 ? d->estable + 1 : 0;
         if (d->estable > 5 && fabs_(x) > .02f * SR && d->quant && !d->cool && !d->ghost_on) {
           double to = fr(d->pos) - (double)x; f32 po = d->pofs;
           if (d->loop) { double l = fr(d->b - d->a); if (to < fr(d->a)) to += l; else if (to >= fr(d->b)) to -= l; }
@@ -291,7 +293,7 @@ static void step(deck_t *d, f32 *L, f32 *R) {
   d->bend += (d->bend_t - d->bend) * .06f; if (fabs_(d->bend_t - d->bend) < 1e-5f) d->bend = d->bend_t;
   if (d->playing) d->m = d->spinup > 0 ? d->m + SUB / (d->spinup * SR) : 1; else d->m = d->brake > 0 ? d->m - SUB / (d->brake * SR) : 0;
   d->m = mx_clamp(d->m, 0, 1);
-  f32 fwd = mx_clamp((d->sp * (1 + d->corr) + d->bend) * d->m, -VMAX, VMAX), fre = d->rev != d->censor ? -fwd : fwd, v0 = d->v, v = fre;
+  f32 fwd = mx_clamp((d->sp * (1 + d->corr) + d->bend) * d->m, 0, VMAX), fre = d->rev != d->censor ? -fwd : fwd, v0 = d->v, v = fre;
   if (d->touched) { d->s1 += (d->scr - d->s1) * .12f; v = v0 + (d->s1 - v0) * .12f; if (fabs_(v) < 1e-6f) v = 0; }
   else if (d->glide) { v = v0 + (fre - v0) * .035f; if (fabs_(fre - v) < .002f) { d->glide = false; v = fre; ghost_check(d); } }
   // may it move, may it sound
@@ -299,8 +301,7 @@ static void step(deck_t *d, f32 *L, f32 *R) {
   if (move && t->state == TRK_LOADING) {      // wait at the loaded edge
     i64 edge = (i64)t->blocks_ready * BLK << 32, need = d->pos + (v > 0 ? qf(v * (SUB + FADE)) : 0) + ((i64)1700 << 32);
     if (d->loop && d->pos < d->b && need > d->b + ((i64)1700 << 32)) need = d->b + ((i64)1700 << 32);
-    if (need > end && end > 0 && edge >= end) need = edge;
-    d->stalled = v >= 0 && need + (d->stalled ? (i64)(SR / 4) << 32 : 0) > edge;
+    d->stalled = edge < end && v >= 0 && need + (d->stalled ? (i64)(SR / 4) << 32 : 0) > edge;
   } else d->stalled = false;
   if (d->stalled) move = false;
   if (move && !d->touched && !d->loop && !d->ghost_on) {
@@ -314,15 +315,15 @@ static void step(deck_t *d, f32 *L, f32 *R) {
   f32 g1 = mx_clamp(fabs_(v) * 16, 0, 1), av = fabs_(v);
   d->gt += (mx_clamp(t->gain > 0 ? t->gain : 1, .1f, 4) - d->gt) * .01f; g1 *= d->gt;
   bool kl = d->keylock && !d->touched && !d->glide && d->m >= 1 && av > .3f && av < 2.6f;
-  if (on && !was) { d->on = true; d->fg = 0; d->dfg = 1.f / 64; d->rd = d->pos; d->pre = 0; d->rate = v0 = v; d->gv = g1; d->kl = false; }
-  if (on && was && !d->touched && !d->glide && v0 * v < 0 && fabs_(v0) > .05f) { jump(d, d->pos, FADE); d->pre = 0; d->rate = v0 = v; d->gv = g1; d->kl = false; }
+  if (on && !was) { d->on = true; d->fg = 0; d->dfg = 1.f / 64; d->rd = d->pos; d->pre = 0; d->rate = kl ? copy_sign(d->pitch, v) : v; v0 = v; d->gv = g1; d->kl = kl; }
+  if (on && was && !d->touched && !d->glide && v0 * v < 0 && fabs_(v0) > .05f) { jump(d, d->pos, FADE); d->pre = 0; d->rate = kl ? copy_sign(d->pitch, v) : v; v0 = v; d->gv = g1; d->kl = kl; }
   if (d->kl && !kl) { jump(d, d->pos + d->pre * (d->b - d->a), FADE); d->rate = v0; }
   d->kl = kl;
   if (on) { loop_seam(d, v); if (kl && !d->pre) keylock(d, v); }
   // sound and movement
   i64 s0 = qf(v0), ds = (qf(v) - s0) / SUB, before = d->pos, adv = s0 * SUB + ds * (SUB * (SUB - 1) / 2);
   if (on) {
-    f32 rate = kl ? v < 0 ? -d->pitch : d->pitch : v; i64 r0 = kl ? qf(d->rate) : s0, dr = kl ? (qf(rate) - r0) / SUB : ds;
+    f32 rate = kl ? copy_sign(d->pitch, v) : v; i64 r0 = kl ? qf(d->rate) : s0, dr = kl ? (qf(rate) - r0) / SUB : ds;
     int set = pick_set(fabs_(rate) > fabs_(d->rate) ? rate : d->rate, d->set); f32 g = d->fg * d->gv;
     read_voice(d, d->rd, r0, dr, SUB, set, l, r);
     if (set != d->set) { // blend into the new filter
@@ -336,10 +337,10 @@ static void step(deck_t *d, f32 *L, f32 *R) {
     d->rd += kl ? r0 * SUB + dr * (SUB * (SUB - 1) / 2) : adv; d->rate = rate;
   }
   d->pos += adv; d->v = v; if (!on) d->rd = d->pos;
-  if (d->pos < (i64)LOW << 32) { d->pos = d->rd = (i64)LOW << 32; d->pre = 0; }
+  if (d->pos < qd(LOW)) { d->pos = d->rd = qd(LOW); d->pre = 0; }
   if (!d->loop && d->pos > end + ((i64)2048 << 32)) { d->pos = d->rd = end + ((i64)2048 << 32); d->pre = 0; }
   loop_wrap(d, before);
-  if (d->ghost_on) { d->ghost += qf(fwd) * SUB; if (d->oloop) while (d->ghost >= d->ob) d->ghost -= d->ob - d->oa; if (d->ghost > end) d->ghost = end; }
+  if (d->ghost_on) { d->ghost += qf(fwd) * SUB; if (d->gwrap) while (d->ghost >= d->gb) d->ghost -= d->gb - d->ga; if (d->ghost > end) d->ghost = end; }
 tail:
   if (!on || !move) for (int i = 0; i < SUB; i++) L[i] = R[i] = 0;
   if (d->tn > 0) {
@@ -456,7 +457,7 @@ void deck_cmd(int i, int op, int b, f32 f) {
     else if (d->in_set) {
       double len = here - fr(d->a); f32 n = 0; if (len <= 0) break;
       if (d->quant && grid(d)) { n = (f32)dround(len / F); if (n < 1) for (n = 1; n > 1.f / 32 && (double)n * F > len * 1.4; n *= .5f); if (n > 64) n = 64; len = (double)n * F; }
-      ghost_check(d); set_loop(d, fr(d->a), len, n); ghost_check(d);
+      set_loop(d, fr(d->a), len, n); ghost_check(d);
     } else if (d->have_loop) { double a = fr(d->a); f32 n = d->loop_beats; put(d, a, true); d->loop = true; d->loop_beats = n; ghost_check(d); }
     break;
   case C_LOOP_BEATS:
@@ -481,7 +482,7 @@ void deck_cmd(int i, int op, int b, f32 f) {
     } else if (d->rolling) {
       unpre(d); d->rolling = false; d->loop = d->have_loop = d->oloop; d->a = d->oa; d->b = d->ob; d->loop_beats = d->obeats;
       if (d->loop && d->ghost >= d->b) d->loop = false;
-      if (d->slip && d->loop) d->pos = d->rd = d->ghost, d->ghost_on = true; else { d->ghost_on = false; go(d, fr(d->ghost), false); ghost_check(d); }
+      d->ghost_on = false; go(d, fr(d->ghost), false); ghost_check(d);
     }
     break;
   case C_REVERSE: d->rev = b != 0; ghost_check(d); break;
@@ -503,7 +504,7 @@ void deck_render(int i, f32 *l, f32 *r) {
   if (sync_track(i)) { block_sync(d); for (int k = 0; k < BLK; k += SUB) step(d, l + k, r + k); }
   else for (int k = 0; k < BLK; k++) {        // no track: only what is left of the last one
     l[k] = r[k] = 0;
-    if (d->tn > 0) { l[k] = d->tail[0][d->tp]; r[k] = d->tail[1][d->tp]; d->tail[0][d->tp] = d->tail[1][d->tp] = 0; d->tp = (d->tp + 1) & (TAILN - 1); d->tn--; if (d->tn == 0) d->tp = (d->tp + SUB - 1) & ~(SUB - 1) & (TAILN - 1); }
+    if (d->tn > 0) { l[k] = d->tail[0][d->tp]; r[k] = d->tail[1][d->tp]; d->tail[0][d->tp] = d->tail[1][d->tp] = 0; d->tp = (d->tp + 1) & (TAILN - 1); d->tn--; }
   }
   for (int k = 0; k < BLK; k += 4) { f32 a = fabs_(l[k]), b = fabs_(r[k]); if (b > a) a = b; sum += a; if (a > pk) pk = a; }
   d->level += (sum * (4.f / BLK) - d->level) * .15f; d->peak = pk > d->peak ? pk : d->peak * .96f;

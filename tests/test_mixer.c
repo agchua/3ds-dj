@@ -35,6 +35,7 @@ static double click(int ch, int p, int kind) { // kind 0: knob jumps 0<->1 every
   }
   return db(pk / .5);
 }
+#define LA_ 64 // delay of mix_end
 static void send(int ch) { mix_begin(); mix_add(ch, L, Rr); }
 
 // one block of the whole chain for a 200 Hz tone on deck A; returns the loudest click (above 5 kHz) on output side c, relative to the tone
@@ -145,6 +146,13 @@ int main(void) {
   }
   int rec = 0; for (; rec < 1000; rec++) { memset(L, 0, sizeof L); memset(Rr, 0, sizeof Rr); send(CH_FX0); mix_end(O, OUT_STEREO, NULL, NULL); mix_peaks(&pl, &pr, &lg); if (lg == 1) break; }
   check("limiter back to exactly 1 after, seconds", rec * (double)BLK / SR, .1, 2);
+  int over = 0, quietdiff = 0, rests = 0; mix_init(); // random bursts from -40 to +120 dB with random lengths and lone samples: never above the ceiling
+  for (int b = 0, left = 0; b < 6000; b++) {
+    static double amp; for (int i = 0; i < BLK; i++) { if (left-- <= 0) { left = (int)(fabs(rnd()) * fabs(rnd()) * 3000); amp = pow(10, rnd() * 4 + 2); if (rnd() < 0 || b % 400 > 200) amp = .01; } L[i] = (f32)(amp * rnd()); Rr[i] = (f32)(amp * .7 * rnd()); }
+    send(CH_FX0); mix_end(O, OUT_STEREO, NULL, NULL); for (int i = 0; i < BLK * 2; i++) over += abs(O[i]) > 32701;
+    mix_peaks(&pl, &pr, &lg); rests += lg == 1; if (lg == 1) for (int i = LA_; i < BLK; i++) quietdiff += abs(O[2 * i] - (int)lrint((double)L[i - LA_] * 32768)) > 1;
+  }
+  check("limiter, random bursts up to +120 dB: samples over the ceiling", over, 0, 0); check("  blocks at rest in between", rests, 500, 5500); check("  samples changed while it rests", quietdiff, 0, 0);
   mix_init(); for (int b = 0; b < 20; b++) { sine(500, .5, b * BLK); if (b == 5) L[7] = NAN; if (b == 7) Rr[9] = INFINITY; mix_strip(CH_A, L, Rr); f32 *a, *c; mix_begin(); mix_add(CH_A, L, Rr); mix_bus(&a, &c); if (b == 9) a[3] = NAN; mix_end(O, OUT_STEREO, NULL, NULL); }
   pk = 0; for (int i = 0; i < BLK; i++) pk = fmax(pk, abs(O[i * 2])); check("works again after NaN and infinity, peak", pk, 11000, 12200); // .5 * -3 dB crossfader = 11585
   // ---- output modes. A = 500 Hz (cued, fader down), B = 0.3 constant

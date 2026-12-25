@@ -64,10 +64,10 @@ static void set_rate(voice *v, f32 semis) {
   v->rate = r; v->inc = (u32)r; v->incf = (u32)((r - v->inc) * 4294967040.0f);
   i32 left = (i32)((f32)(v->len - v->pos) / r) - 2; v->left = left > 1 ? left : 1;
 }
-static void pad_hit(int pad, f32 vel, int at) {
+static void pad_hit(int pad, f32 vel, int at, bool toggle) {
   pad_t *p = &pads[pad]; voice *v = NULL, *old = NULL; int n = 0;
   if (p->buf < 0) return;
-  if (p->mode == LOOP) for (int i = 0; i < NVOICE; i++) if (live(&vs[i]) && vs[i].loop && vs[i].pad == pad) { stop_pad(pad, at); return; }
+  if (p->mode == LOOP && toggle) for (int i = 0; i < NVOICE; i++) if (live(&vs[i]) && vs[i].loop && vs[i].pad == pad) { stop_pad(pad, at); return; }
   stop_pad(pad, at);
   if (p->choke) for (int i = 0; i < NPAD; i++) if (pads[i].choke == p->choke) stop_pad(i, at);
   for (int i = 0; i < NVOICE; i++) {
@@ -83,8 +83,8 @@ static void pad_hit(int pad, f32 vel, int at) {
 }
 void smp_pad(int pad, f32 vel, int offset) {
   if ((u32)pad >= NPAD) return;
-  offset = mx_iclamp(offset, 0, BLK - 1);
-  if (vel > 0) pad_hit(pad, vel > 1 ? 1 : vel, offset); else if (pads[pad].mode == GATE) stop_pad(pad, offset);
+  bool seq = offset >= SMP_SEQ; offset = mx_iclamp(seq ? offset - SMP_SEQ : offset, 0, BLK - 1);
+  if (vel > 0) pad_hit(pad, vel > 1 ? 1 : vel, offset, !seq); else if (pads[pad].mode == GATE) stop_pad(pad, offset);
 }
 static void release(voice *v) { v->rel = 1; v->ramp = v->loop ? REL : (int)umin(REL, v->left); v->denv = -v->env / v->ramp; }
 
@@ -98,7 +98,7 @@ static void play(voice *v, f32 *l, f32 *r, int n, f32 a, f32 b, f32 da, f32 db) 
     if (pos >= v->len) {
       if (!v->loop) return;
       v->pos -= v->len;                                                            // wrap: hide the step under a 1 ms decay, the loop keeps its exact length
-      const i16 *e = v->x + (i32)(v->len - 1) * st, *s = v->x + (i32)v->pos * st;
+      const i16 *e = v->x + (i32)(v->len - 1) * st, *s = v->x;
       v->dl += mx_iclamp(2 * e[0] - e[-st], -32768, 32767) - s[0]; v->dr += mx_iclamp(2 * e[c1] - e[c1 - st], -32768, 32767) - s[c1];
       continue;
     }
@@ -106,9 +106,9 @@ static void play(voice *v, f32 *l, f32 *r, int n, f32 a, f32 b, f32 da, f32 db) 
       m = (int)umin(n, v->len - pos); v->pos += m;
       if (c1) for (int i = 0; i < m; i++, x += st) { l[i] += x[0] * a; r[i] += x[1] * b; a += da; b += db; }
       else for (int i = 0; i < m; i++, x += st) { f32 s = x[0]; l[i] += s * a; r[i] += s * b; a += da; b += db; }
-    } else if (pos == v->len - 1) {                                                // between the last frame and the first (loop) or silence
-      f32 t = (frac >> 8) * (1 / 16777216.0f); const i16 *y = v->x; int k = v->loop;
-      l[0] += (x[0] + (k * y[0] - x[0]) * t) * a; r[0] += (x[c1] + (k * y[c1] - x[c1]) * t) * b; a += da; b += db; m = 1;
+    } else if (pos == v->len - 1) {                                                // past the last frame: straight on (loop, the wrap corrects it) or to silence
+      f32 t = (frac >> 8) * (1 / 16777216.0f); const i16 *y = x - st; int k = v->loop;
+      l[0] += (x[0] + (k ? x[0] - y[0] : -x[0]) * t) * a; r[0] += (x[c1] + (k ? x[c1] - y[c1] : -x[c1]) * t) * b; a += da; b += db; m = 1;
       v->frac = frac + incf; v->pos += inc + (v->frac < frac);
     } else {
       const u32 last = v->len - 1;

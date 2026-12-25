@@ -138,15 +138,15 @@ static void build_tables(void) {
   for (int i = 0; i < 16; i++) for (int k = 0, s = 6 - quad_len[i]; k < 1 << s; k++) quad[(quad_code[i] << s) + k] = (u8)(quad_len[i] << 4 | i);
   double c = 1; for (int i = 1; i < 8207; i++) { for (int k = 0; k < 5; k++) c -= (c * c * c - i) / (3 * c * c); p43[i] = (f32)(i * c); }
   for (int i = 0; i < 16; i++) s43[2 * i] = p43[i], s43[2 * i + 1] = -p43[i];
-  static const f32 ci[8] = {-.6f, -.535f, -.33f, -.185f, -.095f, -.041f, -.0142f, -.0037f};
-  for (int i = 0; i < 8; i++) { double x = (double)(i32)((double)ci[i] * 10000 - .5) / 10000, s = d_sqrt(1 + x * x); al_cs[i] = (f32)(1 / s); al_ca[i] = (f32)(x / s); }
+  static const double ci[8] = {-.6, -.535, -.33, -.185, -.095, -.041, -.0142, -.0037};
+  for (int i = 0; i < 8; i++) { double x = ci[i], s = d_sqrt(1 + x * x); al_cs[i] = (f32)(1 / s); al_ca[i] = (f32)(x / s); }
   for (int i = 0; i < 7; i++) { double s = d_sin(i * PI / 12), k = d_cos(i * PI / 12); is_l[i] = (f32)(s / (s + k)); }
   for (int i = 0; i < 36; i++) {
-    double n = d_sin(PI / 36 * (i + .5)), s = d_sin(PI / 12 * (i % 6 + (i / 6 % 2 ? 6.5 : .5))); // s: rising in 6..11 after shift, falling in 24..29
+    double n = d_sin(PI / 36 * (i + .5));
     if (i < 12) win_s[i] = (f32)d_sin(PI / 12 * (i + .5));
     win_l[0][i] = (f32)n;
     win_l[1][i] = (f32)(i < 18 ? n : i < 24 ? 1 : i < 30 ? d_sin(PI / 12 * (i - 18 + .5)) : 0);
-    win_l[3][i] = (f32)(i < 6 ? 0 : i < 12 ? d_sin(PI / 12 * (i - 6 + .5)) : i < 18 ? 1 : n); (void)s;
+    win_l[3][i] = (f32)(i < 6 ? 0 : i < 12 ? d_sin(PI / 12 * (i - 6 + .5)) : i < 18 ? 1 : n);
   }
   for (int n = 0; n < 9; n++) { double a = PI * (4 * n + 1) / 72, b = PI * n / 18; pre9[2 * n] = (f32)d_cos(a); pre9[2 * n + 1] = (f32)d_sin(a); post9[2 * n] = (f32)d_cos(b); post9[2 * n + 1] = (f32)d_sin(b); }
   for (int n = 0; n < 3; n++) { double a = PI * (4 * n + 1) / 24, b = PI * n / 6; pre3[2 * n] = (f32)d_cos(a); pre3[2 * n + 1] = (f32)d_sin(a); post3[2 * n] = (f32)d_cos(b); post3[2 * n + 1] = (f32)d_sin(b); }
@@ -259,7 +259,7 @@ static void spectrum(const hdr *h, gran *g, const u8 *buf, u32 pos, u32 end, f32
   #define NEXT_BAND() while (i >= be) { b++; be = g->end[b]; gain = g->gain[b]; }
   for (int r = 0; r < 3; r++) {
     int n = e[r], t = g->tab[r], lin = tab_lin[t];
-    if (tab_src[t] < 0) { for (; i < n; i++) xr[i] = 0; if (i < 576) NEXT_BAND(); continue; }
+    if (tab_src[t] < 0) { for (; i < n; i++) xr[i] = 0; continue; }
     const u16 *root = huff + huff_root[tab_src[t]];
     while (i < n && pos < end) {
       NEXT_BAND();
@@ -454,11 +454,11 @@ int mp3_decode(void *st, const u8 *p, int len, i16 *pcm, mp3_info *info) {
   for (int gr = 0; gr < ng; gr++) {
     gran *g = s->g[gr];
     for (int c = 0; c < h.nch; c++) {
-      if (!ok || pos >= total) { g[c].nz = 0; g[c].bt = g[c].mixed = 0; g[c].nlong = 22; memset(s->xr[c], 0, sizeof s->xr[c]); continue; }
+      if (!ok) { g[c].nz = 0; g[c].bt = g[c].mixed = 0; g[c].nlong = 22; memset(s->xr[c], 0, sizeof s->xr[c]); continue; }
       u32 end = pos + g[c].part23; if (end > total) end = total;
       spectrum(&h, &g[c], s->res, scale_factors(s, &h, &g[c], c, gr, scfsi[c], s->res, pos), end, s->xr[c]); pos = end;
     }
-    if (ok && h.nch == 2 && h.mode_ext && g[1].nband) stereo(s, &h, &g[0], &g[1]);
+    if (ok && h.nch == 2 && h.mode_ext) stereo(s, &h, &g[0], &g[1]);
     for (int c = 0; c < h.nch; c++) {
       if (g[c].bt == 2) reorder(&g[c], s->xr[c], s->tmp);
       hybrid(s, &g[c], c);

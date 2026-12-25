@@ -88,7 +88,7 @@ static void djt(u32 blocks, u8 mark) {
   h.bpm = 124; h.beat0 = -50; h.key = 14; h.energy = 200; h.gain = .8f; for (int i = 0; i < 8; i++) h.cue[i] = NO_CUE; h.cue[2] = 5000; sx_copy(h.title, "T", 64); sx_copy(h.artist, "A", 64);
   Fn = 0; bn(&h, 512); memset(F + Fn, mark, blocks * (4 + ADPCM_BLOCK)); Fn += blocks * (4 + ADPCM_BLOCK);
 }
-static void frame_id(const char *id, const char *txt, u32 n) { bs(id); b1(0); b1(0); b1(0); b1(n + 1); b2(0); b1(0); (void)txt; }
+static void frame_id(const char *id, const char *txt, u32 n) { bs(id); b1(0); b1(0); b1(0); b1(n + 1); b2(0); (void)txt; }
 static void mp3(int frames, int tag /*0 none, 1 v2.3 UTF-16, 2 v2.4 UTF-8, 3 v1*/, bool lame, bool junk) {
   Fn = 0;
   if (tag == 1) { static const u8 u[] = { 0xFF, 0xFE, 'c', 0, 0xE9, 0, 0x3D, 0xD8, 0x00, 0xDE }; bs("ID3"); b1(3); b2(0); b1(0); b1(0); b1(1); b1(0x20); u32 s = Fn; frame_id("APIC", 0, 40); for (int i = 0; i < 41; i++) b1(0xFF); frame_id("TIT2", 0, sizeof u); b1(1); bn(u, sizeof u); frame_id("TPE1", 0, 3); b1(0); b1(0xD6); b1('l'); b1('f'); while (Fn < s + 160) b1(0); }
@@ -188,6 +188,7 @@ static void t_cues(void) {
 }
 static void t_cancel(void) {
   char n[] = "A.djt"; u32 r = 77; int done = 0; for (int i = 0; i < 8; i++) { n[0] = (char)('A' + i); djt(900 + (u32)i * 40, (u8)n[0]); put(n, F, Fn); }
+  loader_eject(0); while (loader_poll()) {}
   watch = true; tick = now_us; w_ready = 0; double worst = 0;
   for (int i = 0; i < 3000; i++) {
     n[0] = (char)('A' + mx_rand(&r) % 8); loader_request(0, n); if (mx_rand(&r) % 4 == 0) { n[0] = (char)('A' + mx_rand(&r) % 8); loader_request(0, n); }
@@ -229,7 +230,7 @@ static void t_lib(void) {
   lib_scan("sdmc:/music", e, 20); CHECK(!strcmp(e[0].path, "sdmc:/"), "up: %s", e[0].path); n = lib_scan("sdmc:/music", e, 3); CHECK(n == 3, "max"); n = lib_scan("sdmc:/", e, 0); CHECK(n == 0, "max 0"); puts("library scan ok");
 }
 int main(void) {
-  loader_init(4 << 20); track_t *t = loader_track(0); CHECK(t->state == TRK_EMPTY && !loader_poll(), "start"); double t0 = secs();
+  loader_init(4 << 20); printf("fixed memory per deck without analysis and mp3 state: %u bytes\n", al[0].n); track_t *t = loader_track(0); CHECK(t->state == TRK_EMPTY && !loader_poll(), "start"); double t0 = secs();
   t_adpcm(); t_fetch(); t_formats(); t_cues(); t_lib(); t_long(); t_cancel(); t_resample(); t_fuzz();
   printf("%s, %d failures, %.1f s\n", bad ? "FAILED" : "PASSED", bad, secs() - t0); return bad != 0;
 }

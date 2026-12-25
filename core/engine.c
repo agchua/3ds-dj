@@ -113,8 +113,9 @@ static void ramp_add(f32 *ol, f32 *or, const f32 *l, const f32 *r, f32 *g, f32 t
   for (; i < FADE; i++) { ol[i] += l[i] * a; or[i] += r[i] * a; a += k; }
   for (; i < BLK; i++) { ol[i] += l[i] * to; or[i] += r[i] * to; }
 }
-static void fx_unit(int u, f32 *bl, f32 *br) {
-  u8 m = V.fx_assign[u], o = V.fx_assign[!u]; bool all = m & 16;
+static u8 fxuse[2];                                           // masks in use
+static void fx_unit(int u, const u8 mask[2], f32 *bl, f32 *br) {
+  u8 m = mask[u], o = mask[!u]; bool all = m & 16;
   memset(sl, 0, sizeof sl); memset(sr, 0, sizeof sr);
   for (int c = 0; c < 4; c++) ramp_add(sl, sr, cl[c], cr[c], &fxg[u][c], !all && m >> c & 1 ? mix_fader(c) : 0);
   ramp_add(sl, sr, bl, br, &fxg[u][4], all);
@@ -131,6 +132,12 @@ static void master_strip(f32 *l, f32 *r) {                   // EQ and filter of
   memcpy(wl, l, sizeof wl); memcpy(wr, r, sizeof wr); mix_strip(CH_MASTER, l, r);
   if (on != was) for (int i = 0; i < BLK; i++) { f32 t = (f32)i * (1.0f / BLK); if (!on) t = 1 - t; l[i] = wl[i] + (l[i] - wl[i]) * t; r[i] = wr[i] + (r[i] - wr[i]) * t; }
   was = on;
+}
+
+static void fx_all(f32 *bl, f32 *br) {
+  u8 mask[2]; int first = (fxuse[0] & 16) && !(fxuse[1] & 16);  // a unit on the master comes last
+  for (int u = 0; u < 2; u++) mask[u] = (fxuse[u] ^ V.fx_assign[u]) & 16 ? 0 : V.fx_assign[u]; // to or from the master: one block without input, because the order changes
+  fx_unit(first, mask, bl, br); fx_unit(!first, mask, bl, br); fxuse[0] = V.fx_assign[0]; fxuse[1] = V.fx_assign[1];
 }
 
 // ------------------------------------------------------------------ recorder (audio side) and view
@@ -177,8 +184,7 @@ static void block(i16 *lr) {
   if (M.want) for (int k = 0; k < 4 && M.w != M.r; k++) { u32 n = M.w - M.r, a = M.r & (MICN - 1); if (n > BLK) n = BLK; if (n > MICN - a) n = MICN - a; hal_dmb(); smp_mic(M.buf + a, (int)n); hal_dmb(); M.r += n; }
   smp_render(cl[CH_PADS], cr[CH_PADS]);
   mix_begin(); for (int c = 0; c < 4; c++) { mix_strip(c, cl[c], cr[c]); mix_add(c, cl[c], cr[c]); }
-  f32 *bl, *br; mix_bus(&bl, &br); int first = (V.fx_assign[0] & 16) && !(V.fx_assign[1] & 16); // the unit on the master comes last
-  fx_unit(first, bl, br); fx_unit(!first, bl, br); master_strip(bl, br);
+  f32 *bl, *br; mix_bus(&bl, &br); fx_all(bl, br); master_strip(bl, br);
   if (V.outmode == OUT_SYNC && (V.seq_run || V.d[0].playing || V.d[1].playing)) { // 2 pulses per beat, 5 ms
     double h = beat * 2; f32 p = (f32)(h - (double)(i32)h), k = (f32)inc * 2, w = k * (SR * 0.005f);
     for (int i = 0; i < BLK; i++) { pulse[i] = p < w; p += k; if (p >= 1) p -= 1; }
@@ -243,5 +249,5 @@ void eng_init(void) {
   }
   set_param(CH_MASTER, P_XFADE, 0.5f); set_param(CH_MASTER, P_XCURVE, 0); set_param(CH_MASTER, P_CUEMIX, 0); set_param(CH_MASTER, P_CUEVOL, 0.7f);
   for (int u = 0; u < 2; u++) { V.fx_type[u] = u ? FX_REVERB : FX_ECHO; fx_type(u, V.fx_type[u]); V.fx_assign[u] = 3; V.fx_beats[u] = u ? 1 : 0.5f; fx_beats(u, V.fx_beats[u]); set_fx(u, false); for (int p = P_WET; p <= P_FXB; p++) set_param(CH_FX0 + u, p, 0.5f); }
-  publish();
+  fxuse[0] = fxuse[1] = 3; publish();
 }

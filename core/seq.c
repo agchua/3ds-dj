@@ -141,7 +141,7 @@ void seq_live(int part, int note, f32 vel) {
 }
 
 // ---------------------------------------------------------------- steps
-static bool turns(int part, i32 k) { return want[part] != cur[part] && (k >> 4 != bar || (waited[part] >= 32 && !(k & 3))); } // new bar, or a loop that never reaches one
+static bool turns(int part, i32 k) { return want[part] != cur[part] && (!(k & 15) || k >> 4 != bar || (waited[part] >= 32 && !(k & 3))); } // new bar, or a loop that never reaches one
 static seq_cell cell_at(int part, int v, i32 k) { bool t = turns(part, k); int p = t ? want[part] : cur[part]; return *cell(S, part, p, md(k - (t ? k & ~15 : org[part]), S->len[part][p]), v); }
 static void step_lane(int part, int v, i32 k, double f, double df) { // df = frames until the next step
   int li = lane(part, v), o = frame(f); lane_t *l = &La[li]; seq_cell c = *cell(S, part, cur[part], md(k - org[part], plen(part)), v);

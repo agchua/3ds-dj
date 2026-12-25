@@ -5,9 +5,9 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
-enum { HOUSE, BREAK, DNB, HIPHOP, TRANCE, ROCK, NSTYLE };
-static const char *const sname[NSTYLE] = { "house", "breakbeat", "dnb", "hiphop", "trance", "rock 8ths" };
-typedef struct { int style; double bpm, start; f32 swing; int intro /*beats with hats only*/, brk /*beats of break in the middle, 0 none*/, key /*0..23, -1 = none*/, prog; f32 drums, detune, chords; double secs; } spec;
+enum { HOUSE, BREAK, DNB, HIPHOP, TRANCE, ROCK, TWOSTEP, DEMBOW, HALFTIME, NSTYLE };
+static const char *const sname[NSTYLE] = { "house", "breakbeat", "dnb", "hiphop", "trance", "rock 8ths", "2-step", "dembow", "half-time" };
+typedef struct { int style; double bpm, start; f32 swing; int intro /*beats with hats only*/, brk /*beats of break in the middle, 0 none*/, key /*0..23, -1 = none*/, prog; f32 drums, detune, chords; double secs, human /*seconds of random timing, also uneven velocity*/; } spec;
 #define MAXF (SR * 400)
 static f32 *mixb; static i16 *pcm; static void *st; static u32 rng = 1;
 static f32 smp[6][SR]; // kick snare hat clap ghost ride
@@ -21,7 +21,9 @@ static void drums(void) {
     smp[2][i] = (f32)(0.35 * (double)(n - a) * exp(-t * 55)); smp[3][i] = (f32)(0.6 * (double)(a - b) * exp(-t * 20)); smp[4][i] = smp[1][i] * 0.3f; smp[5][i] = (f32)(0.2 * (double)(n - a) * exp(-t * 9));
   }
 }
-static void hit(int s, double t, f32 g, int n) { int p = (int)(t * SR + 0.5); for (int i = 0; i < SR / 2 && p + i < n; i++) if (p + i >= 0) mixb[p + i] += smp[s][i] * g; }
+static double human;
+static void hit(int s, double t, f32 g, int n) { if (human > 0) t += human * (double)nz(), g *= 0.8f + 0.2f * nz();
+  int p = (int)(t * SR + 0.5); for (int i = 0; i < SR / 2 && p + i < n; i++) if (p + i >= 0) mixb[p + i] += smp[s][i] * g; }
 static void tone(double t0, double len, double midi, f32 g, int harm, int n) { // additive saw like tone; sine recursion keeps the generator quick
   double f = 440 * exp2((midi - 69) / 12); int p = (int)(t0 * SR), m = (int)(len * SR);
   for (int h = 1; h <= harm && f * h < 6000; h++) {
@@ -34,7 +36,7 @@ static const i8 progs[2][3][4][2] = { { { {0,0},{7,0},{9,1},{5,0} }, { {0,0},{5,
                                       { { {0,1},{8,0},{3,0},{10,0} }, { {0,1},{5,1},{7,0},{0,1} }, { {0,1},{10,0},{8,0},{10,0} } } };
 static int make(const spec *s) {
   int n = (int)(s->secs * SR); if (n > MAXF) n = MAXF;
-  u32 keep = rng; rng = 77; // the same spec always gives the same samples
+  human = s->human; u32 keep = rng; rng = 77; // the same spec always gives the same samples
   memset(mixb, 0, (size_t)n * sizeof *mixb); double B = 60 / s->bpm; int beats = (int)((s->secs - s->start) / B); f32 d = s->drums;
   for (int k = 0; k < beats; k++) {
     double t = s->start + k * B, sw = (double)s->swing * B / 4; int q = k & 3; bool on = k >= s->intro && !(s->brk && k >= beats / 2 / 4 * 4 && k < beats / 2 / 4 * 4 + s->brk);
@@ -53,6 +55,21 @@ static int make(const spec *s) {
         if (q == 1 || q == 3) hit(1, t, d, n);
         if (q == 1) hit(0, AT(3), d * 0.7f, n);
         if (q == 2) hit(0, AT(2), d, n);
+        break;
+      case TWOSTEP: hit(2, AT(2), d, n); hit(2, AT(3), d * 0.6f, n); if (q & 1) hit(2, t, d * 0.5f, n);
+        if (!on) break;
+        if (q == 0) hit(0, t, d, n);
+        if (q == 1 || q == 3) hit(1, t, d, n);
+        if (q == 2) hit(0, AT(2), d, n);
+        break;
+      case DEMBOW: hit(2, t, d * 0.5f, n); hit(2, AT(2), d * 0.5f, n); if (!on) break;
+        hit(0, t, d, n); if (q & 1) hit(1, AT(2), d * 0.8f, n); else hit(1, AT(3), d * 0.8f, n);
+        break;
+      case HALFTIME: hit(2, t, d * 0.7f, n); hit(2, AT(2), d * 0.7f, n); if (q == 3) hit(2, AT(1), d * 0.5f, n), hit(2, AT(3), d * 0.5f, n);
+        if (!on) break;
+        if (q == 0) hit(0, t, d, n);
+        if (q == 1) hit(0, AT(2), d * 0.8f, n);
+        if (q == 2) hit(1, t, d, n);
         break;
       default: hit(2, t, d * 0.8f, n); hit(2, AT(2), d * 0.8f, n); if (!on) break;
         if (q == 0 || q == 2) hit(0, t, d, n); else hit(1, t, d, n);
@@ -98,16 +115,19 @@ static void tempo(void) { // 20 tempos, 6 minutes each
   printf("TEMPO: right %d/20, octave errors %d, beat phase %d/20, bar start %d/20, worst drift %.2f ms in 6 min\n", ok, oct, ph, bar, worst);
   need(ok >= 18, "tempo hit rate"); need(worst < 10, "drift"); need(ph >= 18, "beat phase"); need(bar >= 16, "bar start");
 }
-static void rhythm(void) { // every style at its usual tempos, with swing, sparse intro, break; 100 s each
-  static const struct { int style; double lo, hi; } R[NSTYLE] = { { HOUSE, 118, 130 }, { BREAK, 100, 140 }, { DNB, 165, 178 }, { HIPHOP, 78, 100 }, { TRANCE, 128, 145 }, { ROCK, 90, 150 } };
+static void rhythm(int rounds, u32 seed) { rng = seed; // every style at its usual tempos, with swing, sparse intro, break; 100 s each
+  static const struct { int style; double lo, hi; } R[NSTYLE] = { { HOUSE, 118, 130 }, { BREAK, 100, 140 }, { DNB, 165, 178 }, { HIPHOP, 78, 100 }, { TRANCE, 128, 145 }, { ROCK, 90, 150 }, { TWOSTEP, 128, 136 }, { DEMBOW, 88, 102 }, { HALFTIME, 136, 150 } };
   int all[5] = {0}, n = 0; double worst = 0;
-  for (int c = 0; c < 4; c++) for (int y = 0; y < NSTYLE; y++) {
+  int tally[5][2] = {{0}}, sty[NSTYLE] = {0};
+  for (int round = 0; round < rounds; round++) for (int c = 0; c < 5; c++) for (int y = 0; y < NSTYLE; y++) {
     double b = R[y].lo + (R[y].hi - R[y].lo) * (0.5 + 0.5 * (double)nz());
-    spec s = { .style = y, .bpm = floor(b * 100) / 100, .start = 0.7 + 0.6 * (double)nz(), .key = c == 3 ? -1 : (int)(mx_rand(&rng) % 24), .prog = y % 3, .drums = 0.8f, .chords = 1, .secs = 100, .swing = c == 1 ? 0.6f : 0, .intro = c == 2 ? 48 : 0, .brk = c == 2 ? 32 : 0 };
-    static const char *const cn[4] = { "straight", "swing", "sparse intro+break", "drums only" }; char l[64]; snprintf(l, sizeof l, "%.9s %.11s", sname[y], cn[c]);
-    res r = run(make(&s)); verdict v = judge(&s, &r, true, l); n++; all[0] += v.tempo; all[1] += v.octave; all[2] += v.phase; all[3] += v.bar; if (v.tempo && v.drift > worst) worst = v.drift;
+    spec s = { .style = y, .bpm = floor(b * 100) / 100, .start = 0.7 + 0.6 * (double)nz(), .key = c == 3 ? -1 : (int)(mx_rand(&rng) % 24), .prog = y % 3, .drums = 0.8f, .chords = 1, .secs = 100, .swing = c == 1 ? 0.6f : 0, .intro = c == 2 ? 48 : 0, .brk = c == 2 ? 32 : 0, .human = c == 4 ? 0.01 : 0 };
+    static const char *const cn[5] = { "straight", "swing", "sparse+break", "drums only", "human" }; char l[64]; snprintf(l, sizeof l, "%.9s %.12s", sname[y], cn[c]);
+    res r = run(make(&s)); verdict v = judge(&s, &r, false, l); if (!v.bar || getenv("ALL")) judge(&s, &r, true, l); n++; tally[c][0]++; tally[c][1] += v.tempo; sty[y] += v.tempo; all[0] += v.tempo; all[1] += v.octave; all[2] += v.phase; all[3] += v.bar; if (v.tempo && v.drift > worst) worst = v.drift;
   }
-  printf("RHYTHM: right %d/%d, octave errors %d, beat phase %d, bar start %d, worst drift %.2f ms per 6 min (from 100 s tracks)\n", all[0], n, all[1], all[2], all[3], worst);
+  for (int c = 0; c < 5; c++) printf("%s %d/%d  ", ((const char *[]){ "straight", "swing", "sparse+break", "drums only", "human" })[c], tally[c][1], tally[c][0]);
+  for (int y = 0; y < NSTYLE; y++) printf("%s%s %d/%d", y ? ", " : "\n", sname[y], sty[y], rounds * 5);
+  printf("\nRHYTHM, only tracks with an error are listed: right %d/%d, octave errors %d, beat phase %d, bar start %d, worst drift %.2f ms per 6 min (from 100 s tracks)\n", all[0], n, all[1], all[2], all[3], worst);
   need(all[0] >= n * 8 / 10, "rhythm tempo"); need(all[2] >= n * 3 / 4, "rhythm phase");
 }
 static const char *kname(int k) { static char b[2][8]; static int i; static const char *const N[12] = { "C","Db","D","Eb","E","F","F#","G","Ab","A","Bb","B" }; if (k > 23) return "?"; i ^= 1; snprintf(b[i], 8, "%s%s", N[k % 12], k > 11 ? "m" : ""); return b[i]; }
@@ -146,7 +166,7 @@ int main(int c, char **v) {
   mixb = malloc(MAXF * sizeof *mixb); pcm = malloc((size_t)MAXF * 4); st = malloc(ana_state_size()); if (!mixb || !pcm || !st) return 2;
   printf("state %u bytes\n", ana_state_size()); drums(); clock_t t = clock();
   if (all || !strcmp(w, "misc")) misc();
-  if (all || !strcmp(w, "rhythm")) rhythm();
+  if (all || !strcmp(w, "rhythm")) rhythm(c > 3 ? atoi(v[3]) : 3, c > 2 ? (u32)atoi(v[2]) : 1);
   if (all || !strcmp(w, "tempo")) tempo();
   if (all || !strcmp(w, "key")) key();
   printf("time %.1f s; ana_block %.2f us per block (%.0f x real time on this PC), slowest ana_finish %.1f ms; %d failure(s)\n", (double)(clock() - t) / CLOCKS_PER_SEC, n_block ? t_block / (double)n_block * 1e6 : 0, t_block > 0 ? (double)n_block * BLK / SR / t_block : 0, t_fin * 1e3, fails); return fails != 0;

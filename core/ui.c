@@ -29,9 +29,10 @@ void go(int p) { let_go(); if (p == PG_HOME && U.page != PG_HOME) U.back = U.pag
 void open_modal(void (*fn)(void)) { let_go(); U.modal = fn; }
 void lay(int var) { U.key = (u32)U.page | (u32)var << 5; if (U.draw && cc->key != U.key) { cc->key = U.key; memset(cc->h, 0, sizeof cc->h); g_clear(U.s, BG); U.npx += 76800; } }
 static void header(void) { // 14 px status line: both decks, or a message
-  bool msg = U.us < note.end; if (msg) { if (fresh(0, 0, 320, 14, hs(1, note.t))) { g_rect(U.s, 0, 0, 320, 14, WHT); g_text(U.s, 6, 3, note.t, BG, 1); } fresh(0, 0, 1, 1, 0); return; }
+  bool msg = U.us < note.end; if (msg) { if (fresh(0, 0, 320, 14, hs(1, note.t))) { g_rect(U.s, 0, 0, 320, 14, WHT); g_text(U.s, 6, 3, note.t, BG, 1); } for (int i = 0; i < 3; i++) fresh(0, 0, 1, 1, 0); return; }
   for (int d = 0; d < 2; d++) { const deck_view *v = &U.v.d[d]; const track_t *t = loader_track(d); char b[12]; int x = d * 160 + 1; b[0] = 0; i32 left = v->loaded ? (i32)((double)t->frames - v->pos) / SR : 0; if (v->loaded) sx_time(b, left); int lv = (int)(mx_clamp(v->level, 0, 1) * 158);
-    if (fresh(x, 0, 158, 14, hs(hs(hi(hi(3, (u32)lv), v->playing + 2u * v->loaded), v->loaded ? t->title : ""), b))) { g_rect(U.s, x, 0, 158, 14, BG); g_rect(U.s, x, 1, 11, 10, v->loaded ? DCOL(d) : PAN2); g_text(U.s, x + 3, 2, d ? "B" : "A", BG, 1); int w = g_textw(b, 1); if (v->playing) ic(IC_PLAY, x + 155 - w - 7, 6, DCOL(d), BG); g_text(U.s, x + 157 - w, 2, b, TXT, 1); tfit(x + 16, 2, 157 - 30 - w, v->loaded ? t->title : "no track", v->loaded ? TXT : FAINT, 0); g_rect(U.s, x, 12, lv, 1, DCOL(d)); } } }
+    if (fresh(x, 12, 158, 1, hi(3, (u32)lv))) { g_rect(U.s, x, 12, 158, 1, BG); g_rect(U.s, x, 12, lv, 1, DCOL(d)); }
+    if (fresh(x, 0, 158, 12, hs(hs(hi(3, v->playing + 2u * v->loaded), v->loaded ? t->title : ""), b))) { g_rect(U.s, x, 0, 158, 12, BG); g_rect(U.s, x, 1, 11, 10, v->loaded ? DCOL(d) : PAN2); g_text(U.s, x + 3, 2, d ? "B" : "A", BG, 1); int w = g_textw(b, 1); if (v->playing) ic(IC_PLAY, x + 155 - w - 7, 6, DCOL(d), BG); g_text(U.s, x + 157 - w, 2, b, TXT, 1); tfit(x + 16, 2, 157 - 30 - w, v->loaded ? t->title : "no track", v->loaded ? TXT : FAINT, 0); } } }
 static void nav(void) {
   const u8 *l = U.page <= PG_MUSIC ? nav_dj : U.page <= PG_SEQ ? nav_play : U.page >= PG_OUT && U.page <= PG_HELP ? nav_set : nav_misc;
   if (btni(1, 212, 42, 28, IC_HOME, NULL, WHT, 0) & EV_TAP) go(PG_HOME);

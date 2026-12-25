@@ -16,13 +16,13 @@ typedef struct { i8 buf; u8 ch, mode, choke; u32 start, len; f32 pitch, level, p
 typedef struct {
   i8 buf; u8 pad, ch, loop, rel; const i16 *x; int stride;                         // x = first frame in playing direction
   u32 pos, frac, len, inc, incf, left, age; f32 rate;                              // left = output frames until the data ends
-  int wait, stop, ramp; f32 env, denv, vel, gl, gr, dl, dr;                        // wait/stop = frames until start/release, stop -1 = none
+  int wait, stop, ramp, tail; f32 env, denv, vel, gl, gr, dl, dr;                        // wait/stop = frames until start/release, stop -1 = none
 } voice;
 typedef struct { u8 state, pad; i8 buf; u32 n, max; } rec_t;                       // state 0 idle, 1 recording, 2 waiting for the job slot
 static i16 *pool; static u32 pool_n, age;
 static buf_t bufs[NBUF]; static pad_t pads[NPAD]; static voice vs[NVOICE];
 static rec_t rec[2];                                                               // 0 microphone (mono), 1 master (stereo)
-static struct { volatile u8 state; u8 slice, pad, n; i8 buf; u32 len, cut[NPAD]; } job; // state 1 loader works, 2 result ready
+static struct { volatile u8 state; u8 slice, pad, n; i8 buf; f32 pitch; u32 len, cut[NPAD]; } job; // state 1 loader works, 2 result ready
 static struct { volatile u8 state; u8 pad, ch; i8 buf; int fd; u32 off, bytes, done; } save;
 static int want_slice = -1, want_n; static u32 dirty; static char dir_rec[200];
 
@@ -79,7 +79,7 @@ static void pad_hit(int pad, f32 vel, int at) {
   bool rev = p->mode == REVERSE;
   *v = (voice){ .buf = p->buf, .pad = pad, .ch = p->ch, .loop = p->mode == LOOP, .stride = rev ? -p->ch : p->ch, .len = p->len, .age = age++, .wait = at, .stop = -1, .ramp = ATT, .denv = 1.0f / ATT, .vel = vel, .gl = -1 };
   v->x = pool + bufs[p->buf].off + (p->start + (rev ? p->len - 1 : 0)) * p->ch;
-  bufs[p->buf].refs++; set_rate(v, p->pitch);
+  bufs[p->buf].refs++; set_rate(v, p->pitch); v->tail = (int)umin(REL, v->left / 2);
 }
 void smp_pad(int pad, f32 vel, int offset) {
   if ((u32)pad >= NPAD) return;
@@ -141,9 +141,9 @@ static void voice_run(voice *v, f32 *l, f32 *r) {
     if (v->stop > 0) n = mx_iclamp(v->stop, 1, n);
     if (v->wait) n = mx_iclamp(v->wait, 1, n), v->wait -= n;
     else {
-      if (!v->rel && !v->loop && v->left <= REL) release(v);                       // natural end, always faded
+      if (!v->rel && !v->loop && (int)v->left <= v->tail) release(v);                       // natural end, always faded
       if (v->ramp) n = mx_iclamp(v->ramp, 1, n);
-      if (!v->rel && !v->loop) n = (int)umin(n, v->left - REL);
+      if (!v->rel && !v->loop) n = (int)umin(n, v->left - v->tail);
       f32 e = v->env + v->denv * n, a = v->env * (v->gl + dl * k), b = v->env * (v->gr + dr * k), q = 1.0f / n;
       play(v, l + k, r + k, n, a, b, (e * (v->gl + dl * (k + n)) - a) * q, (e * (v->gr + dr * (k + n)) - b) * q);
       v->env = e; if (!v->loop) v->left -= umin(n, v->left);
@@ -191,9 +191,12 @@ static void rec_put(int i, const i16 *x, int n) {
 }
 void smp_mic(const i16 *mono, int n) { rec_put(0, mono, n); }
 void smp_master(const i16 *lr, int n) { rec_put(1, lr, n); }
-static void rec_drop(int pad) { for (int i = 0; i < 2; i++) if (rec[i].state && rec[i].pad == pad) { unref(rec[i].buf); rec[i].state = 0; } }
+static void rec_drop(int pad) {
+  if (job.state && !job.slice && job.pad == pad) job.pad = 255;                      // a take still being worked on is thrown away
+  for (int i = 0; i < 2; i++) if (rec[i].state && rec[i].pad == pad) { unref(rec[i].buf); rec[i].state = 0; }
+}
 void smp_cmd(int op, int a, int b, f32 f) {
-  if (op == C_PANIC || op == C_ALLOFF) { for (int i = 0; i < NVOICE; i++) stop_voice(&vs[i], 0); return; }
+  if (op == C_PANIC || op == C_ALLOFF) { for (int i = 0; i < NVOICE; i++) stop_voice(&vs[i], 0); if (op == C_PANIC) rec_stop(0), rec_stop(1); return; }
   if ((u32)a >= NPAD) return;
   pad_t *p = &pads[a];
   switch (op) {
@@ -232,15 +235,15 @@ void smp_cmd(int op, int a, int b, f32 f) {
 static void exchange(void) {                                                       // hand work to the loader thread and collect results
   if (job.state == 2) {
     hal_dmb(); int b = job.buf;
-    if (job.slice) slice(b, job.pad, job.cut, job.n, job.len, pads[0].pitch);
-    else if (job.len >= MINLEN) { bufs[b].len = job.len; pad_set(job.pad, b, 0, job.len, 1); dirty |= 1u << job.pad; }
+    if (job.slice) slice(b, job.pad, job.cut, job.n, job.len, job.pitch);
+    else if (job.len >= MINLEN && job.pad < NPAD) { bufs[b].len = job.len; pad_set(job.pad, b, 0, job.len, 1); dirty |= 1u << job.pad; }
     unref(b); job.state = 0;
   }
   if (job.state == 0) {
     if (rec[0].state == 2) { rec[0].state = 0; start_job(0, rec[0].pad, rec[0].buf, rec[0].n, 0); }
     else if (want_slice >= 0) {
       pad_t *p = &pads[want_slice]; want_slice = -1;
-      if (p->buf >= 0) { bufs[p->buf].refs++; start_job(1, p->ch, p->buf, bufs[p->buf].len / p->ch, want_n); } // for slices job.pad carries the channel count
+      if (p->buf >= 0) { job.pitch = p->pitch; bufs[p->buf].refs++; start_job(1, p->ch, p->buf, bufs[p->buf].len / p->ch, want_n); } // for slices job.pad carries the channel count
     }
   }
   if (save.state == 2) { hal_dmb(); unref(save.buf); save.state = 0; }
@@ -257,7 +260,8 @@ void smp_render(f32 *l, f32 *r) {
   for (int i = 0; i < NVOICE; i++) if (vs[i].buf >= 0) voice_run(&vs[i], l, r);
 }
 void smp_view(eng_view *v) {
-  v->pad_on = v->pad_full = 0; v->voices = 0; v->mic_rec = rec[0].state != 0; v->armed_pad = rec[0].state ? rec[0].pad : rec[1].state ? rec[1].pad : -1;
+                                                          // voices is added to the synth's count, which the engine sets first
+  v->pad_on = v->pad_full = 0; v->mic_rec = rec[0].state == 1; v->armed_pad = rec[0].state ? rec[0].pad : rec[1].state ? rec[1].pad : -1;
   for (int i = 0; i < NPAD; i++) { v->pad_mode[i] = pads[i].mode; if (pads[i].buf >= 0) v->pad_full |= 1 << i; }
   for (int i = 0; i < NVOICE; i++) if (vs[i].buf >= 0) { v->voices++; if (live(&vs[i])) v->pad_on |= 1 << vs[i].pad; }
 }
@@ -286,7 +290,7 @@ static void find_transients(void) {                                             
     i32 e = 0; for (int i = 0; i < HOP; i++) { i32 y = x[(h + i) * ch], d = y - z; z = y; e += d < 0 ? -d : d; }
     f32 lv = mx_log2(e * (1.0f / HOP) + 16), s = lv - (avg > prev ? avg : prev);    // rise above both the recent mean and the last hop
     avg += (lv - avg) * 0.15f; prev = lv;
-    if (s < 0.7f || h < GAP || !want) continue;
+    if (s < 0.7f || h < GAP || h + GAP > job.len || !want) continue;
     u32 at = h > HOP ? h - HOP : 0; i32 top = 0;                                    // exact start: first frame over a quarter of the local peak
     for (u32 i = at; i < h + HOP; i++) { i32 y = x[i * ch]; y = y < 0 ? -y : y; if (y > top) top = y; }
     while (at < h + HOP - 1) { i32 y = x[at * ch]; if ((y < 0 ? -y : y) * 4 >= top) break; at++; }
@@ -432,7 +436,7 @@ static f32 saw(f32 p, f32 d) {                                                  
   return y;
 }
 static bool kit_make(int pad) {
-  const kit_t *q = &kit[pad]; const u32 n = (u32)(q->len * SR), E = (u32)(q->echo * SR); u32 seed = 77 + pad, next = q->reps ? (u32)(SR / q->rate) : n; int reps = q->reps;
+  const kit_t *q = &kit[pad]; const u32 n = (u32)(q->len * SR) & ~1u, E = (u32)(q->echo * SR); u32 seed = 77 + pad, next = q->reps ? (u32)(SR / q->rate) : n; int reps = q->reps;
   int b = buf_alloc(n, n); if (b < 0) return false;
   i16 *o = pool + bufs[b].off; f32 ph[8] = {0}, dp[8] = {0}, ratio[8], dz = 1, kz = q->dt > 0 ? mx_exp2(-16 * 1.442695f / (q->dt * SR)) : 0;
   int no = q->n * (q->det > 0 ? 2 : 1); f32 ic1 = 0, ic2 = 0, a1 = 0, a2 = 0, a3 = 0, env = 0, amp = 1, kd = 1, mixn = q->noise, mixt = q->n ? (1 - mixn) / q->n : 0; i32 hold = 0, peak = 1; bool up = true;

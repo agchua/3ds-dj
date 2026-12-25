@@ -1,0 +1,279 @@
+// Visual set "gen": generative pictures, everything computed. Fields are column major and bottom up like the screen itself.
+#include "viz.h"
+#define W 400
+#define H 240
+typedef struct { f32 r, g, b; } col;
+static inline f32 sat(f32 x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+static inline f32 lerp(f32 a, f32 b, f32 t) { return a + (b - a) * t; }
+static inline f32 smooth(f32 t) { t = sat(t); return t * t * (3 - 2 * t); }
+static inline col hexc(u32 h) { return (col){ (h >> 16) * (1 / 255.0f), (h >> 8 & 255) * (1 / 255.0f), (h & 255) * (1 / 255.0f) }; }
+static inline col cmix(col a, col b, f32 t) { return (col){ lerp(a.r, b.r, t), lerp(a.g, b.g, t), lerp(a.b, b.b, t) }; }
+static inline col cmul(col a, f32 k) { return (col){ a.r * k, a.g * k, a.b * k }; }
+static inline u32 pk32(col c) { return (u32)(sat(c.r) * 247) << 16 | (u32)(sat(c.g) * 247) << 8 | (u32)(sat(c.b) * 247); }
+static inline u16 to16(u32 c) { return (u16)((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x1F)); }
+static inline u16 pk16(col c) { return to16(pk32(c)); }
+static col grad(const u32 *g, int n, f32 t) { t = sat(t) * (n - 1); int i = (int)t; if (i > n - 2) i = n - 2; return cmix(hexc(g[i]), hexc(g[i + 1]), t - i); } // n colour stops
+static inline f32 frac(f32 x) { return x - mx_floor(x); }
+static inline f32 hash(u32 n) { n = (n ^ 61) ^ (n >> 16); n *= 9; n ^= n >> 4; n *= 0x27d4eb2du; n ^= n >> 15; return (n & 0xFFFF) * (1 / 65536.0f); }
+static inline u32 avg32(u32 a, u32 b) { return (a & b) + (((a ^ b) & 0xFEFEFE) >> 1); }
+static inline u32 rnd(vctx *c, u32 n) { return (mx_rand(&c->rng) >> 8) % n; }
+
+// ---- half resolution true colour field, 208 x 120 cells (4 cells of margin on both sides for the stereo shift), enlarged with interpolation and ordered dither
+#define FW 208
+#define FH 120
+static void up32(surf_t *s, const u32 *f, const i8 *sh /*per column, or NULL*/, int shift) {
+  u32 tmp[FH + 1];
+  for (int x = 0; x < W; x++) { int X = mx_iclamp(x + 8 - shift - (sh ? sh[x] : 0), 0, FW * 2 - 3); const u32 *a = f + (X >> 1) * FH, *q = a; u16 *o = s->px + x * H;
+    if (X & 1) { const u32 *b = a + FH; for (int y = 0; y < FH; y++) tmp[y] = avg32(a[y], b[y]); tmp[FH] = tmp[FH - 1]; q = tmp; }
+    u32 d0 = x & 1 ? 0x060306 : 0, d1 = x & 1 ? 0x020102 : 0x040204, c = q[0];
+    for (int y = 0; y < FH - 1; y++) { u32 n = q[y + 1]; o[0] = to16(c + d0); o[1] = to16(avg32(c, n) + d1); o += 2; c = n; }
+    o[0] = to16(c + d0); o[1] = to16(c + d1); } }
+static inline void addc(u32 *p, u32 c) { u32 a = *p; u32 r = (a >> 16) + (c >> 16), g = (a >> 8 & 255) + (c >> 8 & 255), b = (a & 255) + (c & 255); if (r > 247) r = 247; if (g > 247) g = 247; if (b > 247) b = 247; *p = r << 16 | g << 8 | b; }
+static void fdot(u32 *f, f32 x, f32 y, u32 c) { if (x >= 1 && x < FW - 1 && y >= 1 && y < FH - 1) addc(f + (int)x * FH + (int)y, c); }
+static void fline(u32 *f, f32 x0, f32 y0, f32 x1, f32 y1, u32 c) { f32 dx = x1 - x0, dy = y1 - y0, m = dx < 0 ? -dx : dx, n = dy < 0 ? -dy : dy; if (n > m) m = n; int k = mx_iclamp((int)m + 1, 1, 60); f32 q = 1.0f / k; dx *= q; dy *= q; while (k--) { fdot(f, x0, y0, c); x0 += dx; y0 += dy; } }
+
+// ---- two density layers of 8 bit, full resolution, coloured with a 64 x 64 table: light that adds up (glow) or ink that absorbs (paper)
+typedef struct { u16 pal[64 * 64]; u8 grain[1024]; int row; } duo_t;
+static void duo_init(vctx *c, duo_t *d, int amp) { for (int i = 0; i < 1024; i++) d->grain[i] = (u8)rnd(c, (u32)amp); }
+static void duo_pal(duo_t *d, col bg, const col *A, const col *B, bool ink, int rows) {
+  while (rows--) { int i = d->row = (d->row + 1) & 63; f32 a = i * (1 / 63.0f); col k = { mx_exp2(-A->r * a), mx_exp2(-A->g * a), mx_exp2(-A->b * a) }, st = { mx_exp2(-B->r / 63), mx_exp2(-B->g / 63), mx_exp2(-B->b / 63) };
+    for (int j = 0; j < 64; j++) { col o = ink ? (col){ bg.r * k.r, bg.g * k.g, bg.b * k.b } : (col){ 1 - (1 - bg.r) * k.r, 1 - (1 - bg.g) * k.g, 1 - (1 - bg.b) * k.b }; d->pal[i << 6 | j] = pk16(o); k.r *= st.r; k.g *= st.g; k.b *= st.b; } } }
+static void duo_draw(surf_t *s, const duo_t *d, const u8 *la, const u8 *lb, int sa, int sb) {
+  for (int x = 0; x < W; x++) { const u8 *a = la + mx_iclamp(x - sa, 0, W - 1) * H, *b = lb + mx_iclamp(x - sb, 0, W - 1) * H, *g = d->grain + ((x * 167) & 767); u16 *o = s->px + x * H; const u16 *pal = d->pal;
+    for (int y = 0; y < H; y++) { u32 n = g[y], u = a[y] + n, v = b[y] + n; if (u > 255) u = 255; if (v > 255) v = 255; o[y] = pal[(u >> 2) << 6 | v >> 2]; } } }
+typedef u32 __attribute__((may_alias)) ua32;
+static void fade8(u8 *l, int phase, int every, int sh) { u32 m = sh == 3 ? 0x1F1F1F1F : sh == 4 ? 0x0F0F0F0F : 0x07070707; for (int x = phase; x < W; x += every) { ua32 *p = (ua32 *)(l + x * H); for (int i = 0; i < H / 4; i++) { u32 v = p[i]; if (!v) continue; v -= v >> sh & m; u32 nz = (((v & 0x7F7F7F7F) + 0x7F7F7F7F) | v) & 0x80808080; p[i] = v - (nz >> 7); } } }
+static inline void dep(u8 *p, int v) { v += *p; *p = (u8)(v > 255 ? 255 : v); }
+
+// ============================================================ 1. feedback warp
+typedef struct { u32 f[2][FW * FH]; int cur; u32 wt[256]; i32 mu[27][16], mv[27][16]; f32 zoom, spin; int ox[97], oy[97]; } warp_t;
+static const u32 WG[] = { 0xFF3D2E, 0xFF9A1F, 0xF7E05A, 0x3CE0A0, 0x2AA8FF, 0x6A4BFF, 0xE03BD0, 0xFF3D2E };
+static void warp_step(vctx *c) {
+  warp_t *s = c->mem; f32 t = c->t; const u32 *A = s->f[s->cur]; u32 *B = s->f[s->cur ^= 1];
+  int D = 249; for (int i = 0; i < 256; i++) { int fx = i >> 4, fy = i & 15, d = fx * fy * D >> 8, b = fx * 16 * D / 256 - d, a = fy * 16 * D / 256 - d; s->wt[i] = (u32)(D - a - b - d) | (u32)a << 8 | (u32)b << 16 | (u32)d << 24; }
+  f32 slow = mx_sin(t * 0.021f), z0 = 0.976f - 0.028f * c->kick + 0.012f * mx_sin(t * 0.033f), r0 = 0.0016f * mx_sin(t * 0.027f) + 0.0022f * slow, cx = 104 + 16 * mx_sin(t * 0.041f), cy = 60 + 9 * mx_cos(t * 0.053f);
+  for (int i = 0; i < 27; i++) for (int j = 0; j < 16; j++) { f32 x = i * 8 - cx, y = j * 8 - cy, r2 = (x * x + y * y) * (1 / 9000.0f), w = r0 + 0.0035f * mx_sin(r2 * 0.6f - t * 0.09f), z = z0 + 0.014f * mx_sin(r2 * 0.5f + t * 0.06f); w *= 6.2831853f;
+    f32 u = cx + (x - y * w) * z + 0.7f * mx_sin(y * 0.017f + t * 0.11f), v = cy + (y + x * w) * z + 0.7f * mx_sin(x * 0.013f - t * 0.08f);
+    s->mu[i][j] = (i32)(mx_clamp(u, 0, FW - 1.01f) * 65536); s->mv[i][j] = (i32)(mx_clamp(v, 0, FH - 1.01f) * 65536); }
+  for (int x = 0; x < FW; x++) { int i = x >> 3, k = x & 7; u32 *o = B + x * FH;
+    for (int j = 0; j < 15; j++) { i32 u = s->mu[i][j] + (s->mu[i + 1][j] - s->mu[i][j]) / 8 * k, v = s->mv[i][j] + (s->mv[i + 1][j] - s->mv[i][j]) / 8 * k, u1 = s->mu[i][j + 1] + (s->mu[i + 1][j + 1] - s->mu[i][j + 1]) / 8 * k, v1 = s->mv[i][j + 1] + (s->mv[i + 1][j + 1] - s->mv[i][j + 1]) / 8 * k, du = (u1 - u) >> 3, dv = (v1 - v) >> 3;
+      for (int y = 0; y < 8; y++, u += du, v += dv) { const u32 *p = A + (u >> 16) * FH + (v >> 16); u32 q = s->wt[(u >> 8 & 0xF0) | (v >> 12 & 15)], w0 = q & 255, w1 = q >> 8 & 255, w2 = q >> 16 & 255, w3 = q >> 24, a = p[0], b = p[1], d = p[FH], e = p[FH + 1];
+        u32 rb = (a & 0xFF00FF) * w0 + (b & 0xFF00FF) * w1 + (d & 0xFF00FF) * w2 + (e & 0xFF00FF) * w3, g = (a >> 8 & 255) * w0 + (b >> 8 & 255) * w1 + (d >> 8 & 255) * w2 + (e >> 8 & 255) * w3; *o++ = (rb >> 8 & 0xFF00FF) | (g & 0xFF00); } } }
+  // new light: the sound wave as a flower, a line or a figure of eight, slowly melting into each other
+  f32 sel = 0.5f + 0.5f * mx_sin(c->beat * (1 / 64.0f)), pet = 3 + (int)(c->beat * (1 / 32.0f)) % 4, rot = t * 0.02f; const i16 *w = c->wave + c->wave_at * 2; f32 lx = 0, ly = 0;
+  for (int i = 0; i <= 96; i++) { f32 a = i * (1 / 96.0f), wv = c->wave ? w[(i % 96) * 8] * (1 / 32768.0f) : 0, r = 25 + 14 * c->bass + 8 * mx_sin(a * pet + t * 0.1f) + 24 * wv, sx = mx_cos(a + rot) * r * 1.25f, sy = mx_sin(a + rot) * r, gx = mx_sin(a + rot * 0.7f) * 78, gy = mx_sin(2 * a + t * 0.03f) * 30 + 30 * wv, m = smooth(sel * 1.6f - 0.3f);
+    f32 x = cx + lerp(sx, gx, m), y = cy + lerp(sy, gy, m); s->ox[i] = (int)((x - 4) * 2); s->oy[i] = (int)(y * 2);
+    if (i) { col k = grad(WG, 8, frac(a + t * 0.031f)); fline(B, lx, ly, x, y, pk32(cmul(k, 0.30f + 0.22f * c->kick + 0.1f * c->level))); } lx = x; ly = y; }
+  for (int i = 0; i < 32; i++) { f32 e = c->band[i]; if (e < 0.25f) continue; f32 a = i * (1 / 64.0f) + t * 0.013f, r = 46 + e * 14; u32 k = pk32(cmul(grad(WG, 8, frac(i * (1 / 32.0f) + t * 0.05f)), e * 0.55f)); for (int q = 0; q < 2; q++) fline(B, cx + mx_cos(a + q * 0.5f) * r * 1.3f, cy + mx_sin(a + q * 0.5f) * r, cx + mx_cos(a + q * 0.5f) * (r + 2) * 1.3f, cy + mx_sin(a + q * 0.5f) * (r + 2), k); } }
+static void warp_draw(vctx *c, surf_t *o) { warp_t *s = c->mem; up32(o, s->f[s->cur], NULL, vz_px(c, -0.8f)); int d = vz_px(c, 0.5f); u16 k = RGB(255, 244, 224); for (int i = 1; i <= 96; i++) g_line(o, s->ox[i - 1] + d, H - 1 - s->oy[i - 1], s->ox[i] + d, H - 1 - s->oy[i], k); }
+
+// ============================================================ 2. reaction and diffusion, lit like a relief
+#define RW 136
+#define RH 80
+#define RS 16000
+typedef struct { u32 g[(RW + 2) * (RH + 2)], tmp[RH + 2]; u32 look[RW * (RH + 1)]; u16 pal[16 * 64]; f32 fx, fy, front; int seed; } rd_t; // cell = u | v << 16
+static const u32 RP[5][5] = { { 0x07141F, 0x0C3A4C, 0xE2654A, 0xFFB38A, 0xFFF0DC }, { 0x120A22, 0x3A1C5C, 0x20A39E, 0x9BE8C8, 0xF7FFE8 }, { 0x1A0B0B, 0x5A1A28, 0xE0A030, 0xFFDC8C, 0xFFFBE8 }, { 0x06121C, 0x14385E, 0x7C8FE8, 0xE4B8F2, 0xFFF2FA }, { 0x0E1409, 0x2B4420, 0xD9C75B, 0xF29AA0, 0xFFF4E4 } };
+static void rd_drop(rd_t *s, int cx, int cy, int r, u32 v) { for (int x = cx - r; x <= cx + r; x++) for (int y = cy - r; y <= cy + r; y++) if (x > 0 && x <= RW && y > 0 && y <= RH && (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) s->g[x * (RH + 2) + y] = v; }
+static void rd_init(vctx *c) { rd_t *s = c->mem; for (int i = 0; i < (RW + 2) * (RH + 2); i++) s->g[i] = RS; for (int i = 0; i < 26; i++) { f32 a = i * 0.381966f, r = 7 * mx_sqrt((f32)i); rd_drop(s, 68 + (int)(mx_cos(a) * r * 1.6f), 40 + (int)(mx_sin(a) * r), 2, RS / 2 | (RS / 3) << 16); } (void)c; }
+static void rd_step(vctx *c) {
+  rd_t *s = c->mem; const int N = RH + 2; f32 t = c->t;
+  if (c->on_beat && c->kick > 0.3f) { s->seed++; f32 a = s->seed * 0.381966f, r = 12 + 26 * hash((u32)s->seed); rd_drop(s, 68 + (int)(mx_cos(a) * r * 1.7f), 40 + (int)(mx_sin(a) * r), 2 + (int)(c->bass * 2), RS / 2 | (RS / 3) << 16); }
+  if (c->on_bar && ((int)(c->beat * 0.25f) & 1)) { int x = 14 + (int)rnd(c, 108), y = 12 + (int)rnd(c, 56), r = 11 + (int)rnd(c, 9); rd_drop(s, x, y, r, RS); rd_drop(s, x, y, 2, RS / 2 | (RS / 3) << 16); } // a clearing in which it grows again
+  // the climate drifts between corals, labyrinths and dividing cells, and differs across the picture
+  int it = c->n3ds ? 8 : 4;
+  for (int n = 0; n < it; n++) {
+    memcpy(s->g, s->g + N, (size_t)N * 4); memcpy(s->g + (RW + 1) * N, s->g + RW * N, (size_t)N * 4); memcpy(s->tmp, s->g, (size_t)N * 4);
+    for (int x = 1; x <= RW; x++) { u32 *p = s->g + x * N; p[0] = p[1]; p[N - 1] = p[N - 2]; f32 q = 0.5f + 0.5f * mx_sin(x * 0.0045f + t * 0.011f); int F = (int)(lerp(0.0300f, 0.0560f, q) * 65536), K = (int)((lerp(0.0300f, 0.0560f, q) + lerp(0.0580f, 0.0625f, q)) * 65536); u32 below = p[0];
+      for (int y = 1; y <= RH; y++) { u32 m = p[y], sum = below + p[y + 1] + p[y + N] + s->tmp[y]; below = m; s->tmp[y] = m; int u = (int)(m & 0xFFFF), v = (int)(m >> 16), au = (int)(sum & 0xFFFF) - 4 * u, av = (int)(sum >> 16) - 4 * v; int r = (u * v >> 14) * v >> 14; r += r >> 5;
+        u += (au * 13 >> 6) - r + ((F * (RS - u) + 32768) >> 16); v += ((av * 13 + 64) >> 7) + r - ((K * v + 32768) >> 16); u = u < 0 ? 0 : u > RS ? RS : u; v = v < 0 ? 0 : v > RS ? RS : v; p[y] = (u32)u | (u32)v << 16; } } }
+  for (int x = 0; x < RW; x++) { const u32 *p = s->g + (x + 1) * N + 1; u32 *o = s->look + x * (RH + 1); for (int y = 0; y < RH; y++) { int v = (int)(p[y] >> 16) * 9 >> 8, l = ((int)(p[y + N] >> 16) - (int)(p[y - N] >> 16) + (int)(p[y - 1] >> 16) - (int)(p[y + 1] >> 16)); l = 128 - (l >> 5); o[y] = (u32)(v > 255 ? 255 : v) | (u32)(l < 0 ? 0 : l > 255 ? 255 : l) << 16; } o[RH] = o[RH - 1]; }
+  f32 ph = c->beat * (1 / 64.0f); int a = (int)ph % 5, b = (a + 1) % 5; f32 m = smooth((ph - (int)ph) * 4 - 3); col q[5]; for (int i = 0; i < 5; i++) q[i] = cmix(hexc(RP[a][i]), hexc(RP[b][i]), m);
+  for (int l = 0; l < 16; l++) { f32 li = (l - 7.5f) * (1 / 7.5f); for (int v = 0; v < 64; v++) { f32 x = v * (1 / 63.0f); col k = x < 0.30f ? cmix(q[0], q[1], x * 3.33f) : x < 0.42f ? cmix(q[1], q[2], (x - 0.30f) * 8.3f) : cmix(q[2], q[3], (x - 0.42f) * 1.72f); f32 g = 1 + li * 0.55f + c->kick * 0.12f; k = cmul(k, g); if (li > 0.35f) k = cmix(k, q[4], (li - 0.35f) * 1.1f); s->pal[l << 6 | v] = pk16(k); } } }
+static void rd_draw(vctx *c, surf_t *o) {
+  rd_t *s = c->mem; u32 tmp[RH + 1]; int d = vz_px(c, -0.6f); static const u16 w3[3] = { 0, 85, 171 };
+  for (int x = 0; x < W; x++) { int X = mx_iclamp(x + 3 - d, 0, 404), i = X / 3; u32 w = w3[X % 3]; const u32 *a = s->look + i * (RH + 1), *b = a + (RH + 1); for (int y = 0; y <= RH; y++) tmp[y] = (((a[y] * (256 - w) + b[y] * w)) >> 8) & 0xFF00FF;
+    u16 *p = o->px + x * H; u32 dz = x & 1 ? 0x080002 : 0x020000, dy = x & 1 ? 0x000001 : 0x0C0003; for (int y = 0; y < RH; y++, p += 3) { u32 q0 = tmp[y], q1 = tmp[y + 1], e = (q0 * 171 + q1 * 85) >> 8, f = (q0 * 85 + q1 * 171) >> 8; u32 z = q0 + dz;
+#define RL(z) s->pal[((z) >> 20 & 15) << 6 | ((z) >> 2 & 63)]
+      if (z > 0xFFFFFF) z = q0; p[0] = RL(z); e &= 0xFF00FF; z = e + dy; if (z > 0xFFFFFF || (z & 0x100)) z = e; p[1] = RL(z); f &= 0xFF00FF; p[2] = RL(f); } } }
+
+// ============================================================ 3. ink carried by a slow current, on paper
+#define NI 2200
+typedef struct { u8 a[W * H], b[W * H]; duo_t d; f32 x[NI], y[NI]; u8 life[NI]; f32 vx[27][17], vy[27][17], psi[29][19]; } ink_t;
+static const u32 IK[4][3] = { { 0xF3EAD7, 0x1C2F6B, 0xD0402B }, { 0xEFE9DD, 0x0F5B57, 0xC77B12 }, { 0xF4E6DC, 0x3B1E54, 0x1F8A8C }, { 0xECE8DA, 0x222222, 0xB3202E } };
+static void ink_pal(vctx *c, ink_t *s, int rows) { f32 ph = c->beat * (1 / 96.0f); int i = (int)ph & 3, j = (i + 1) & 3; f32 m = smooth((ph - (int)ph) * 5 - 4); col q[3]; for (int k = 0; k < 3; k++) q[k] = cmix(hexc(IK[i][k]), hexc(IK[j][k]), m);
+  col A = { -mx_log2(q[1].r + 0.02f) * 1.4f, -mx_log2(q[1].g + 0.02f) * 1.4f, -mx_log2(q[1].b + 0.02f) * 1.4f }, B = { -mx_log2(q[2].r + 0.02f) * 1.4f, -mx_log2(q[2].g + 0.02f) * 1.4f, -mx_log2(q[2].b + 0.02f) * 1.4f }; duo_pal(&s->d, q[0], &A, &B, true, rows); }
+static void ink_spawn(vctx *c, ink_t *s, int i) { int g = i % 11; f32 t = c->beat * (1 / 16.0f), k = mx_floor(t) + g; f32 cx = 40 + 320 * hash((u32)(k * 13 + g)), cy = 30 + 180 * hash((u32)(k * 29 + g * 7)); f32 a = mx_randf(&c->rng), r = 6 + 26 * hash((u32)k + 5u) + 3 * mx_randf(&c->rng); s->x[i] = mx_clamp(cx + mx_cos(a) * r, 1, W - 2); s->y[i] = mx_clamp(cy + mx_sin(a) * r, 1, H - 2); s->life[i] = (u8)(90 + rnd(c, 160)); }
+static void ink_flow(vctx *c, ink_t *s) { f32 t = c->t * 0.02f, e = 1 + 0.4f * c->energy;
+  for (int i = 0; i < 29; i++) for (int j = 0; j < 19; j++) { f32 x = i * 0.055f, y = j * 0.055f; s->psi[i][j] = e * (22 * mx_sin(x * 1.1f + 0.35f * mx_sin(y * 1.3f + t) + t * 0.7f) + 17 * mx_sin(y * 1.7f - x * 0.6f - t * 1.1f + 0.3f * mx_sin(x * 2 - t)) + 7 * mx_sin(x * 2.9f + y * 2.3f + t * 1.9f)); }
+  for (int i = 0; i < 27; i++) for (int j = 0; j < 17; j++) { s->vx[i][j] = (s->psi[i + 1][j + 2] - s->psi[i + 1][j]) * 0.09f; s->vy[i][j] = -(s->psi[i + 2][j + 1] - s->psi[i][j + 1]) * 0.09f; } }
+static void ink_move(vctx *c, ink_t *s) { f32 sp = 0.75f + 0.5f * c->bass + 1.1f * c->kick; int amt = 20 + (int)(14 * c->level);
+  for (int i = 0; i < NI; i++) { f32 x = s->x[i] * (1 / 16.0f), y = s->y[i] * (1 / 16.0f); int a = (int)x, b = (int)y; x -= a; y -= b; const f32 *p = &s->vx[a][b], *q = &s->vy[a][b]; f32 u0 = p[0] + (p[1] - p[0]) * y, u1 = p[17] + (p[18] - p[17]) * y, v0 = q[0] + (q[1] - q[0]) * y, v1 = q[17] + (q[18] - q[17]) * y;
+    f32 nx = s->x[i] + (u0 + (u1 - u0) * x) * sp, ny = s->y[i] + (v0 + (v1 - v0) * x) * sp; if (!--s->life[i] || nx < 1 || nx >= W - 1 || ny < 1 || ny >= H - 2) { ink_spawn(c, s, i); continue; } s->x[i] = nx; s->y[i] = ny; int iy = (int)ny, w = (int)((ny - iy) * 16); u8 *l = (i % 11 < 6 ? s->a : s->b) + (int)nx * H + iy; dep(l, amt * (16 - w) >> 4); dep(l + 1, amt * w >> 4); } }
+static void ink_init(vctx *c) { ink_t *s = c->mem; duo_init(c, &s->d, 9); ink_pal(c, s, 64); for (int i = 0; i < NI; i++) { ink_spawn(c, s, i); s->life[i] = (u8)(1 + rnd(c, 250)); } ink_flow(c, s); for (int i = 0; i < 60; i++) ink_move(c, s); }
+static void ink_step(vctx *c) { ink_t *s = c->mem; int p = (int)(c->frame % 10); fade8(s->a, p, 10, 4); fade8(s->b, (p + 5) % 10, 10, 4); ink_flow(c, s); ink_move(c, s); if (c->n3ds) ink_move(c, s); ink_pal(c, s, 2);
+  if (c->on_bar) { u8 *l = (int)(c->beat * 0.25f) & 1 ? s->a : s->b; int cx = 50 + (int)rnd(c, 300), cy = 40 + (int)rnd(c, 160); for (int i = 0; i < 700; i++) { f32 a = mx_randf(&c->rng), r = mx_sqrt(0.5f + 0.5f * mx_randf(&c->rng)); r = 24 * r * r * r; int x = cx + (int)(mx_cos(a) * r), y = cy + (int)(mx_sin(a) * r); dep(l + mx_iclamp(x, 0, W - 1) * H + mx_iclamp(y, 0, H - 1), 90); } } }
+static void ink_draw(vctx *c, surf_t *o) { ink_t *s = c->mem; duo_draw(o, &s->d, s->a, s->b, vz_px(c, -0.7f), vz_px(c, 0.5f)); }
+
+// ============================================================ 4. strange attractor, drawn as light on two depths
+typedef struct { u8 a[W * H], b[W * H]; duo_t d; i16 sn[1024]; int x, y; } att_t;
+static const f32 AP[7][4] = { { -1.4f, 1.6f, 1.0f, 0.7f }, { 1.7f, 1.7f, 0.6f, 1.2f }, { -1.7f, 1.3f, -0.1f, -1.2f }, { 1.5f, -1.8f, 1.6f, 0.9f }, { -1.8f, -2.0f, -0.5f, -0.9f }, { 1.6f, -0.6f, -1.2f, 1.6f }, { -1.7f, 1.8f, -1.9f, -0.4f } };
+static const u32 AC[4][2] = { { 0x3A7BFF, 0xFF8A3A }, { 0x21C7A8, 0xFF4F8A }, { 0x8A4BFF, 0xFFC04A }, { 0xFF3A50, 0x4AC8FF } };
+static void att_pal(vctx *c, att_t *s, int rows) { f32 ph = c->beat * (1 / 64.0f); int i = (int)ph & 3, j = (i + 1) & 3; f32 m = smooth((ph - (int)ph) * 4 - 3); col A = cmix(hexc(AC[i][0]), hexc(AC[j][0]), m), B = cmix(hexc(AC[i][1]), hexc(AC[j][1]), m); f32 k = 3.0f; A = (col){ A.r * A.r * k + 0.12f, A.g * A.g * k + 0.12f, A.b * A.b * k + 0.12f }; B = (col){ B.r * B.r * k + 0.12f, B.g * B.g * k + 0.12f, B.b * B.b * k + 0.12f }; duo_pal(&s->d, (col){ 0.018f, 0.016f, 0.045f }, &A, &B, false, rows); }
+static void att_init(vctx *c) { att_t *s = c->mem; duo_init(c, &s->d, 4); att_pal(c, s, 64); for (int i = 0; i < 1024; i++) s->sn[i] = (i16)(mx_sin(i * (1 / 1024.0f)) * 4096); s->x = 400; s->y = 300; }
+static void att_step(vctx *c) {
+  att_t *s = c->mem; fade8(s->a, (int)(c->frame & 1), 2, 4); fade8(s->b, (int)(c->frame & 1), 2, 4); att_pal(c, s, 2);
+  f32 ph = c->beat * (1 / 32.0f), m = smooth((ph - mx_floor(ph)) * 1.35f - 0.35f); int i = (int)ph % 7, j = (i + 1) % 7; f32 P[4]; for (int k = 0; k < 4; k++) P[k] = lerp(AP[i][k], AP[j][k], m) + 0.035f * mx_sin(c->t * 0.05f + k * 0.27f); P[0] += 0.03f * c->kick; P[2] += 0.02f * c->mid;
+  // x in 4096ths; angle in 1024ths of a turn = x * a * 1024 / (2 pi) / 4096
+  const f32 q = 1024 / 6.2831853f / 4096 * 65536; int a = (int)(P[0] * q), b = (int)(P[1] * q), C = (int)(P[2] * 4096), D = (int)(P[3] * 4096), x = s->x, y = s->y, z; const i16 *S = s->sn;
+  f32 r = c->t * 0.012f, sc = 50 + 5 * c->bass; int cr = (int)(mx_cos(r) * 4096), sr = (int)(mx_sin(r) * 4096), sx = (int)(sc * 1.45f * 16), sy = (int)(sc * 16);
+#define SN(v) S[((v) >> 16) & 1023]
+  int n = c->n3ds ? 16000 : 7500; while (n--) { int nx = SN(a * y) + (C * SN(a * x + (256 << 16)) >> 12), ny = SN(b * x) + (D * SN(b * y + (256 << 16)) >> 12); z = x; x = nx; y = ny; int X = (x * cr + z * sr) >> 12, Z = (z * cr - x * sr) >> 12, px = 200 + (X * sx >> 16), py = 120 + (y * sy >> 16); if ((unsigned)px < W && (unsigned)py < H) dep((Z > 0 ? s->a : s->b) + px * H + py, 22); }
+  s->x = x; s->y = y; if (x < 40 && x > -40 && y < 40 && y > -40) s->x = 1000 + (int)rnd(c, 3000); }
+static void att_draw(vctx *c, surf_t *o) { att_t *s = c->mem; duo_draw(o, &s->d, s->b, s->a, vz_px(c, -0.9f), vz_px(c, 0.6f)); }
+
+// ============================================================ 5. tunnel of ribs and lit windows
+#define TW 272
+#define TH 176
+typedef struct { u32 f[FW * FH], tab[TW * TH]; u8 tex[128 * 64]; u32 mat[256], fog[256], glow[256]; i8 sh[2][W]; f32 z, tw, cx, cy; } tun_t;
+static const u32 TC[4][4] = { { 0x0B1030, 0x3BD0FF, 0xFF5E9A, 0xFFE8B0 }, { 0x1A0A1E, 0xFF9B3A, 0xFF3F5E, 0xFFE27A }, { 0x05201E, 0x5BF0B0, 0xE8F06A, 0xB8FFF0 }, { 0x140A33, 0xA06BFF, 0x4AA8FF, 0xFFC8F0 } };
+static void tun_init(vctx *c) { tun_t *s = c->mem;
+  for (int x = 0; x < TW; x++) for (int y = 0; y < TH; y++) { f32 dx = x - TW / 2 + 0.5f, dy = y - TH / 2 + 0.5f, r = mx_sqrt(dx * dx + dy * dy), a = mx_atan2(dy, dx) + 0.5f, d = 3000 / (r + 3); if (d > 255) d = 255; s->tab[x * TH + y] = (u32)(a * 65535) << 16 | (u32)(d * 256); }
+  // texture: 64 around (4 bays of 16), 128 along (8 cells of 16). 0..63 stone shades, 64 + id * 8 + shade windows
+  for (int v = 0; v < 128; v++) for (int u = 0; u < 64; u++) { int a = u & 15, b = v & 15, bay = u >> 4, cell = v >> 4, m; f32 n = hash((u32)(u * 131 + v * 7)); int e = a < b ? a : b, e2 = 15 - (a > b ? a : b); if (e2 < e) e = e2;
+      if (a < 2 || b < 2) m = 44 + (a == 0 || b == 0 ? 14 : 0) + (int)(n * 5); else if (e < 4) m = 10 + (int)(n * 10); else if (((bay + cell) & 1) && (a == 8 || a == 7 || b == 8 || b == 7)) m = 30; else if ((a + b) % 11 == 0 && !((bay + cell) & 1)) m = 26; else m = 64 + ((bay * 5 + cell * 3) & 15) * 8 + mx_iclamp((int)((8 - (a > 8 ? a - 8 : 8 - a)) * 0.5f + (8 - (b > 8 ? b - 8 : 8 - b)) * 0.5f), 0, 7);
+      s->tex[v << 6 | u] = (u8)m; } }
+static void tun_step(vctx *c) {
+  tun_t *s = c->mem; f32 t = c->t; s->z += c->dt * (18 + 26 * c->energy + 70 * c->kick); if (s->z > 4096) s->z -= 4096; s->tw = 0.9f * mx_sin(t * 0.017f) + 0.5f * mx_sin(t * 0.041f); s->cx = 30 * mx_sin(t * 0.031f); s->cy = 20 * mx_sin(t * 0.043f + 0.2f);
+  f32 ph = c->beat * (1 / 64.0f); int i = (int)ph & 3, j = (i + 1) & 3; f32 m = smooth((ph - (int)ph) * 4 - 3); col q[4]; for (int k = 0; k < 4; k++) q[k] = cmix(hexc(TC[i][k]), hexc(TC[j][k]), m);
+  for (int k = 0; k < 64; k++) s->mat[k] = pk32(cmul(cmix(q[0], cmix(q[3], q[0], 0.35f), k * (1 / 80.0f)), 0.5f + k * 0.016f));
+  int step = (int)(c->beat * 2); for (int w = 0; w < 16; w++) { f32 e = c->band[w * 2], hit = ((step * 7 + w * 5) & 15) < 3 ? 1 - frac(c->beat * 2) : 0; f32 l = 0.16f + 0.75f * e * e + 0.8f * hit; for (int k = 0; k < 8; k++) s->mat[64 + w * 8 + k] = pk32(cmix(cmul(cmix(q[1], q[2], (w & 3) * 0.33f), l * (0.45f + k * 0.09f)), q[3], sat(l - 0.6f) * k * 0.1f)); }
+  f32 pulse = 8 + 110 * c->phase * c->phase; for (int k = 0; k < 256; k++) { f32 f = mx_exp2(-k * 0.030f) * (k < 14 ? 0.55f + k * 0.032f : 1); f32 g = k > 150 ? 1 : k * (1 / 150.0f), w = (k - pulse) * 0.09f; f32 pu = mx_exp2(-w * w) * (1 - c->phase) * (0.12f + 0.5f * c->bass); int fl = (int)(f * 256); s->fog[k] = (u32)fl; col gl = cmix(cmul(cmix(q[0], q[2], 0.45f), g * g * 0.9f), q[3], g * g * g * 0.75f); gl = cmix(gl, q[1], pu * 0.8f); gl = cmul(gl, sat(1.0f - f * 0.97f)); s->glow[k] = pk32(gl); }
+  int ox = TW / 2 - FW / 2 - (int)s->cx, oy = TH / 2 - FH / 2 - (int)s->cy, tw = (int)(s->tw * 256), rot = (int)(frac(t * 0.011f) * 65536), zz = (int)(s->z * 256);
+  for (int x = 0; x < FW; x++) { const u32 *p = s->tab + mx_iclamp(x + ox, 0, TW - 1) * TH + oy; u32 *o = s->f + x * FH; for (int y = 0; y < FH; y++) { u32 k = p[y]; int d = (int)(k & 0xFFFF), a = (int)(k >> 16) + (d * tw >> 9) + rot; u32 mt = s->mat[s->tex[((d + zz) >> 7 & 127) << 6 | (a >> 9 & 63)]], l = s->fog[d >> 8], g = s->glow[d >> 8]; o[y] = (((mt & 0xFF00FF) * l >> 8) & 0xFF00FF) + (((mt & 0xFF00) * l >> 8) & 0xFF00) + g; } }
+  int c0 = 200 + (int)(s->cx * 2); for (int x = 0; x < W; x++) { int e = x - c0; if (e < 0) e = -e; s->sh[0][x] = (i8)mx_iclamp(127 - e, 0, 127); } }
+static void tun_draw(vctx *c, surf_t *o) { tun_t *s = c->mem; i8 sh[W]; int d = vz_px(c, -1.0f); for (int x = 0; x < W; x++) sh[x] = (i8)(d * s->sh[0][x] / 127); up32(o, s->f, sh, 0); }
+
+// ============================================================ 6. rose window: a living Voronoi diagram in lead and glass
+#define NS 73
+typedef struct { u16 cv[W * H]; u8 own[4][H + 4]; u8 grain[1024]; f32 sx[NS], sy[NS]; u8 ring[NS], ord[NS]; f32 lum[NS]; u16 pal[NS][32]; struct { f32 x, y, v, z; } mote[36]; } rose_t;
+static const u32 GC[4][6] = { { 0x1B49C8, 0xC81E32, 0xF0B428, 0x1C8F6A, 0x6B2BB0, 0x36A8E0 }, { 0xE0562A, 0xF2C14E, 0x8C1C3C, 0x2C6E8F, 0xF08A5D, 0x46307A }, { 0x0E7C7B, 0x3FD0B0, 0x1D3FA0, 0xE8E27A, 0x7A2A8C, 0xD8436A }, { 0x3A5BD0, 0xA8C8F0, 0x7A3FC0, 0xF0D8A0, 0x2A2F7C, 0xE86A9A } };
+static void rose_init(vctx *c) { rose_t *s = c->mem; int n = 0; static const u8 cnt[6] = { 1, 8, 12, 16, 16, 20 }; for (int r = 0; r < 6; r++) for (int i = 0; i < cnt[r]; i++) s->ring[n++] = (u8)r; f32 v = 0; for (int i = 0; i < 1024; i++) { v = v * 0.86f + mx_randf(&c->rng) * 0.9f; s->grain[i] = (u8)mx_iclamp((int)(4 + v * 1.6f), 0, 8); } for (int i = 0; i < NS; i++) s->ord[i] = (u8)i; for (int i = 0; i < 36; i++) { s->mote[i].x = (f32)rnd(c, W); s->mote[i].y = (f32)rnd(c, H); s->mote[i].v = 3 + (f32)rnd(c, 9); s->mote[i].z = 0.3f + hash((u32)i) * 0.7f; } }
+static void rose_step(vctx *c) {
+  rose_t *s = c->mem; f32 t = c->t; static const f32 rad[6] = { 0, 34, 66, 100, 146, 205 }; f32 loose = 0.5f - 0.5f * mx_cos(c->beat * (1 / 96.0f)); loose = 0.05f + 0.95f * loose * loose; int k = 0, cnt = 0;
+  f32 ph = c->beat * (1 / 64.0f); int a = (int)ph & 3, b = (a + 1) & 3; f32 m = smooth((ph - (int)ph) * 4 - 3), sunx = 200 + 150 * mx_sin(t * 0.013f), suny = 90 + 60 * mx_sin(t * 0.019f);
+  for (int i = 0; i < NS; i++) { int r = s->ring[i]; if (i && s->ring[i - 1] != r) k = 0; cnt = r == 0 ? 1 : r == 1 ? 8 : r == 2 ? 12 : r < 5 ? 16 : 20; f32 an = (k + (r & 1) * 0.5f) / cnt + t * 0.0035f * (r & 1 ? 1 : -1) * (0.3f + loose), h1 = hash((u32)i * 3 + 1), h2 = hash((u32)i * 3 + 2), R = rad[r] * (1 + 0.02f * mx_sin(t * 0.1f + r * 0.2f)) + 3.5f * c->kick * (r == 1 || r == 2);
+    s->sx[i] = 200 + mx_cos(an) * R * (r > 3 ? 1.1f : 1) + loose * 24 * mx_sin(t * (0.02f + 0.03f * h1) + h2); s->sy[i] = 120 + mx_sin(an) * R + loose * 20 * mx_sin(t * (0.02f + 0.03f * h2) + h1);
+    // light: a wave runs outward on every beat, the bands light their own panes, the sun wanders
+    f32 w = c->phase * 7 - r, wave = w > 0 && w < 3 ? (1 - w * 0.33f) * (w < 0.3f ? w * 3.3f : 1) : 0, dx = s->sx[i] - sunx, dy = s->sy[i] - suny, sun = mx_exp2(-(dx * dx + dy * dy) * (1 / 14000.0f)), tgt = 0.40f + 0.42f * sun + 0.34f * c->band[(i * 7 + r) & 31] + 0.36f * wave * (0.35f + 0.65f * c->bass); s->lum[i] += (tgt - s->lum[i]) * 0.35f;
+    int q = r == 0 ? 2 : r == 5 ? (k % 3 ? 4 : 0) : (k * (r == 3 ? 3 : 1) + r) % (r & 1 ? 2 : 3) + (r == 2 ? 1 : r == 4 ? 3 : 0); q %= 6; col g = cmix(hexc(GC[a][q]), hexc(GC[b][q]), m); f32 l = s->lum[i];
+    for (int j = 0; j < 32; j++) { f32 z = l * (0.45f + j * 0.027f); col o = cmul(g, z * 1.15f); if (z > 0.62f) o = cmix(o, (col){ 1, 0.97f, 0.86f }, (z - 0.62f) * 0.95f); s->pal[i][j] = pk16(o); } k++; }
+  for (int i = 1; i < NS; i++) { u8 o = s->ord[i]; int j = i; while (j && s->sy[s->ord[j - 1]] < s->sy[o]) { s->ord[j] = s->ord[j - 1]; j--; } s->ord[j] = o; } // by memory row = descending y
+  // each column: lower envelope of parabolas = exact cells as vertical runs
+  f32 my[NS]; for (int i = 0; i < NS; i++) my[i] = 239 - s->sy[s->ord[i]];
+  for (int x = -1; x <= W; x++) { u8 st[NS]; f32 sg[NS + 1], hh[NS]; int n = 0; f32 px[NS];
+    for (int i = 0; i < NS; i++) { f32 dx = x - s->sx[s->ord[i]], h = dx * dx + my[i] * my[i], z = -1; while (n) { int p = st[n - 1]; f32 dy = my[i] - my[p]; if (dy < 0.01f) { if (h < hh[n - 1]) { n--; continue; } z = 1e9f; break; } z = (h - hh[n - 1]) / (2 * dy); if (z <= sg[n - 1]) n--; else break; } if (z > 239) continue; if (!n) z = -1; st[n] = (u8)i; sg[n] = z; hh[n] = h; px[n] = dx; n++; }
+    u8 *w = s->own[(x + 4) & 3]; int y = 0; u16 *o = x >= 0 && x < W ? s->cv + x * H : NULL; const u8 *g = s->grain + ((x * 5) & 511);
+    for (int i = 0; i < n; i++) { int e = i + 1 < n ? mx_iclamp((int)sg[i + 1] + 1, 0, H) : H, id = s->ord[st[i]]; if (y >= e) continue; memset(w + 2 + y, id, (size_t)(e - y)); if (o) { const u16 *pal = s->pal[id]; const u8 *gg = g + (id * 37 & 255); int Y = (int)my[st[i]], dy = y - Y, d2 = mx_iclamp((int)(px[i] * px[i]) + dy * dy, 0, 1 << 20); for (; y < e; y++, dy++) { int q = 25 - (d2 >> 6) + gg[y] - 4; if (q < 4) q = 4; o[y] = pal[q > 31 ? 31 : q]; d2 += 2 * dy + 1; } } y = e; }
+    w[0] = w[1] = w[2]; w[H + 2] = w[H + 3] = w[H + 1];
+    if (x >= 1) { u16 *p = s->cv + (x - 1) * H; const u8 *l = s->own[(x + 2) & 3] + 2, *q = s->own[(x + 3) & 3] + 2, *r = w + 2; for (int j = 0; j < H; j++) { u32 e = (u32)(l[j] ^ r[j]) | (u32)(q[j - 1] ^ q[j + 1]); if (e) p[j] = q[j] != l[j] || q[j] != q[j + 1] ? RGB(34, 32, 40) : RGB(10, 10, 16); } } }
+  for (int i = 0; i < 36; i++) { s->mote[i].y -= s->mote[i].v * c->dt * (0.6f + c->mid); s->mote[i].x += mx_sin(t * 0.1f + i * 0.1f) * 0.25f; if (s->mote[i].y < 0) s->mote[i].y += H; if (s->mote[i].x < 0) s->mote[i].x += W; if (s->mote[i].x >= W) s->mote[i].x -= W; } }
+static void rose_draw(vctx *c, surf_t *o) { rose_t *s = c->mem; int d = vz_px(c, -0.5f); for (int x = 0; x < W; x++) memcpy(o->px + x * H, s->cv + mx_iclamp(x - d, 0, W - 1) * H, H * 2);
+  for (int i = 0; i < 36; i++) { int x = (int)s->mote[i].x + vz_px(c, s->mote[i].z), y = (int)s->mote[i].y; f32 tw = 0.5f + 0.5f * mx_sin(c->t * 0.3f + i * 0.37f); if (x < 0 || x >= W || y < 0 || y >= H) continue; u16 *p = o->px + x * H + H - 1 - y; *p = g_mix(*p, RGB(255, 245, 215), (int)(8 + 20 * tw * (0.4f + 0.6f * c->high))); } }
+
+// ============================================================ 7. kaleidoscope with three mirrors
+typedef struct { u16 tab[2][201 * 120]; int build, geo, show; u16 tex[128 * 64]; i8 sn[256]; } kal_t;
+static const u32 KC[4][6] = { { 0x0A0F2C, 0x1C4E9A, 0x37C5C0, 0xF6E7B4, 0xF2743C, 0xA81E4E }, { 0x160A1E, 0x6A1B5A, 0xE8437A, 0xFFC27A, 0xFFF3D0, 0x2C8C99 }, { 0x06201C, 0x0F6A50, 0x8CD46A, 0xFFF0A8, 0xE8A02C, 0x9A2C1C }, { 0x10102E, 0x4A3FB0, 0x9A8CF0, 0xF8D8F0, 0x5AD8E8, 0xE85A9A } };
+static void kal_cols(kal_t *s, int geo, int from, int n) { u16 *t = s->tab[geo & 1]; f32 R = geo % 3 == 0 ? 104 : geo % 3 == 1 ? 78 : 60, k = 104 / R; for (int x = from; x < from + n && x <= 200; x++) for (int y = 0; y < 120; y++) { f32 u = x + 0.5f, v = y + 0.5f; if (geo & 1) { f32 q = u; u = v; v = q; }
+      for (int it = 0; it < 12; it++) { if (v < 0) v = -v; f32 d = u * 0.5f - v * 0.8660254f; if (d < 0) { u -= 2 * d * 0.5f; v += 2 * d * 0.8660254f; if (v < 0) v = -v; } if (u > R) { u = 2 * R - u; continue; } if (u * 0.5f - v * 0.8660254f >= -0.01f) break; } // walls: v = 0, 30 degrees, u = R
+      t[x * 120 + y] = (u16)(mx_iclamp((int)(u * k), 0, 127) << 6 | mx_iclamp((int)(v * k), 0, 63)); } }
+static void kal_init(vctx *c) { kal_t *s = c->mem; for (int i = 0; i < 256; i++) s->sn[i] = (i8)(mx_sin(i * (1 / 256.0f)) * 127); kal_cols(s, 0, 0, 201); s->build = 999; (void)c; }
+static void kal_step(vctx *c) {
+  kal_t *s = c->mem; f32 t = c->t; int g = (int)(t * (1 / 34.0f)); if (g != s->geo && s->build > 200) { s->geo = g; s->build = 0; } if (s->build <= 200) { kal_cols(s, s->geo, s->build, 7); s->build += 7; if (s->build > 200) s->show = s->geo & 1; }
+  f32 ph = c->beat * (1 / 64.0f); int a = (int)ph & 3, b = (a + 1) & 3; f32 m = smooth((ph - (int)ph) * 4 - 3); col q[6]; for (int k = 0; k < 6; k++) q[k] = cmix(hexc(KC[a][k]), hexc(KC[b][k]), m);
+  u16 pal[128]; for (int i = 0; i < 128; i++) { f32 v = i * (1 / 128.0f), l = frac(v * 6 + t * 0.12f); int z = (int)(v * 6 + t * 0.12f) % 3; col k = cmix(q[z], q[z == 2 ? 0 : z + 1], l); l = l < 0.5f ? l : 1 - l; if (l < 0.07f) k = cmix(q[3], k, l * 14); pal[i] = pk16(cmul(k, 0.62f + 0.2f * c->level + 0.25f * c->kick)); }
+  int p1 = (int)(t * 11), p2 = (int)(t * 17), p3 = (int)(t * 23 + 30 * c->bass); const i8 *S = s->sn; for (int x = 0; x < 112; x++) { u16 *o = s->tex + x * 64; int e = S[(x * 3 + p1) & 255] * 2, f = x * 2 - p2; for (int y = 0; y < 64; y++) { int v = e + S[(f + y * 5) & 255] + S[((x * x + y * y) / 36 - p3) & 255]; o[y] = pal[((v + 512) >> 3) & 127]; } }
+  surf_t T = { s->tex, 128, 64 }; for (int i = 0; i < 13; i++) { f32 h = hash((u32)i * 5 + 3), sp = 0.012f + 0.02f * h, u = 52 + 54 * mx_sin(t * sp + h * 7), v = u * 0.29f + u * 0.31f * mx_sin(t * sp * 1.37f + h * 3), r = 3 + 6 * hash((u32)i * 5 + 4), e = c->band[(i * 5) & 31]; r *= 0.75f + 0.45f * e + (i % 4 == 0 ? 0.35f * c->kick : 0); int X = (int)u, Y = 63 - (int)v, Rr = (int)r; col k = q[2 + i % 4];
+    if (i % 3 == 2) { f32 an = t * 0.05f + h; int dx = (int)(mx_cos(an) * r * 2.6f), dy = (int)(mx_sin(an) * r * 2.6f); u16 k0 = pk16(cmul(q[0], 0.7f)), k1 = pk16(cmix(k, q[3], 0.3f + 0.6f * e)); for (int w = -2; w <= 2; w++) g_line(&T, X - dx, Y - dy + w, X + dx, Y + dy + w, w == -2 || w == 2 ? k0 : k1); continue; }
+    g_disc(&T, X, Y, Rr + 2, pk16(cmul(q[0], 0.6f))); g_disc(&T, X, Y, Rr + 1, pk16(q[3])); g_disc(&T, X, Y, Rr, pk16(cmul(k, 0.55f))); g_disc(&T, X, Y - Rr / 5, Rr * 3 / 4, pk16(cmul(k, 0.85f + 0.3f * e))); g_disc(&T, X - Rr / 4, Y - Rr / 3, Rr / 3, pk16(cmix(k, (col){ 1, 1, 1 }, 0.55f + 0.4f * e))); } }
+static void kal_draw(vctx *c, surf_t *o) { kal_t *s = c->mem; const u16 *tx = s->tex; int d = vz_px(c, 1.0f); for (int x = 0; x < W; x++) { int e = x < 200 ? 200 - x : x - 200, X = x - 200 + d - d * e / 90; if (X < 0) X = -1 - X; if (X > 200) X = 200; const u16 *p = s->tab[X < s->build && s->build <= 200 ? s->geo & 1 : s->show] + X * 120; u16 *u = o->px + x * H + 120, *v = u - 1; for (int y = 0; y < 120; y++) { u16 k = tx[p[y]]; *u++ = k; *v-- = k; } } }
+
+// ============================================================ 8. interference of rings and spirals on two planes
+typedef struct { u16 dist[W * H]; u8 ang[W * H]; u8 prof[2][256]; u16 pal[256]; f32 x1, y1, x2, y2, p1, p2; int f1, f2, n; } moi_t;
+static const u32 MC[4][4] = { { 0xF4EBD8, 0xD8432E, 0x1E3A5C, 0x14121A }, { 0x0B0E1C, 0x39C6D8, 0xF0508C, 0xFFF2D8 }, { 0xF2E6C4, 0x128A78, 0xE88A24, 0x20162C }, { 0x120A20, 0xF0A83C, 0x6A5BF0, 0xFDF4FF } };
+static void moi_init(vctx *c) { moi_t *s = c->mem; for (int x = 0; x < W; x++) for (int y = 0; y < H; y++) { f32 u = x + 0.5f, v = y + 0.5f; s->dist[x * H + y] = (u16)(mx_sqrt(u * u + v * v) * 64); s->ang[x * H + y] = (u8)mx_iclamp((int)(mx_atan2(v, u) * 1024), 0, 255); } (void)c; }
+static void moi_step(vctx *c) {
+  moi_t *s = c->mem; f32 t = c->t; s->x1 = 200 + 120 * mx_sin(t * 0.021f); s->y1 = 120 + 60 * mx_sin(t * 0.034f + 0.1f); s->x2 = 200 - 110 * mx_sin(t * 0.017f + 0.05f); s->y2 = 120 + 70 * mx_cos(t * 0.027f);
+  s->p1 += c->dt * (90 + 420 * c->kick); s->p2 += c->dt * (60 + 160 * c->mid); if (s->p1 > 65536) s->p1 -= 65536; if (s->p2 > 65536) s->p2 -= 65536;
+  f32 w1 = 17 + 4 * mx_sin(t * 0.013f), w2 = 15 + 4 * mx_sin(t * 0.019f + 0.3f); s->f1 = (int)(1024 / w1); s->f2 = (int)(1024 / w2); int sec = (int)(c->beat * (1 / 32.0f)); static const i8 arms[6] = { 0, 4, -6, 8, 2, -12 }; s->n = arms[sec % 6];
+  f32 duty1 = 0.5f + 0.16f * c->bass - 0.05f, duty2 = 0.44f + 0.18f * c->high; for (int i = 0; i < 256; i++) { f32 a = i * (1 / 128.0f) - 1; if (a < 0) a = -a; s->prof[0][i] = (u8)(sat((a - duty1) * 7 + 0.5f) * 15.9f); s->prof[1][i] = (u8)(sat((a - duty2) * 7 + 0.5f) * 15.9f); }
+  f32 ph = c->beat * (1 / 64.0f); int i = (int)ph & 3, j = (i + 1) & 3; f32 m = smooth((ph - (int)ph) * 5 - 4); col q[4]; for (int k = 0; k < 4; k++) q[k] = cmix(hexc(MC[i][k]), hexc(MC[j][k]), m); q[1] = cmix(q[1], q[3], 0.18f * c->kick);
+  for (int a = 0; a < 16; a++) for (int b = 0; b < 16; b++) { f32 u = a * (1 / 15.0f), v = b * (1 / 15.0f); s->pal[a << 4 | b] = pk16(cmix(cmix(q[0], q[1], u), cmix(q[2], q[3], u), v)); } }
+static void moi_draw(vctx *c, surf_t *o) {
+  moi_t *s = c->mem; int d1 = vz_px(c, -0.9f), d2 = vz_px(c, 0.7f), cx1 = (int)s->x1 + d1, cy1 = (int)s->y1, cx2 = (int)s->x2 + d2, cy2 = (int)s->y2, p1 = 65536 - (int)s->p1, p2 = (int)s->p2, f1 = s->f1, f2 = s->f2;
+  for (int x = 0; x < W; x++) { int a = x - cx1, b = x - cx2; bool neg = b < 0; if (a < 0) a = -1 - a; if (b < 0) b = -1 - b; if (a >= W) a = W - 1; if (b >= W) b = W - 1; const u16 *A = s->dist + a * H, *B = s->dist + b * H; const u8 *G = s->ang + b * H; u16 *q = o->px + x * H; int y = 0;
+    while (y < H) { int e = H; if (y < cy1 && cy1 < e) e = cy1; if (y < cy2 && cy2 < e) e = cy2; int i = y - cy1, di = 1, k = y - cy2, dk = 1; bool up = k < 0; if (i < 0) { i = -1 - i; di = -1; } if (k < 0) { k = -1 - k; dk = -1; } int n = neg != up ? -s->n : s->n, base = p2 + (neg ? s->n * 128 : 0) + (neg != up ? 0 : 0);
+      for (; y < e; y++, i += di, k += dk) q[y] = s->pal[s->prof[0][((A[i] * f1 >> 8) + p1) & 255] << 4 | s->prof[1][((B[k] * f2 >> 8) + base + (G[k] * n >> 2)) & 255]]; } } }
+
+// ============================================================ 9. a tree through the seasons
+#define NP 70
+typedef struct { u16 sky[2][H]; u8 hill[2][W]; struct { f32 x, y, z, v; } p[NP]; f32 grow, leaf, year; u32 seed; f32 wind; } tree_t;
+typedef struct { vctx *c; surf_t *o; tree_t *s; f32 grow, leaf, wind, cr, sr; u16 bark[11], lf[4]; int nl; } tdraw;
+// spring, summer, autumn, winter: sky top, sky low, far hill, near hill, bark, leaf a, leaf b, moon
+static const u32 SN4[4][8] = { { 0x1D2350, 0xF0A8A0, 0x7A5A8C, 0x2C2348, 0x2A1828, 0xFFC4D6, 0xFF7FA6, 0xFFF0D8 }, { 0x0A3A5C, 0xA8E0C8, 0x3A7C80, 0x103C40, 0x1C2018, 0x9ADB5A, 0x2F9A5A, 0xFFFBE0 }, { 0x2A1440, 0xF58A3C, 0x8C3A4C, 0x3A1530, 0x1E0E18, 0xFFC23C, 0xE8482C, 0xFFE0A0 }, { 0x060C24, 0x6A8CC0, 0x34507C, 0xC8D8EC, 0x141826, 0xF4FAFF, 0xB4D0F0, 0xF4F8FF } };
+static void tree_init(vctx *c) { tree_t *s = c->mem; s->seed = 77; s->grow = 3; for (int x = 0; x < W; x++) { s->hill[0][x] = (u8)(58 + 11 * mx_sin(x * 0.0031f + 0.2f) + 6 * mx_sin(x * 0.0083f)); s->hill[1][x] = (u8)(24 + 12 * mx_sin(x * (0.5f / 400)) + 2 * mx_sin(x * 0.011f)); } for (int i = 0; i < NP; i++) { s->p[i].x = (f32)rnd(c, W); s->p[i].y = -10 - (f32)rnd(c, 200); s->p[i].z = hash((u32)i * 11); s->p[i].v = 14 + 16 * hash((u32)i * 7); } }
+static void tree_cols(const tree_t *s, col *q) { int i = (int)s->year & 3, j = (i + 1) & 3; f32 m = smooth((s->year - (int)s->year) * 4 - 3); for (int k = 0; k < 8; k++) q[k] = cmix(hexc(SN4[i][k]), hexc(SN4[j][k]), m); }
+static void tree_step(vctx *c) {
+  tree_t *s = c->mem; f32 b = c->dt * 2.1f, ph; s->year += b * (1 / 36.0f); if (s->year >= 8) { s->year -= 8; s->seed += 101; s->grow = 2; } ph = s->year - (int)s->year; int se = (int)s->year & 3; if (s->grow < 10) s->grow += b * (0.10f + 0.6f * c->kick);
+  f32 full = se == 3 ? 0.5f : 1, tl = ph < 0.35f ? ph * 2.86f * full : ph > 0.8f && se >= 2 ? full * (1 - (ph - 0.8f) * 5) : full; if (se == 1) tl = 1; if (s->grow < 7) tl = 0; s->leaf += (tl - s->leaf) * 0.03f; s->wind += ((0.25f + 0.55f * c->energy + 0.6f * c->bass) - s->wind) * 0.05f;
+  col q[8]; tree_cols(s, q); for (int y = 0; y < H; y++) { f32 v = y * (1 / 200.0f); col k = cmix(q[1], q[0], smooth(v)); k = cmul(k, 1 + 0.06f * c->kick * (1 - sat(v))); u32 u = pk32(k); s->sky[0][y] = to16(u + (y & 1 ? 0x060306 : 0)); s->sky[1][y] = to16(u + (y & 1 ? 0x020102 : 0x040204)); }
+  for (int i = 0; i < NP; i++) { s->p[i].y += s->p[i].v * c->dt * (0.7f + 0.8f * c->high); s->p[i].x += (12 * s->wind + 8 * mx_sin(c->t * 0.2f + i * 0.13f)) * c->dt * 2; if (s->p[i].x >= W) s->p[i].x -= W; if (s->p[i].x < 0) s->p[i].x += W; if (s->p[i].y > 225) { s->p[i].y = 40 + (f32)rnd(c, 90); s->p[i].x = 90 + (f32)rnd(c, 200); } } }
+static void limb(surf_t *o, f32 x0, f32 y0, f32 x1, f32 y1, f32 w0, f32 w1, u16 c, u16 hi) { f32 dx = x1 - x0, dy = y1 - y0, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy; if (w0 < 1.2f) { g_line(o, (int)x0, (int)y0, (int)x1, (int)y1, c); return; }
+  if (ay >= ax) { int n = (int)ay + 1; f32 q = 1.0f / n, sx = dx * q, sy = dy * q, sw = (w1 - w0) * q; for (; n-- >= 0; x0 += sx, y0 += sy, w0 += sw) { int a = (int)(x0 - w0 * 0.5f), b = (int)(w0 + 0.5f); g_rect(o, a, (int)y0, b < 1 ? 1 : b, 1, c); if (b > 3) g_rect(o, a + b - 1 - b / 5, (int)y0, 1 + b / 5, 1, hi); } } else { int n = (int)ax + 1; f32 q = 1.0f / n, sx = dx * q, sy = dy * q, sw = (w1 - w0) * q; for (; n-- >= 0; x0 += sx, y0 += sy, w0 += sw) { int a = (int)(y0 - w0 * 0.5f), b = (int)(w0 + 0.5f); g_vline(o, (int)x0, a, a + (b < 1 ? 1 : b) - 1, c); } } }
+static void grow_branch(tdraw *d, int lv, u32 id, f32 x, f32 y, f32 z, f32 dx, f32 dy, f32 dz, f32 len) {
+  f32 g = d->grow - lv; if (g <= 0) return; if (g > 1) g = 1; vctx *c = d->c; f32 L = len * g, nx = x + dx * L, ny = y - dy * L, nz = z + dz * L; static const f32 wid[12] = { 13, 9, 6.4f, 4.6f, 3.3f, 2.4f, 1.8f, 1.2f, 1, 1, 1, 1 }; f32 mat = sat((d->grow - lv) * 0.18f + 0.1f);
+  limb(d->o, x + vz_px(c, z * 0.014f), y, nx + vz_px(c, nz * 0.014f), ny, wid[lv] * mat, wid[lv + 1] * mat, d->bark[lv], d->bark[10]);
+  if (lv >= 7) { f32 h = hash(id * 7 + 1); if (h < d->leaf * (lv == 9 ? 1 : 0.55f)) { int X = (int)nx + vz_px(c, nz * 0.014f) + (int)(h * 5) - 2, Y = (int)ny; u16 k = d->lf[(id * 5 + (nz > 0)) & 3]; int r = h < d->leaf * 0.35f ? 2 : 1; g_rect(d->o, X - r, Y - r + 1, 2 * r + 1, 2 * r - 1, k); g_vline(d->o, X, Y - r, Y + r, k); } }
+  if (lv >= 9) return;
+  f32 h1 = hash(id * 3 + d->s->seed), h2 = hash(id * 3 + 1 + d->s->seed), h3 = hash(id * 5 + 2 + d->s->seed), cs = mx_cos(h1), sn = mx_sin(h1), rx = cs * d->cr - sn * d->sr, rz = cs * d->sr + sn * d->cr, sp = 0.42f + 0.28f * h2, sway = d->wind * 0.016f * (lv + 2) * mx_sin(c->t * 0.16f + lv * 0.07f + nx * 0.0012f);
+  for (int k = 0; k < 2; k++) { f32 m = k ? -1 : 1, q = sp * (k ? 0.75f + 0.5f * h3 : 1.15f - 0.4f * h3), ex = dx * 0.9f + rx * m * q + sway, ey = dy * 0.9f + 0.10f + (h2 - 0.5f) * 0.25f * m, ez = dz * 0.9f + rz * m * q, r = 1 / mx_sqrt(ex * ex + ey * ey + ez * ez); grow_branch(d, lv + 1, id * 2 + (u32)k, nx, ny, nz, ex * r, ey * r, ez * r, len * (0.74f + 0.14f * (k ? h1 : h3))); } }
+static void tree_draw(vctx *c, surf_t *o) {
+  tree_t *s = c->mem; col q[8]; tree_cols(s, q); for (int x = 0; x < W; x++) memcpy(o->px + x * H, s->sky[x & 1], H * 2);
+  int mx = 292 + vz_px(c, -1.0f), my = 74; for (int x = -56; x <= 56; x++) { int X = mx + x; if (X < 0 || X >= W) continue; u16 *p = o->px + X * H + H - 1 - my; for (int y = -56; y <= 56; y++) { int r2 = x * x + y * y; if (r2 > 3136) continue; p[y] = g_mix(p[y], pk16(q[7]), r2 < 576 ? 30 : (int)((3136 - r2) * (10 + 6 * c->kick) * (1 / 2560.0f))); } }
+  int se = (int)s->year & 3; if (se == 3 || se == 0) for (int i = 0; i < 60; i++) { int x = (int)(hash((u32)i * 3) * W) + vz_px(c, -1.0f), y = (int)(hash((u32)i * 3 + 1) * 120); if (x < 0 || x >= W) continue; u16 *p = o->px + x * H + H - 1 - y; *p = g_mix(*p, 0xFFFF, (int)(6 + 14 * hash((u32)i * 3 + 2) * (0.6f + 0.4f * mx_sin(c->t * 0.3f + i * 0.31f)))); }
+  u16 fh = pk16(cmix(q[2], q[1], 0.25f)), fh2 = pk16(q[2]), nh = pk16(q[3]), nh2 = pk16(cmix(q[3], q[5], 0.35f)); int d0 = vz_px(c, -0.7f); for (int x = 0; x < W; x++) { int a = s->hill[0][mx_iclamp(x - d0, 0, W - 1)], b = s->hill[1][x]; g_vline(o, x, H - a, H - a + 12, fh); g_vline(o, x, H - a + 13, H - b, fh2); g_vline(o, x, H - b, H - 1, nh); g_vline(o, x, H - b, H - b + (x * 7 % 5 == 0 ? 2 : 0), nh2); }
+  tdraw d = { .c = c, .o = o, .s = s, .grow = s->grow, .leaf = s->leaf, .wind = s->wind, .cr = mx_cos(c->t * 0.006f), .sr = mx_sin(c->t * 0.006f) }; for (int i = 0; i < 10; i++) d.bark[i] = pk16(cmix(q[4], q[2], i * 0.05f)); d.bark[10] = pk16(cmix(q[4], q[7], 0.30f + 0.2f * c->kick)); f32 gl = 0.88f + 0.22f * c->kick; d.lf[0] = pk16(cmul(q[5], gl)); d.lf[1] = pk16(cmul(cmix(q[5], q[6], 0.5f), gl)); d.lf[2] = pk16(cmul(q[6], gl)); d.lf[3] = pk16(cmul(cmix(q[6], q[4], 0.25f), gl));
+  grow_branch(&d, 0, 1, 168, (f32)(H - s->hill[1][168] + 3), 0, 0.03f, 1, 0, 50);
+  if (s->leaf > 0.1f) for (int i = 0; i < NP; i++) { f32 z = s->p[i].z * 1.4f - 0.4f; int x = (int)s->p[i].x + vz_px(c, z), y = (int)s->p[i].y; if (y < 0) continue; u16 k = d.lf[i & 1]; g_rect(o, x, y, 1 + (z > 0.3f), 1 + (z > 0.6f), k); } }
+
+// ============================================================ 10. cellular automaton woven into a hanging cloth
+#define KR 68
+#define KC2 128
+typedef struct { u8 cell[KC2][KR]; u8 sec[KC2]; int head, rule, count; u16 pal[4][8][8][4]; u8 st[KR / 2 + 1]; int lastk; f32 pos; } loom_t; // pal[section][light][dye][stitch shade]
+static const u16 RULES[10] = { 777, 1599, 1635, 912, 2049, 867, 1329, 1083, 420, 1041 };
+static const u32 DYE[6][6] = { { 0x7A1420, 0xE8D5A8, 0x16294A, 0xD07A28, 0x2C5A4A, 0xB03A2A }, { 0x14323C, 0xF0E0C0, 0xC8542C, 0x3A8A88, 0xE8AC4A, 0x5A1E32 }, { 0x2A1A3C, 0xE8C8B8, 0x8C2A5A, 0xE89048, 0x3A5A9A, 0xF4E4D0 }, { 0x20301C, 0xF0E4B8, 0x8C9A3A, 0xC83A2A, 0xE8B23C, 0x365C6C }, { 0x101826, 0xE4E8E4, 0x2A62A0, 0xE0603C, 0x88B8C8, 0xF0C060 }, { 0x4A2010, 0xF4DCB0, 0xD89038, 0x204848, 0xA83228, 0x7C9478 } };
+static void loom_row(vctx *c, loom_t *s) { int n = KR / 2; u8 nx[KR / 2 + 1]; int code = RULES[s->rule]; u8 dig[7]; for (int i = 0; i < 7; i++) { dig[i] = (u8)(code % 3); code /= 3; }
+  for (int i = 0; i < n; i++) { int a = i ? s->st[i - 1] : s->st[0], b = s->st[i], d = i < n - 1 ? s->st[i + 1] : s->st[i]; nx[i] = dig[a + b + d]; }
+  if (s->lastk) { int p = s->lastk == 1 ? 0 : (int)rnd(c, (u32)n); nx[p] = (u8)((nx[p] + 1) % 3); s->lastk = 0; } int sum = 0; for (int i = 0; i < n; i++) sum += nx[i] != nx[0]; if (sum < 2) { nx[(int)rnd(c, (u32)n)] = 1; nx[(int)rnd(c, (u32)n)] = 2; }
+  int h = s->head = (s->head + 1) % KC2; s->count++; int per = s->count % 128; for (int i = 0; i < n; i++) { int v = nx[i] * 3 + s->st[i]; static const u8 dye[9] = { 0, 0, 2, 1, 1, 3, 4, 2, 5 }; int k = dye[v]; if (per < 14) { int b = per < 7 ? per : 13 - per; k = b == 0 || b == 2 ? 1 : b == 1 ? 3 : b == 6 ? 2 : ((i + per) % 6 < 3 ? ((i % 6 < 3 ? i % 3 : 2 - i % 3) >= b - 3 ? 5 : 0) : 4); } s->cell[h][n + i] = s->cell[h][n - 1 - i] = (u8)k; s->st[i] = nx[i]; }
+  if (per == 6) { s->rule = (s->rule + 1) % 10; for (int i = 0; i < n; i++) s->st[i] = (u8)(rnd(c, 5) == 0 ? 1 + rnd(c, 2) : 0); s->st[0] = 1; } s->sec[h] = (u8)((s->count / 128) & 3); }
+static void loom_init(vctx *c) { loom_t *s = c->mem; s->st[0] = 1; s->st[9] = 2; s->count = 100; s->pos = (f32)(int)(c->beat * 4); for (int i = 0; i < KC2; i++) loom_row(c, s); }
+static void loom_step(vctx *c) { loom_t *s = c->mem; f32 p = c->beat * 4; int k = 0; if (p < s->pos || p > s->pos + 8) s->pos = (f32)(int)p; while (p >= s->pos + 1 && k++ < 8) { s->pos += 1; if (c->on_beat) s->lastk = ((int)c->beat & 3) ? 2 : 1; loom_row(c, s); }
+  for (int q = 0; q < 4; q++) { int set = s->count / 128; set -= (set - q) & 3; const u32 *D = DYE[(set < 0 ? 0 : set) % 6]; int l = (int)(c->frame & 1) * 4; for (int e = 0; e < 4; e++, l++) for (int d = 0; d < 6; d++) { col b = hexc(D[d]); f32 L = 0.42f + l * 0.095f + 0.05f * c->kick; if (d == 3 || d == 5) L *= 1 + 0.25f * c->mid; static const f32 st[4] = { 0.52f, 0.82f, 1.0f, 1.18f }; for (int t = 0; t < 4; t++) s->pal[q][l][d][t] = pk16(cmul(b, L * st[t])); } } }
+static void loom_draw(vctx *c, surf_t *o) {
+  loom_t *s = c->mem; f32 fr = (c->beat * 4 - s->pos) * 4; int off = mx_iclamp((int)fr, 0, 3); static const u8 knit[4][4] = { { 0, 2, 3, 1 }, { 1, 3, 2, 2 }, { 1, 2, 3, 2 }, { 0, 1, 2, 3 } }; // a stitch, column by column
+  for (int x = 0; x < W; x++) { f32 a = x * 0.0042f - c->t * 0.07f, w = mx_sin(a) + 0.45f * mx_sin(x * 0.0093f + c->t * 0.045f), sl = mx_cos(a) + 0.8f * mx_cos(x * 0.0093f + c->t * 0.045f); int X = x + off - vz_px(c, w * 0.6f - 0.2f), dy = 16 + (int)(w * (4.5f + 5 * c->bass)), back = (W + 7 - X) >> 2; if (back < 0) back = 0; if (back >= KC2) back = KC2 - 1; int ci = (s->head - back + KC2 * 2) % KC2, lg = mx_iclamp((int)(4.0f + sl * 2.0f + ((x * 5) & 3) * 0.25f), 0, 7);
+    const u8 *cl = s->cell[ci], *kn = knit[X & 3]; u16 (*pal)[4] = s->pal[s->sec[ci]][lg]; u16 *p = o->px + x * H, *e = p + H; int r = dy >> 2, f = dy & 3; while (p < e) { const u16 *k = pal[cl[r]]; for (; f < 4 && p < e; f++) *p++ = k[kn[f]]; f = 0; r++; } } }
+
+const viz_t viz_gen[] = {
+  { "Warp Bloom", "Generative", "Feedback of the sound wave", NULL, warp_step, warp_draw },
+  { "Coral Relief", "Generative", "Reaction and diffusion", rd_init, rd_step, rd_draw },
+  { "Ink Currents", "Generative", "Two inks in a flow field", ink_init, ink_step, ink_draw },
+  { "Strange Smoke", "Generative", "Morphing strange attractor", att_init, att_step, att_draw },
+  { "Lantern Shaft", "Generative", "Tunnel lit by the spectrum", tun_init, tun_step, tun_draw },
+  { "Rose Window", "Generative", "Voronoi cells in lead", rose_init, rose_step, rose_draw },
+  { "Three Mirrors", "Generative", "Kaleidoscope", kal_init, kal_step, kal_draw },
+  { "Interference", "Generative", "Rings against spirals", moi_init, moi_step, moi_draw },
+  { "Four Seasons", "Generative", "A fractal tree growing by the beat", tree_init, tree_step, tree_draw },
+  { "Automaton Loom", "Generative", "Cellular automata as cloth", loom_init, loom_step, loom_draw },
+  { 0 } };
+_Static_assert(sizeof(warp_t) <= VMEM && sizeof(rd_t) <= VMEM && sizeof(ink_t) <= VMEM && sizeof(att_t) <= VMEM && sizeof(tun_t) <= VMEM && sizeof(rose_t) <= VMEM && sizeof(kal_t) <= VMEM && sizeof(moi_t) <= VMEM && sizeof(tree_t) <= VMEM && sizeof(loom_t) <= VMEM, "too big");

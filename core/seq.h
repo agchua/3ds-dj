@@ -1,0 +1,23 @@
+// Extras of the sequencer beyond dj.h. Commands go through eng_cmd() like all others.
+#pragma once
+#include "dj.h"
+typedef struct { u8 trig, pitch, start, filter; } seq_cell;
+// trig: bit 0 on, bit 1 accent, bits 2-3 hits-1, bits 4-6 chance index i -> (i+1)/8 (7 = always),
+//       bit 7: synth part: joined to the step before (on + new note = slide, on + same note = tie, off = hold the note)
+//              pad: on = soft hit, off = hold the pad one step longer
+// pitch: 0 none, synth: MIDI note, pads: semitones + 64 (kept, but smp_pad has no pitch, so not played)
+// start: 0 own, else 1 + half percent. Synth and drums: velocity. Pads: sample start (kept, not played)
+// filter: 0 own, else value + 128. Synth: chord, value 1 triad 2 seventh 3 major seventh. Pads: kept, not played
+#define SEQ_LINK (1 << 25)                 // add to b of C_SEQ_CELL: sets trig bit 7
+// b of C_SEQ_CLEAR: 0 = clear the current pattern of the part, or one of these. voice = drum voice or pad, note for synth parts
+#define SEQ_EUCLID(hits, rot, voice) (1 | (hits) << 8 | (voice) << 16 | (rot) << 24)  // replaces that lane
+#define SEQ_RANDOM(seed) (2 | (seed) << 8)  // f = density 0..1 (0 = 0.5), seed 0 = a new one every time (1..65535)
+#define SEQ_FACTORY(pat) (3 | (pat) << 8)   // reload factory pattern 0..11 into the current pattern
+#define SEQ_COPY(pat) (4 | (pat) << 8)      // copy pattern pat of the same part into the current one
+// b of C_ARP: mode | rate << 8 | octaves << 16. rate 0 = 1/16, then 1/8, 1/8 triplet, 1/16, 1/16 triplet, 1/32, 1/4. octaves 0 = 2, else 1..3
+#define SEQ_ARP(mode, rate, oct) ((mode) | (rate) << 8 | (oct) << 16)
+extern const char *const seq_scale_name[8];
+extern const char *const seq_factory_name[12];
+u32 seq_cell_get(int part, int step, int voice);   // UI: trig | pitch<<8 | start<<16 | filter<<24 of the current pattern
+int seq_pending(int part);                         // UI: pattern waiting for the bar, or the current one
+// seq_save: 0 = saved. seq_load: 0 = loaded; -1 cannot read, -2 damaged or another version; the song in memory then stays as it was.

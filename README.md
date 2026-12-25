@@ -9,7 +9,7 @@ DJ player, mixer, synth, sampler, sequencer and light show for the Nintendo 3DS.
 ## Put it on a 3DS (normal app, start with this one)
 Needs a console with custom firmware and the Homebrew Launcher.
 1. Prepare music on the PC: `python tools/djprep.py "D:/my music" out/music`. This finds tempo, beats and key in advance, so tracks load faster. MP3 and WAV files also work directly.
-2. Copy `out/ctr/dj3.3dsx` to `sdmc:/3ds/dj3/dj3.3dsx` and the music to `sdmc:/music/`.
+2. Copy the contents of `release/SD card/` to the SD card (`3ds/dj3/dj3.3dsx`) and the music to `music/`.
 3. Start it from the Homebrew Launcher. Sound needs no extra files.
 `out/ctr/dj3.cxi` is the same program for a home menu icon: open it in GodMode9, NCCH image options, install.
 

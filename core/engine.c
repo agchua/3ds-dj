@@ -21,7 +21,8 @@ void eng_cmd(int op, int a, int b, f32 f) {
 }
 
 // ------------------------------------------------------------------ master clock
-// `beat` never jumps. When a deck leads, beat = deck beat + off (a whole number); what is left of the difference is slewed away.
+// When a deck leads, beat = deck beat + off (a whole number); what is left of the difference is slewed away. `beat` never runs backwards, and it jumps
+// (forward) only while nothing plays to it: no sequencer, no synced second deck, no sync or MIDI output.
 static struct { double beat, off, prev[NDECK]; f32 bpm, lvl[NDECK], nudge, adv; int mode, cur, cand; bool aligned; } ck;
 static double rnd(double x) { return (double)(i32)(x < 0 ? x - 0.5 : x + 0.5); }
 static void clock_step(void) {
@@ -31,7 +32,7 @@ static void clock_step(void) {
   if (mode >= 0) want = ok[mode] ? mode : -1;
   else if (mode == -2) want = -1;
   else if (ck.cur < 0 || !ok[ck.cur]) want = ok[0] && ok[1] ? w[1] > w[0] : ok[0] ? 0 : ok[1] ? 1 : -1;
-  else { int o = !ck.cur; want = ck.cur; if (ok[o] && w[o] > w[want] * 1.5f + 0.001f) { if (++ck.cand > 64) want = o; } else ck.cand = 0; } // clearly louder for half a second
+  else { int o = !ck.cur; want = ck.cur; f32 k = d[o].synced && !d[want].synced ? 30 : 1.5f; if (ok[o] && w[o] > w[want] * k + 0.001f) { if (++ck.cand > 64) want = o; } else ck.cand = 0; } // clearly louder for half a second. A deck that follows the other one takes over only when that one is faded out, not in a quiet passage: it would lose what it is synced to
   if (want != ck.cur) { ck.cur = want; ck.cand = 0; ck.aligned = false; }
   int m = ck.cur; f32 corr = 0;
   if (m >= 0) { f32 e = d[m].bpm - ck.bpm; ck.bpm = e < 0.01f && e > -0.01f ? d[m].bpm : ck.bpm + e * 0.25f; }
@@ -41,7 +42,11 @@ static void clock_step(void) {
     bool steady = !d[m].touched && !d[m].reverse && moved > (double)(step * 0.7f) && moved < (double)(step * 1.3f) && (!d[m].looping || (lb >= 1 && lb == mx_floor(lb)));
     if (steady) {                                            // else run free: scratch, brake, seek, short loop
       bool heard = V.seq_run || V.outmode == OUT_SYNC || V.outmode == OUT_MIDI || (d[!m].playing && d[!m].synced); double e = b + ck.off - ck.beat;
-      if (!ck.aligned || e > 0.5 || e < -0.5) { double q = heard ? 1 : 4; ck.off = q * rnd((ck.beat - b) / q); e = b + ck.off - ck.beat; ck.aligned = true; } // to the bar while nobody hears the clock
+      if (!heard && ck.off * 0.25 != rnd(ck.off * 0.25)) ck.aligned = false;   // only whole beats were kept while somebody listened: now back to the deck's bars
+      if (!ck.aligned || e > 0.5 || e < -0.5) {
+        double q = heard ? 1 : 4; ck.off = q * rnd((ck.beat - b) / q); e = b + ck.off - ck.beat; ck.aligned = true;
+        if (!heard && (e > 0.02 || e < -0.02)) { if (e < 0) { e += 4; ck.off += 4; } ck.beat += e; e = 0; } // forward at once. Slewing would take beats, and a deck started meanwhile would lock to a wrong clock
+      }
       f32 lim = step * (heard ? 0.04f : 0.5f); corr = mx_clamp((f32)e * 0.1f, -lim, lim);
     }
     ck.nudge = 0;
@@ -90,7 +95,9 @@ void eng_do(int op, int a, int b, f32 f) {
   case C_ALLOFF: for (int i = 0; i <= NPART; i++) if (a < 0 || a == i) { seq_cmd(op, i, b, f); if (i < NPART) syn_alloff(i); } break;
   case C_PATCH: if (a >= 0 && a < NPART) { b = mx_iclamp(b, 0, 15); V.patch[a] = (u8)b; syn_patch(a, b); part_last = a; } break;
   case C_SEQ_RUN: // from standstill the pattern starts at once: nothing is running that could hear the clock move to the next bar
-    if (b && !V.seq_run && ck.cur < 0 && !V.d[0].playing && !V.d[1].playing) { double q = ck.beat / 4; i32 k = (i32)q; ck.beat = 4.0 * (k + ((double)k < q)); } // fall through
+    if (b && !V.seq_run && ck.cur < 0 && !V.d[0].playing && !V.d[1].playing) { double q = ck.beat / 4; i32 k = (i32)q; ck.beat = 4.0 * (k + ((double)k < q)); }
+    else if (b && !V.seq_run && ck.cur >= 0 && ck.aligned) { double x = ck.off - 4 * rnd(ck.off * 0.25); x = x > 0 ? 4 - x : -x; ck.beat += x; ck.off += x; } // whole beats on, so that its bars are the leading deck's bars
+    // fall through
   case C_ARP: case C_SCALE: case C_SEQ_REC: case C_SEQ_PAT: case C_SEQ_STEP: case C_SEQ_CLEAR: case C_SEQ_LEN: case C_SEQ_CELL: case C_SWING: seq_cmd(op, a, b, f); break;
   case C_PAD: seq_live(NPART, a, f); break;
   case C_MIC_REC: mic_want(b != 0); // fall through

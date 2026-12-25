@@ -174,7 +174,7 @@ sc('slow', 'slow=2', 'END', LOAD.replace('wait 3600', 'wait 7000').replace('wait
 sc('tour', 'limit=40000', 'END', LOAD + tap(25, 188, 300) + tap(20, 226, 300) + tap(40, 155, 500) + 'shot a_visuals\n' + tap(20, 226, 300) + tap(120, 68, 400) + 'touch 40 180\nwait 600\nshot b_synth\nrelease\nwait 200\n' + tap(20, 226, 300) + tap(200, 68, 400) + tap(60, 60, 400) + 'shot c_pads\n' + tap(20, 226, 300) + tap(280, 68, 400) + 'shot d_seq\n' + tap(20, 226, 300) + tap(200, 155, 400) + f'shot e_settings\n{VARS}\nend')
 PLAYING = 'wait 3600\n' + tap(80, 220, 700) + tap(60, 12, 1500) + tap(60, 54, 300) + tap(286, 36, 1500) + tap(67, 226, 400) + tap(25, 188, 200) + tap(20, 226, 300) + tap(40, 155, 300)
 def slow_tap(x, y, ms): return f'touch {x} {y}\nwait 170\nrelease\nwait {ms}\n'
-for k in range(5): sc(f'visuals{k + 1}', 'limit=60000', 'END', PLAYING + slow_tap(302, 32, 130) * (2 * k) + ''.join(slow_tap(287, 73, 230) + (f'shot v{i + 1:02d}\n' if i % 2 else '') for i in range(26)) + VARS + '\nend')   # two groups of visuals each; every picture runs for a moment
+for k in range(5): sc(f'visuals{k + 1}', 'limit=60000', 'END', PLAYING + slow_tap(302, 32, 130) * (2 * k) + slow_tap(100, 28, 100) + ''.join(slow_tap(287, 73, 230) + (f'shot v{i + 1:02d}\n' if i % 2 else '') for i in range(26)) + VARS + '\nend')   # two groups of visuals each; every picture runs for a moment
 sc('cardlate', 'detect=450', 'END', 'wait 4500\nshot a_player\nend')
 sc('must_fail_port', '', 'STOPPED', 'wait 600\npoke port_sd E3A00001\nwait 3000\nend')                           # the simulator must notice these two
 sc('must_fail_cache', '', 'END', 'wait 3000\npoke cache_clean_all E12FFF1E\nwait 400\nend')

@@ -1,6 +1,6 @@
 // A console on the PC that runs the finished file out/dj3.firm exactly as it would lie on the SD card: loader checks, both processors instruction by instruction, devices at register level.
 // It knows nothing about our sources; the ELF files are read for symbol names in messages only. What it cannot show: real electrical timing, cache and bus speed, chips that differ from the documents.
-//   build:  python tools/cc.py simbare.exe tests/sim_bare/sim.c -O3 -fno-sanitize=all -Wno-double-promotion
+//   build:  python tools/cc.py simbare.exe tests/sim_bare/sim.c -O3 -fno-sanitize=all -Wno-double-promotion -Wno-misleading-indentation
 //   run:    tests/sim_bare/run.py does everything (card image, scenarios, checks). By hand: build/simbare.exe key=value ...
 //   firm= card= script= out=(folder for pictures, sound.wav, card.new)   codec=0 mcu=0 n3ds=1 mul=1..3 (clock) card=none wp=1 sdsc=1 cwp=1 posreg=0 three60=1 exc=1 (deliver exceptions) screens=0
 //   slow=2.. (that many times fewer ARM11 instructions per second)   flaky=N (every Nth data command fails with a checksum error)   a9late= a11late= (ms by which one processor starts later)   detect= (ms until the card is reported)   model= (MCU model number)   limit= (ms)
@@ -23,7 +23,7 @@ static void shot(const char *name) {
   for (int s = 0; s < 2; s++) for (u32 e = 0; e < (s || !three ? 1u : 2u); e++) for (u32 x = 0; x < (s ? 320u : 400u); x++) for (u32 y = 0; y < 240; y++) {
     if (panel && bl[s] && lcdreg[s] >> 24 & 1) { c[0] = lcdreg[s] & 255; c[1] = lcdreg[s] >> 8 & 255; c[2] = lcdreg[s] >> 16 & 255; } else if (visible(s) && P[s].latched + P[s].frame > 0) pixel(P + s, e ? P[s].right : P[s].left, x, y, c); else c[0] = c[1] = c[2] = 0;
     memcpy(b + ((y + (u32)s * 240) * W + x + e * 400 + (s ? 40 : 0)) * 3, c, 3); }
-  char f[300]; snprintf(f, sizeof f, "%s/%s.png", outdir, name); png_rgb(f, b, (int)W, 480); free(b); printf("%.0f ms: picture %s%s%s\n", MSNOW, f, three ? " (left eye, right eye)" : "", !panel ? " (panels off)" : "");
+  char f[300]; snprintf(f, sizeof f, "%s/%s.png", outdir, name); png_rgb(f, b, (int)W, 480); free(b); static u64 lt, lf; double rate = (double)(P[0].flips - lf) * 134055928.0 / (double)(now - lt + 1); lf = P[0].flips; lt = now; printf("%.0f ms: picture %s, %.0f new top pictures per second since the last one%s%s\n", MSNOW, f, rate, three ? " (left eye, right eye)" : "", !panel ? " (panels off)" : "");
 }
 // ---------------------------------------------------------------- script
 static char *sc; static bool saw_end; static const char *const KN[12] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y" };
@@ -66,12 +66,12 @@ static void load(const char *path) {
   if (O.screens_off) { gpucnt = 1; panel = false; } for (u32 i = 0; i < 0x200000; i += 4) *(u32 *)(vram + 0x300000 + i) = 0x20202020; G.tctrl = 7; G.tload = G.tval = 5000; G.dist = G.cpu = 1; G.en[0] = 0xFFFFFFFF; G.pend[1] = 0x1000; // leftovers
   X.send[0] = 0x33; X.send[1] = 0x44; X.cnt[0] = X.cnt[1] = 0x8000; X.n[0] = 5; X.n[1] = 3; T9.cnt[0] = 0xC0; codec_reset(); mcu[0] = 0x13; mcu[1] = 0x25; mcu[8] = 0; mcu[9] = 40; mcu[0x0B] = 76; mcu[0x0F] = 2; mcu[0x46] = 0; mcu[0x49] = 0x60; mcu[0x4A] = 0xBE; mcu_ev = 0x02000040; I2[1].ex = I2[2].ex = 0; I2[1].scl = 0;
 }
-static struct { u32 n; const sy *s; } prof[4096];
+static struct { u64 n; const sy *s; } prof[4096]; static u64 profacc;
 static void finish(int code) {
   char f[300]; if (nwav) { snprintf(f, sizeof f, "%s/sound.wav", outdir); FILE *w = fopen(f, "wb"); if (w) { u32 n = nwav * 2, h[11] = { 0x46464952, 36 + n, 0x45564157, 0x20746D66, 16, 2 << 16 | 1, 32728, 32728 * 4, 16 << 16 | 4, 0x61746164, n }; fwrite(h, 4, 11, w); fwrite(wav, 2, nwav, w); fclose(w); } }
   if (K.sectors) { snprintf(f, sizeof f, "%s/card.new", outdir); card_save(f); } if (code == 3 && P[0].frame) shot("stopped");
   printf("simulated %.0f ms; ARM11 %.0f M instructions, ARM9 %.0f M; top screen %llu pictures of %llu, bottom %llu; SD %llu commands, %llu blocks, %u sectors changed; LED set %d times (last colour %02X%02X%02X)\n", MSNOW, (double)A11.ins * 1e-6, (double)A9.ins * 1e-6, (unsigned long long)P[0].flips, (unsigned long long)P[0].frame, (unsigned long long)P[1].flips, (unsigned long long)S.cmds, (unsigned long long)S.blocks, K.nwrote, leds, led[4], led[36], led[68]);
-  if (silent_why) printf("sound path not open: %03X\n", silent_why); u32 tot = 0; for (int i = 0; i < 4096; i++) tot += prof[i].n; printf("ARM11 time:"); for (int k = 0; k < 14 && tot; k++) { int b = 0; for (int i = 1; i < 4096; i++) if (prof[i].n > prof[b].n) b = i; if (!prof[b].n) break; printf(" %s %.1f%%", prof[b].s ? prof[b].s->s : "?", 100.0 * prof[b].n / tot); prof[b].n = 0; } printf("\n");
+  if (silent_why) printf("sound path not open: %03X\n", silent_why); u64 tot = 0; for (int i = 0; i < 4096; i++) tot += prof[i].n; printf("ARM11 time:"); for (int k = 0; k < 14 && tot; k++) { int b = 0; for (int i = 1; i < 4096; i++) if (prof[i].n > prof[b].n) b = i; if (!prof[b].n) break; printf(" %s %.1f%%", prof[b].s ? prof[b].s->s : "?", 100.0 * (double)prof[b].n / (double)tot); prof[b].n = 0; } printf("\n");
   printf("RESULT %s, %u wrong\n", code == 3 ? "STOPPED" : script_end == 1 ? "POWEROFF" : script_end == 2 ? "RESTART" : saw_end ? "END" : "LIMIT", nwrong); fflush(stdout); exit(code ? code : nwrong ? 1 : 0);
 }
 static __attribute__((noinline)) void run11_1(void) { run_cpu(&A11, 1, 1, true); } static __attribute__((noinline)) void run11_n(void) { run_cpu(&A11, O.mul, O.slow, true); } static __attribute__((noinline)) void run9(void) { run_cpu(&A9, 1, 1, false); }
@@ -82,11 +82,11 @@ int main(int argc, char **argv) {
     if (0) { } OPT("firm", firm = v) OPT("card", card = v) OPT("script", script = v) OPT("out", outdir = v) OPT("codec", O.no_codec = !n) OPT("mcu", O.no_mcu = !n) OPT("n3ds", O.n3ds = n) OPT("mul", O.mul = (u32)n) OPT("slow", O.slow = (u32)n) OPT("flaky", flaky = (u32)n) OPT("wp", K.wp = n) OPT("cwp", K.cwp = n) OPT("sdsc", K.sdsc = n) OPT("posreg", O.posreg = n) OPT("three60", O.three60 = n) OPT("exc", O.real_exc = n) OPT("screens", O.screens_off = !n) OPT("a9late", l9 = n) OPT("a11late", l11 = n) OPT("detect", detect_ms = (u32)n) OPT("model", O.model = n) OPT("limit", limit = MSs(n)) else { printf("option %s?\n", k); return 2; } }
   cpu_tables(); mem_init(); elf("build/bare11/arm11.elf"); elf("build/bare9/arm9.elf"); qsort(syt, (size_t)nsy, sizeof *syt, cmpsy); if (O.n3ds && !O.model) O.model = 2; K.present = card && strcmp(card, "none"); if (K.present) card_load(card);
   load(firm); map11(); map9(); S.det = MSs(detect_ms); if (O.n3ds) S.cfg |= 0x80; u32 n; if (script && !(sc = (char *)slurp(script, &n))) { printf("no script\n"); return 2; } if (sc) script_next = 1;
-  for (u32 k = 0;; k++) {
+  for (;;) {
     if (now >= next_ev) devices(); if (script_end) finish(0); if (now >= limit) finish(0);
     bool r11 = now >= MSs(l11) && !(A11.wfi && !A11.irq), r9 = now >= MSs(l9) && !idle9; u64 base = now, end = r11 && r9 ? now + 64 : r11 ? now + 4096 : r9 ? now + 512 : next_ev; if (end > next_ev) end = next_ev; if (now < MSs(l11) || now < MSs(l9)) if (end > now + 1000) end = now + 1000;
     if (end <= base) end = base + 1; slice_end = end;
-    if (r11) { A11.count = base; who = &A11; if (O.mul == 1 && O.slow == 1) run11_1(); else run11_n(); if (!(k & 15)) { const sy *s = find(A11.pc); prof[s ? (size_t)(s - syt) & 4095 : 0].n++; prof[s ? (size_t)(s - syt) & 4095 : 0].s = s; } end = A11.count; if (end < base + 1) end = base + 1; }
+    if (r11) { A11.count = base; who = &A11; if (O.mul == 1 && O.slow == 1) run11_1(); else run11_n(); if ((profacc += A11.count - base) > 2000) { const sy *s = find(A11.pc); size_t q = s ? (size_t)(s - syt) & 4095 : 0; prof[q].n += profacc; prof[q].s = s; profacc = 0; } end = A11.count; if (end < base + 1) end = base + 1; }
     if (r9) { A9.count = base; who = &A9; slice_end = end; run9(); if (!r11) end = A9.count; } now = end; if (!r11) A11.count = now; if (!r9) A9.count = now;
   }
 }

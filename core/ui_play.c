@@ -24,7 +24,7 @@ static bool lit(int p, int n, bool pr) { return (pr && cur_note == n) || (held[p
 static int piano(int x, int y, int ww, int wh, int nw, int o, u32 hash, bool (*on)(int), int *ev) { // returns the note under the finger
   static const u8 W[10] = { 0, 2, 4, 5, 7, 9, 11, 12, 14, 16 }, B[7] = { 0, 1, 3, 4, 5, 7, 8 }, BO[7] = { 1, 3, 6, 8, 10, 13, 15 }; int base = (o + 1) * 12, w = ww * nw, bw = ww * 2 / 3, bh = wh * 3 / 5, n = -1; *ev = hit(x, y, w, wh); int tx = mx_iclamp(U.x, x, x + w - 1), ty = mx_iclamp(U.y, y, y + wh - 1); n = base + W[(tx - x) / ww]; if (ty < y + bh) for (int i = 0; i < 7; i++) { int q = x + (B[i] + 1) * ww - bw / 2; if (B[i] + 1 < nw && tx >= q - 3 && tx < q + bw + 3) n = base + BO[i]; } if (!U.draw) return n;
   if (!fresh(x, y, w, wh, hi(hash, (u32)o))) return n; g_rect(U.s, x, y, w, wh, BG); for (int i = 0; i < nw; i++) { int k = base + W[i]; rr(x + i * ww, y, ww - 1, wh, on(k) ? ORA : WHT, BG); g_rect(U.s, x + i * ww, y, ww - 1, 5, on(k) ? ORA : WHT); if (W[i] % 12 == 0) { char b[6]; g_textc(U.s, x + i * ww + ww / 2, y + wh - 12, nname(b, k), PAN2, 1); } }
-  for (int i = 0; i < 7; i++) if (B[i] + 1 < nw) { int q = x + (B[i] + 1) * ww - bw / 2 - 1; rr(q - 1, y - 4, bw + 2, bh + 5, BG, BG); rr(q, y - 4, bw, bh + 4, on(base + BO[i]) ? ORA : PAN2, BG); } g_rect(U.s, x, y - 4, w, 4, BG); return n; }
+  for (int i = 0; i < 7; i++) if (B[i] + 1 < nw) { int q = x + (B[i] + 1) * ww - bw / 2 - 1; u16 c = on(base + BO[i]) ? ORA : PAN2; g_rect(U.s, q - 1, y, bw + 2, bh + 1, BG); rr(q, y, bw, bh, c, BG); g_rect(U.s, q, y, bw, 5, c); } return n; }
 static bool lit_key(int n) { return lit(U.part, n, U.press); }
 
 // ---- keys

@@ -1,5 +1,5 @@
 # 3DS to MIDI dongle with an ESP32-C3 SuperMini
-A small box in the headphone line. The console's 3.5 mm cable goes in; music (mono), MIDI for the M-VAVE FM-1 and Bluetooth MIDI come out. The player must be in the output mode "MIDI cable": music on the left channel, MIDI as a data signal on the right one (how that works: [../README.md](../README.md)).
+A small box in the headphone line. The console's 3.5 mm cable goes in; music (mono), MIDI for the M-VAVE FM-1 and Bluetooth MIDI come out. The player must be in the output mode "MIDI" (page OUTPUT): music on the left channel, MIDI as a data signal on the right one (how that works: [../README.md](../README.md)).
 
 **State: not tried on hardware, and the sketch has not been compiled for the ESP32.** No ESP32 compiler is installed on the PC it was written on. What was checked, and what was not, is at the end.
 
@@ -42,8 +42,8 @@ All four board pins that are used lie next to each other: **G, 3.3, 4, 3**. Go b
 
 - Nothing goes to **5V**. The blue LED (GPIO8) and the BOOT button (GPIO9) are already on the board.
 - The capacitor blocks DC, the two 10 k hold the input at half of 3.3 V, the 1 k limits the current.
-- 33 and 10 ohm are the values for 3.3 V in the [MIDI electrical specification CA-033](https://midi.org/wp-content/uploads/wpforo/default_attachments/1709416667-ca33-MIDI-10-Electrical-Specification-Update.pdf).
-- GPIO2, 8 and 9 decide how the C3 starts. Leave GPIO2 free, and do not hold BOOT while plugging in the power unless you want to load a sketch.
+- The MIDI output works as a current loop: about 7 mA flow from 3.3 through the ring, the synth and the tip into GPIO4, where 5 mA are required. 33 and 10 ohm are the values for 3.3 V in the [MIDI electrical specification CA-033](https://midi.org/wp-content/uploads/wpforo/default_attachments/1709416667-ca33-MIDI-10-Electrical-Specification-Update.pdf).
+- GPIO2, 8 and 9 decide how the C3 starts. GPIO3 and GPIO4 have no such role. Leave GPIO2 free, and do not hold BOOT while plugging in the power unless you want to load a sketch.
 
 Before the first use, without power: no short between 3.3 and G (the meter must not show 0 ohm), no connection between AUDIO tip and board pin 3.
 
@@ -57,12 +57,14 @@ Before the first use, without power: no short between 3.3 and G (the meter must 
 
 ## Use
 1. 3DS to 3DS IN, speakers or headphones to AUDIO, MIDI to the FM-1's MIDI IN, USB-C to power. Volume of the console at least half.
-2. Player: Settings, output mode "MIDI cable"; per synth part "External": channel 1 to 16.
+2. Player: page OUTPUT, choose "MIDI". Page MIDI: set a channel with + for each part (POLY, FM, ACID, DRUM); "OUTSIDE ONLY" silences the player's own voice.
 3. FM-1: GLO button. Page 1: knob 1 = Note Channel (same as the part), knob 2 = Effect Channel (a different one). Page 2: knob 2 = Globe Save.
 
 Clock: the FM-1's manual does not list it. A user's table says it follows clock, start and stop. Notes work without it.
 
 **Never plug headphones straight into the console in this mode:** the right side carries the data as a loud buzz. Both ears of a headphone are in parallel on AUDIO, so use 32 ohm or more.
+
+**AUDIO needs a stereo plug (3 contacts).** A mono plug (2 contacts) connects ring and sleeve and so shorts the console's left output. Likewise use a stereo cable for MIDI, and plug it in at both ends before the dongle gets power: while a plug slides in, its tip can touch ground.
 
 ### LED (blue)
 | LED | Meaning |
@@ -77,12 +79,16 @@ Clock: the FM-1's manual does not list it. A user's table says it follows clock,
 ### Bluetooth
 Hold BOOT for 1 s to switch it on or off. It starts switched off and remembers the setting.
 
-- **Role.** The FM-1 with its original firmware is a BLE MIDI *peripheral*: it waits for a phone or computer and cannot look for devices itself. Sources: [an issue in the Skiff firmware project](https://github.com/illuminus5/skiff/issues/128) and [The Synth Source's MIDI guide](https://thesynthsource.com/fm-1-midi-guide/) (that page refused direct reading, so it is known here only from a search extract). M-VAVE's manual does not name the role. Therefore the dongle is the *central*: it searches for the synth and connects.
+- **Role.** The FM-1 is most likely a BLE MIDI *peripheral*: it waits for a phone or computer and does not look for devices itself. M-VAVE does not state the role. The evidence: the [manual](https://m.media-amazon.com/images/I/A1WOydif9HL.pdf) describes the connection to iOS, Android, Mac and Windows, which normally connect to peripherals, and [an issue in the Skiff firmware project](https://github.com/illuminus5/skiff/issues/128) says that the FM-1 currently acts as a peripheral (without saying which firmware is meant). Therefore the dongle is the *central*: it searches for the synth and connects.
 - The dongle also shows itself as the peripheral "3DS-DJ MIDI", for a phone, a computer, or an FM-1 with one of the unofficial firmwares that have a host mode.
 - FM-1: hold HOME until its Bluetooth LED blinks; solid = connected. Disconnect your phone from it first.
 - It prefers a device with "FM-1", "FM1" or "M-VAVE" in its name, otherwise the strongest one that offers BLE MIDI. The FM-1's original Bluetooth name is not published. If the dongle picks the wrong device, look at the names in the Serial Monitor and put yours into `SYNTH_NAME` at the top of the sketch.
 - **Use cable or Bluetooth for the same synth, not both.** The FM-1 listens to both at once and would play every note twice.
+- If the link breaks or the radio gets stuck, notes may keep sounding on the synth for that time. As soon as data gets through again, the dongle sends a note off for every note that should be silent.
 - The cable is faster. Bluetooth sends in steps of 7.5 to 15 ms if the FM-1 agrees, else 20 to 40 ms, so clock over the air is less even.
+
+### When the console's cable is pulled out
+After 20 ms without a readable signal the dongle sends a note off for every sounding note, "all notes off" (CC 123) and Stop, on the cable and over Bluetooth. If the dongle itself loses power, or the MIDI cable is pulled out, it cannot send anything: switch the FM-1 off and on if a note hangs.
 
 ### Power
 The dongle needs its own supply. The 3DS has no USB or other power output, and neither its headphone jack nor the FM-1 can feed the board. Many power banks switch off when a device draws as little as this one. If the LED goes out after half a minute, use a phone charger or a power bank with a low-current mode.
@@ -99,10 +105,12 @@ Run it again with `python bridge/esp32c3/test/run.py`. It compiles the sketch wi
 | Checked in the simulation | Result |
 |---|---|
 | 36 channels: full scale 0.1 to 1.1 V peak at the jack, output filter 12 to 16 kHz, clock error up to 1 %, both polarities, noise 8 ADC steps | 798 notes, no error |
-| Lowest full-scale level without errors at noise of 4 / 8 / 16 / 32 ADC steps (1 step is about 0.7 mV) | 29 / 49 / 74 / 146 mV peak |
+| Lowest full-scale level without errors at noise of 4 / 8 / 16 / 32 ADC steps (1 step is about 0.7 mV) | 26 / 54 / 92 / 162 mV peak |
 | ADC really running at 76000 instead of 83333 per second | measured, signal decoded |
-| Bluetooth packets, retry when the radio is full, 2 s radio stall, link loss, switching off | cable and air identical; no hanging note |
+| Console cable pulled out with a note sounding: silent, or 0.02 / 0.3 / 1.5 V of mains hum on the open cable; ADC stops | notes end, no false notes |
+| Bluetooth in normal use | cable and air identical, no malformed packet |
+| 2 s radio stall, radio buffers full for 1.5 s, note released while the link was lost, 60 note offs at once, switching off | no hanging note |
 
-- The calls were compared with the headers of Arduino core 3.3.13 (Bluetooth, serial port) and ESP-IDF 5.5 (ADC), read online. A type or include error can still show up in the first real compile.
+- The calls were compared with the headers of Arduino core 3.3.13 (Bluetooth, serial port) and ESP-IDF 5.5 (ADC), read online as summaries. A type or include error can still show up in the first real compile.
 - **Not checked:** compiling and linking for the C3, program size, task and memory limits, the real Bluetooth stack, the C3's ADC noise with the radio on, the console's output voltage (not published), the FM-1.
 - First things to look at on the real board: `level` in the Serial Monitor (above 50 is comfortable), `errors` staying at 0 with Bluetooth on, `ADC` close to 83333.

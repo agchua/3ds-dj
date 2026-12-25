@@ -99,7 +99,7 @@ void fx_page(void) { lay(0); static int u; static f32 xx = 0.5f, yy = 0.5f; char
 // ---- music browser
 #define MAXE 700
 int music_deck; static lib_entry *ent; static u16 *ord; static struct { u16 bpm10; u8 key, st; } *meta; static list_t ml; static char dir[256] = "sdmc:/music"; static u8 srt, root; static bool scanned, stale; static u64 sort_at; static int armed; static u64 armed_at;
-void ui_list_init(void) { ent = arena_alloc(MAXE * sizeof *ent, 8); ord = arena_alloc(MAXE * 2, 8); meta = arena_alloc(MAXE * sizeof *meta, 8); }
+void ui_list_init(void) { if (!ent) ent = arena_alloc(MAXE * sizeof *ent, 8); if (!ord) ord = arena_alloc(MAXE * 2, 8); if (!meta) meta = arena_alloc(MAXE * sizeof *meta, 8); }
 static void sort(void) { int n = ml.n, k = 0; for (int i = 0; i < n; i++) if (ent[i].is_dir) ord[k++] = (u16)i; int f = k; for (int i = 0; i < n; i++) if (!ent[i].is_dir) ord[k++] = (u16)i;
   if (srt == 1) for (int i = f, j = n - 1; i < j; i++, j--) { u16 t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
   if (srt == 2) for (int gap = (n - f) / 2; gap > 0; gap /= 2) for (int i = f + gap; i < n; i++) { u16 t = ord[i]; u32 v = meta[t].bpm10 ? meta[t].bpm10 : 65535; int j = i; for (; j >= f + gap && (meta[ord[j - gap]].bpm10 ? meta[ord[j - gap]].bpm10 : 65535u) > v; j -= gap) ord[j] = ord[j - gap]; ord[j] = t; } }

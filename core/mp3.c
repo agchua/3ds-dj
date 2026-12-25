@@ -3,6 +3,7 @@
 //   header, side info, bit reservoir -> scale factors -> Huffman + requantize -> stereo -> reorder -> alias -> IMDCT -> polyphase.
 // Double is used only while mp3_init builds the tables. Free format is refused.
 // A frame whose reservoir data is missing (after a seek) or whose side info is broken still returns its full length: the sound fades to silence.
+// The same happens where the stream is provably cut (refused header in between, main data overlapping the frame before, big values running past their end): old reservoir bytes would be decoded as full-scale noise.
 // A Xing/Info frame is not special: it decodes to one silent frame. Tables are static, so the first mp3_init must finish before a second thread starts.
 #include "dj.h"
 
@@ -107,7 +108,7 @@ typedef struct {
   u8 nlong, nband; int nz; f32 gain[40];             // nz: everything from here on is zero
 } gran;
 typedef struct {
-  u8 res[RES_SIZE]; int res_len; u8 sf[2][40], pos[2][40]; // pos: intensity position, 255 = none
+  u8 res[RES_SIZE]; int res_len, main_end, nch, tidy; u8 sf[2][40], pos[2][40]; // tidy: frames since a group of four last ran past its end. main_end: first byte of res after the main data of the last frame. pos: intensity position, 255 = none
   gran g[2][2]; int hp[2], ov_sb[2];
   f32 xr[2][576], tmp[576], slot[18][32], ov[2][32][18], hist[2][32][32];
 } mp3_t;
@@ -252,7 +253,7 @@ static u32 scale_factors(mp3_t *s, const hdr *h, gran *g, int ch, int gr, u32 sc
 }
 
 // ------------------------------------------------------------------ Huffman decoding and requantizing in one pass
-static void spectrum(const hdr *h, gran *g, const u8 *buf, u32 pos, u32 end, f32 *xr) {
+static bool spectrum(const hdr *h, gran *g, const u8 *buf, u32 pos, u32 end, f32 *xr, int *tidy) { // false: the big values do not fit in their bits, so these are not the right bits
   int big = 2 * g->big, e[3], i = 0, b = 0, be = g->end[0], nz = 0; f32 gain = g->gain[0];
   if (g->wsf) { e[0] = g->bt == 2 ? 3 * sfb_s[h->sr_i][3] : sfb_l[h->sr_i][8]; e[1] = 576; }
   else { int a = g->r0 + 1, c = a + g->r1 + 1; e[0] = sfb_l[h->sr_i][a]; e[1] = sfb_l[h->sr_i][c > 22 ? 22 : c]; }
@@ -283,17 +284,19 @@ static void spectrum(const hdr *h, gran *g, const u8 *buf, u32 pos, u32 end, f32
     }
     if (i < n) break; // data ended early: broken stream
   }
-  if (i >= big) while (i <= 572 && pos < end) { // values 0 and +-1 in fours
+  bool ok = i >= big && (!big || pos <= end);
+  if (ok) while (i <= 572 && pos < end) { // values 0 and +-1 in fours
     u32 w = peek(buf, pos), v;
     if (g->c1) { v = 15 - (w >> 28); w <<= 4; pos += 4; } else { u32 q = quad[w >> 26]; v = q & 15; w <<= q >> 4; pos += q >> 4; }
     for (int k = 0; k < 4; k++, i++) {
       if (!(k & 1)) NEXT_BAND();
       if (v & (8u >> k)) { xr[i] = (w >> 31) ? -gain : gain; w <<= 1; pos++; } else xr[i] = 0;
     }
-    if (pos > end) { i -= 4; break; } // ran past the end: these four are not real
+    if (pos > end) { i -= 4; ok = *tidy < 50; *tidy = 0; break; } // ran past the end: these four are not real. Some encoders do that; from one that never did, it means wrong bits
     if (v) nz = i;
   }
   g->nz = nz; for (i = nz; i < 576; i++) xr[i] = 0;
+  return ok;
 }
 
 // ------------------------------------------------------------------ stereo
@@ -439,26 +442,33 @@ void mp3_init(void *st) { static bool built; if (!built) { build_tables(); built
 int mp3_decode(void *st, const u8 *p, int len, i16 *pcm, mp3_info *info) {
   mp3_t *s = st; hdr h; u8 side[40]; u32 back, scfsi[2] = {0, 0};
   if (len < 4) return 0;
-  if (!header(p, &h)) return -1;
+  if (!header(p, &h)) { s->res_len = s->main_end = 0; return -1; } // the caller skips data: what is in the reservoir no longer precedes the next frame
   int ng = h.lsf ? 1 : 2, head = 4 + 2 * h.crc, n = h.bytes - head - h.side;
   *info = (mp3_info){h.rate, h.nch, h.bytes, 576 * ng};
   if (len < h.bytes) return 0;
   memset(side, 0, sizeof side); memcpy(side, p + head, (size_t)h.side);
-  bool ok = side_info(side, &h, s->g, &back, scfsi) && (int)back <= s->res_len;
-  if (s->res_len > RES_KEEP) { memmove(s->res, s->res + s->res_len - RES_KEEP, RES_KEEP); s->res_len = RES_KEEP; }
-  u32 pos = ok ? (u32)(s->res_len - (int)back) * 8 : 0;
+  bool ok = side_info(side, &h, s->g, &back, scfsi);
+  if (h.nch > s->nch) { s->hp[1] = s->hp[0]; s->ov_sb[1] = s->ov_sb[0]; memcpy(s->ov[1], s->ov[0], sizeof s->ov[0]); memcpy(s->hist[1], s->hist[0], sizeof s->hist[0]); } // mono until now: the right side sounded like the left
+  s->nch = h.nch;
+  if (s->res_len > RES_KEEP) { int d = s->res_len - RES_KEEP; memmove(s->res, s->res + d, RES_KEEP); s->res_len = RES_KEEP; s->main_end = s->main_end > d ? s->main_end - d : 0; }
+  int from = s->res_len - (int)back; // main data of this frame starts here
+  if (ok && from >= 0 && from < s->main_end) { s->res_len = 0; ok = false; } // inside the data of the frame before: the stream was cut here
+  ok &= from >= 0;
+  u32 pos = ok ? (u32)from * 8 : 0, need = pos;
   memcpy(s->res + s->res_len, p + head + h.side, (size_t)n); s->res_len += n; memset(s->res + s->res_len, 0, 64);
-  u32 total = (u32)s->res_len * 8;
+  for (int gr = 0; gr < ng; gr++) for (int c = 0; c < h.nch; c++) need += s->g[gr][c].part23;
+  ok &= need <= (u32)s->res_len * 8; s->main_end = ok ? (int)((need + 7) >> 3) : 0;
   #ifdef MP3_TAP
   mp3_tap_base = pcm;
   #endif
   for (int gr = 0; gr < ng; gr++) {
     gran *g = s->g[gr];
-    for (int c = 0; c < h.nch; c++) {
-      if (!ok) { g[c].nz = 0; g[c].bt = g[c].mixed = 0; g[c].nlong = 22; memset(s->xr[c], 0, sizeof s->xr[c]); continue; }
-      u32 end = pos + g[c].part23; if (end > total) end = total;
-      spectrum(&h, &g[c], s->res, scale_factors(s, &h, &g[c], c, gr, scfsi[c], s->res, pos), end, s->xr[c]); pos = end;
+    for (int c = 0; c < h.nch && ok; c++) {
+      u32 end = pos + g[c].part23;
+      ok = spectrum(&h, &g[c], s->res, scale_factors(s, &h, &g[c], c, gr, scfsi[c], s->res, pos), end, s->xr[c], &s->tidy); pos = end;
+      if (!ok) s->main_end = 0; // the lengths may be wrong too
     }
+    if (!ok) for (int c = 0; c < h.nch; c++) { g[c].nz = 0; g[c].bt = g[c].mixed = 0; g[c].nlong = 22; memset(s->xr[c], 0, sizeof s->xr[c]); }
     if (ok && h.nch == 2 && h.mode_ext) stereo(s, &h, &g[0], &g[1]);
     for (int c = 0; c < h.nch; c++) {
       if (g[c].bt == 2) reorder(&g[c], s->xr[c], s->tmp);
@@ -466,5 +476,6 @@ int mp3_decode(void *st, const u8 *p, int len, i16 *pcm, mp3_info *info) {
       for (int t = 0; t < 18; t++) synth(s, c, s->slot[t], pcm + (576 * gr + 32 * t) * h.nch + c, h.nch);
     }
   }
+  if (ok && s->tidy < 50) s->tidy++;
   return h.bytes;
 }

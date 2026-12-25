@@ -142,9 +142,9 @@ static void btSend(uint32_t wait) {
   if (n) btPacket(p, n);
 }
 static bool btOffs(const uint32_t set[16][4]) {  // a note off for every note in the set, four to a packet
-  uint8_t p[17]; int n = 0;
+  uint8_t p[17], lo = 0; int n = 0;
   for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) if (set[c][k >> 5] >> (k & 31) & 1) {
-    uint16_t now = (uint16_t)millis(); static uint8_t lo;
+    uint16_t now = (uint16_t)millis();
     if (!n) { p[n++] = 0x80 | (now >> 7 & 0x3F); lo = 0x80 | (now & 0x7F); }
     p[n++] = lo; p[n++] = 0x90 | c; p[n++] = k; p[n++] = 0;
     if (n == sizeof p) { if (!btPacket(p, n)) return false; n = 0; }

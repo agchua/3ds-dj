@@ -1,6 +1,8 @@
 """In-line 3DS -> MIDI dongle case for an ESP32-C3 SuperMini.  All sizes in mm.
-  python dongle_case.py            build: STEP + STL of body and lid, assembly STEP, then all checks
-  python dongle_case.py --quick --nocheck --draw     only draw the two pictures (small numpy painter, one process, no GPU)
+  python dongle_case.py                build: STEP + STL of body and lid, assembly STEP
+  python dongle_case.py --check1       fit: solids, files, interference, plugs      (run after a build)
+  python dongle_case.py --check2       walls, overhangs, screws, tab, assembly order
+  python dongle_case.py --draw         the pictures (small numpy painter, one process, no GPU)
 Print: PETG or PLA, 0.2 mm layers, 0.4 nozzle, no supports, both parts as exported (the lid lies on its outer face); light colour for the lid.
 Frame: x = 0 is the 3DS end, x = L the output end, USB-C looks to -y, z = 0 is the underside.
 Assembly order: wires on the jacks -> jacks in from above, nuts on -> board down into its slot -> lid hook in, lid down -> two screws from below."""
@@ -203,8 +205,8 @@ def jack(x_end, y, d):
     rear = xcyl(*f(m, e), y, JZ, JACK_D / 2) - bore
     z = JZ + LUG_R; lugs = box(*f(e, e + LUG_LONG), y - LUG_W / 2, y + LUG_W / 2, z - LUG_T / 2, z + LUG_T / 2) - cyl(x_end - d * (e + LUG_LONG - 1.4), y, 0, H, .6)
     for a in (1, -1): lugs += box(*f(e, e + LUG_SHORT), y + a * LUG_R - LUG_T / 2, y + a * LUG_R + LUG_T / 2, JZ - 1.3, JZ + 1.3)
-    n0, n1 = f(-COLLAR - NUT_T, -COLLAR); nut = xcyl(n0, n1, y, JZ, NUT_OD / 2) - xcyl(n0 - 1, n1 + 1, y, JZ, THREAD_D / 2)
-    for k in range(24): nut -= Pos((n0 + n1) / 2, y, JZ) * Rot(k * 15, 0, 0) * Pos(0, NUT_OD / 2, 0) * Rot(45, 0, 0) * Box(NUT_T + 1, .4, .4)
+    n0, n1 = f(-COLLAR - NUT_T, -COLLAR); pts = [((NUT_OD / 2 - .25 * (k % 2)) * cos(radians(k * 5)), (NUT_OD / 2 - .25 * (k % 2)) * sin(radians(k * 5))) for k in range(72)]
+    nut = Pos((n0 + n1) / 2, y, JZ) * Rot(0, 90, 0) * extrude(make_face(Polyline(*pts, close=True)), NUT_T / 2, both=True) - xcyl(n0 - 1, n1 + 1, y, JZ, THREAD_D / 2)
     x = x_end + d * (COLLAR + NUT_T); nut -= box(x - .6, x + .6, y - 9, y + 9, JZ - .5, JZ + .5)
     return front, rear, lugs, nut
 
@@ -271,11 +273,12 @@ def rays(m, o, d):
     return out, hit
 
 
-def check(body, lid, parts, wires):
+def check(body, lid, parts, wires, part):
     import trimesh
     bad = 0
     def ok(c, *t):
-        nonlocal bad; bad += not c; print("ok  " if c else "FAIL", *t)
+        nonlocal bad; bad += not c; print("ok  " if c else "FAIL", *t, flush=True)
+    if part == 2: return check2(body, lid, parts, ok, lambda: done(bad))
     print("-- solids")
     for s in (body, lid):
         m = trimesh.load(f"{HERE}/{s.label}.stl"); st = import_step(f"{HERE}/{s.label}.step"); b = st.bounding_box()
@@ -304,6 +307,14 @@ def check(body, lid, parts, wires):
     for n, xe, y, d in JACKS:                                 # turning the jack about its axis must be stopped by the lid
         lg = [p for p in parts if p.label == "jack PJ-392 lugs " + n][0]; k = next((k for k in range(1, 40) if common(Pos(0, y, JZ) * Rot(k, 0, 0) * Pos(0, -y, -JZ) * lg, lid) > 1e-3), 99); ok(k <= 15, f"jack {n}: lid ribs stop it after about {k} degrees of turning")
     ln = min(body.distance_to(xcyl(-30, -COLLAR - .1, 0, JZ, 6)), 99); print(f"     12 mm plug at 3DS IN to lanyard eye: {ln:.2f}")
+    return done(bad)
+
+
+def done(bad): print("RESULT", "all checks passed" if not bad else f"{bad} FAILED"); return bad
+
+
+def check2(body, lid, parts, ok, end):
+    import trimesh
     print("-- walls (ray thickness from outside where both faces are about parallel, 6000 points a part)")
     for s in (body, lid):
         m = mesh(s); np.random.seed(1); q, fi = trimesh.sample.sample_surface(m, 6000, seed=1); nn = m.face_normals[fi]; (t, hit) = rays(m, q - nn * 1e-3, -nn)
@@ -339,7 +350,7 @@ def check(body, lid, parts, wires):
         k = Pos(px, 0, pz) * Rot(0, a, 0) * Pos(-px, 0, -pz) * lid; c = common(k, body), max(common(k, p) for p in st); worst = max(worst, *c)
         if max(c) > 1e-3: print(f"     lid at {a} deg: body {c[0]:.3f}, parts {c[1]:.3f} mm3")
     ok(worst < .15, f"lid swings down around its output edge, hook first: largest cut {worst:.3f} mm3")
-    print("RESULT", "all checks passed" if not bad else f"{bad} FAILED"); return bad
+    return end()
 
 
 # ---------------- pictures: z-buffer in numpy, ink lines where depth or direction jump
@@ -390,13 +401,13 @@ if __name__ == "__main__":
     print(f"case {L:.2f} x {W:.2f} x {H:.2f}  seam z {SEAM:.2f}  jack z {JZ:.2f}  board z {ZB:.2f}..{ZT:.2f}  BOOT {BOOT}  LED {LED}")
     body, lid = make_body(), make_lid(); parts = make_parts(); wires = wire_space()
     body.color, lid.color = Color("#5b4b8a"), Color("#cfc8e8")
-    if "--quick" not in sys.argv:
+    todo = [a for a in sys.argv if a in ("--check1", "--check2", "--draw")]
+    if not todo:
         flip = Pos(0, 0, H) * Rot(180, 0, 0)
         lid_p = flip * copy.copy(lid); lid_p.label = "dongle_lid"
         export_step(body, f"{HERE}/dongle_body.step"); export_step(lid_p, f"{HERE}/dongle_lid.step")
         for p, n in ((body, "body"), (lid_p, "lid")): export_stl(p, f"{HERE}/dongle_{n}.stl", tolerance=.02, angular_tolerance=.15)
         export_step(Compound(label="dongle_assembly", children=[copy.copy(p) for p in [body, lid] + parts + wires]), f"{HERE}/dongle_assembly.step")
-    if "--nocheck" not in sys.argv:
-        check(body, lid, parts, wires)
-    if "--draw" in sys.argv:
-        draw(body, lid, parts)
+    for n in (1, 2):
+        if f"--check{n}" in todo: check(body, lid, parts, wires, n)
+    if "--draw" in todo: draw(body, lid, parts)

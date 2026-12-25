@@ -21,7 +21,7 @@ void vis_page(void) { if (!vx) filter(); lay(vn ? 0 : 1); int r = -1; char b[12]
 
 // ---- games and apps
 static list_t al; static hal_app *apps; static bool asked;
-void ui_apps_init(void) { apps = arena_alloc(200 * sizeof *apps, 8); }
+void ui_apps_init(void) { if (!apps) apps = arena_alloc(200 * sizeof *apps, 8); }
 static void launch(int i) { if (hal_app_launch(apps[i].id)) ui_exit(); else toast("could not start it", NULL); }
 static void arow(int i, int x, int y, int w, int h, bool sel) { lrow(x, y, w, h, apps[i].name, NULL, NULL, WHT, sel); }
 void apps_page(void) { lay(al.n ? 0 : 1); if (!U.draw && !asked) { asked = true; al.n = apps ? hal_apps(apps, 200) : 0; if (al.n < 0) al.n = 0; }

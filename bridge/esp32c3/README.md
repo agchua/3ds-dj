@@ -23,9 +23,10 @@ USB-C: power only
 | 1 | resistor 33 ohm, 1/2 W | `resistor 33 ohm 1/2W` | orange orange black; or two 68 ohm 1/4 W in parallel |
 | 1 | ceramic capacitor 100 nF | `104 ceramic capacitor 50V` | marked 104, either way round |
 | 2 | 3.5 mm stereo cable, plug to plug | `3.5mm aux cable male to male stereo` | console to dongle, dongle to FM-1; must have 3 contacts |
+| 2 | countersunk screw M2 x 10 | `M2x10 countersunk screw` | closes the printed case from below |
 | 1 | USB-C cable and power bank or phone charger | | see "Power" |
 
-A resistor assortment covers all five values. The printed case is in `case/`. Clones differ, so measure your board and jacks before printing.
+A resistor assortment covers all five values. The printed case is in `case/`. It has a light window for the blue LED only; the red power LED has no window and shows at most faintly through a light-coloured lid. Clones differ, so measure your board and jacks before printing.
 
 ## Wiring
 All four board pins that are used lie next to each other: **G, 3.3, 4, 3**. Go by the printed names, not by position. On a 3.5 mm plug: tip = left, ring = right, sleeve = ground. Find the lugs of a jack with a multimeter and a plugged-in cable before soldering.

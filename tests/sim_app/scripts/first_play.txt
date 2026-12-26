@@ -1,0 +1,19 @@
+#! -t 44 -slow 3
+# an MP3 is played while it is converted, with a slow visual, on a console three times slower than the model: no breaks allowed. python tests/sim_app/gaps.py <folder>/first_play/sound.wav lists them
+9.0 touch 67 226 150
+9.5 touch 25 188 150
+10.0 touch 295 188 150
+10.5 press START 100
+11.0 touch 41 156 150
+12.0 touch 304 33 150
+12.4 touch 304 33 150
+12.8 touch 100 28 200
+17.0 touch 80 220 150
+18.0 touch 60 10 150
+19.0 touch 100 111 150
+19.4 touch 286 36 150
+19.8 touch 67 226 150
+20.2 press DOWN 100
+21.0 load before
+24.0 load first
+30.0 load later

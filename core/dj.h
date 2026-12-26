@@ -61,6 +61,7 @@ typedef struct {
   volatile f32 bpm; volatile i32 beat0;                      // bpm 0 = unknown; beat0 = frame of a downbeat (may be negative)
   volatile u8 key, energy, state;                            // key 0..11 = C..B major, 12..23 = C..B minor, 255 unknown
   f32 gain;                                                  // auto gain to about -14 dBFS RMS, 1 = unity
+  f32 even;                                                  // small correction of it for what the ear hears: bass counts less. 0 = not known, as 1
   char title[64], artist[64], path[256], error[48];
   u32 cue[8]; volatile u32 generation;                       // generation changes with every load
 } track_t;
@@ -102,6 +103,7 @@ int  mp3_decode(void *st, const u8 *p, int len, i16 *pcm, mp3_info *info); // by
 u32  ana_state_size(void); void ana_init(void *st);
 void ana_block(void *st, const i16 *lr, wave_pt *out);              // exactly BLK frames; fills one waveform point
 void ana_finish(void *st, u32 frames, f32 *bpm, i32 *beat0, u8 *key, u8 *energy, f32 *gain); // may also be called early for a first guess
+f32  ana_level(const void *st);                                     // loudness so far, dBFS RMS; -70 = nothing heard yet
 
 // ------------------------------------------------------------------ engine: audio thread. UI talks to it only through eng_cmd().
 enum { // op: a, b, f meanings

@@ -254,12 +254,17 @@ static u8 find_key(const ana *a, f32 t0, f32 P, f32 db) { // the grid (P = 0: un
   return (u8)key;
 }
 
+// loudness: mean power of the 0.25 s pieces that are not more than 10 dB under the plain mean
+f32 ana_level(const void *st) {
+  const ana *a = st; f32 sum = 0, cnt = 0; for (int i = 3; i < 72; i++) sum += a->lu_sum[i], cnt += a->lu_n[i];
+  f32 db = -70; if (cnt > 0) { int g = mx_iclamp((int)(3.0103f * mx_log2(sum / cnt + 1e-9f) + 60), 0, 71); sum = cnt = 0; for (int i = g; i < 72; i++) sum += a->lu_sum[i], cnt += a->lu_n[i]; if (cnt > 0) db = 3.0103f * mx_log2(sum / cnt + 1e-9f); }
+  return db;
+}
+
 void ana_finish(void *st, u32 frames, f32 *bpm, i32 *beat0, u8 *key, u8 *energy, f32 *gain) {
   ana *a = st; int n = mx_iclamp((int)a->nhop, 0, NENV); if (frames / HOP < (u32)n) n = frames / HOP;
   *bpm = 0; *beat0 = 0; f32 kt = 0, kp = 0;
-  // loudness: mean power of the 0.25 s pieces that are not more than 10 dB under the plain mean
-  f32 sum = 0, cnt = 0; for (int i = 3; i < 72; i++) sum += a->lu_sum[i], cnt += a->lu_n[i];
-  f32 db = -70; if (cnt > 0) { int g = mx_iclamp((int)(3.0103f * mx_log2(sum / cnt + 1e-9f) + 60), 0, 71); sum = cnt = 0; for (int i = g; i < 72; i++) sum += a->lu_sum[i], cnt += a->lu_n[i]; if (cnt > 0) db = 3.0103f * mx_log2(sum / cnt + 1e-9f); }
+  f32 db = ana_level(a);
   *gain = db <= -69 ? 1 : mx_clamp(mx_db(-14 - db), 0.25f, 4);
   f32 conf = 0, t = n >= 1024 ? coarse_tempo(a, &conf) : 0;
   if (t > 0 && conf > 0.06f) {

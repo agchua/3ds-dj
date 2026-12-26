@@ -18,6 +18,8 @@ u32 mx_rand(u32 *s);
 #if !defined REAL && !defined REALMATH
 f32 mx_sin(f32 t) { return (f32)sin(6.283185307179586 * (double)t); }
 f32 mx_sqrt(f32 x) { return sqrtf(x); }
+f32 mx_db(f32 x) { return powf(10, x / 20); }
+f32 mx_log2(f32 x) { return log2f(x); }
 int sx_copy(char *d, const char *s, int cap) { int i = 0; for (; i < cap - 1 && s[i]; i++) d[i] = s[i]; d[i] = 0; return i; }
 static int low(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 int sx_cmp_nocase(const char *a, const char *b) { while (*a && low((u8)*a) == low((u8)*b)) a++, b++; return low((u8)*a) - low((u8)*b); }
@@ -43,6 +45,7 @@ static double src(double n) { return 10000 * sin(n * 2 * M_PI * 1000 / 44100); }
 u32 ana_state_size(void) { return 64; }
 void ana_init(void *st) { memset(st, 1, 64); capn = 0; fin_calls = 0; }
 void ana_block(void *st, const i16 *lr, wave_pt *o) { (void)st; if (cap && capn + BLK <= capmax) { memcpy(cap + capn * 2, lr, BLK * 4); capn += BLK; } o->peak = 7; o->low = o->mid = o->high = 1; }
+f32 ana_level(const void *st) { (void)st; return -14; }
 void ana_finish(void *st, u32 fr, f32 *bpm, i32 *b0, u8 *key, u8 *en, f32 *g) { (void)st; (void)fr; fin_calls++; *bpm = 128; *b0 = 77; *key = 5; *en = 9; *g = 1.5f; }
 // ---- stubs: mp3. A frame is a real MPEG-1 Layer III 128 kbit/s 44.1 kHz header, 0xDA, then its number; the "decoder" plays a sine whose time 0 is after the encoder and decoder delay
 static bool isf(const u8 *p) { return p[0] == 0xFF && p[1] == 0xFB && p[2] == 0x90 && p[3] == 0x00; }

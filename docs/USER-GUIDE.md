@@ -20,7 +20,7 @@ The D-pad belongs to deck A, the A B X Y buttons to deck B.
 
 | Control | Does |
 |---|---|
-| Circle pad | left and right: crossfader; up and down: filter |
+| Circle pad | left and right: crossfader; up and down: filter. A short brush does nothing; let go near the middle and the crossfader goes to the exact middle |
 | Circle pad with L or R | scratch and filter of that deck |
 | ZL, ZR (New 3DS) | effect 1 and 2 while held; with L or R: censor |
 | SELECT | tap tempo; with L or R: tap the beat grid of that deck |
@@ -101,7 +101,7 @@ Needs the [dongle](../bridge/esp32c3/README.md) (or the [Pico bridge](../bridge/
 The synth cannot answer, so the page shows what was sent last. If the effects do not react, the firmware setting in LINK is the first thing to change.
 
 ## Prepare music
-MP3 and WAV files work directly. You can play a track right after choosing it; the console converts the rest and finds tempo, beats and key meanwhile. The result is kept on the SD card, so the same track loads almost at once the next time. If it is slow the first time, choose a simple visual: slow ones share the processor with the loader.
+MP3 and WAV files work directly. You can play a track right after choosing it; the console converts the rest and finds tempo, beats and key meanwhile. The result is kept on the SD card, so the same track loads almost at once the next time. A track started right after its first load waits about a second to get ahead, and the visual moves less often until it is well ahead. If the music still stops, let the track load a little longer before PLAY, or use PREPARE.
 
 **PREPARE** on the MUSIC page does this for a whole folder in advance: open the folder, tap PREPARE, then START. Folders inside it are not included.
 - Expect one to two minutes for each song, so use the charger. You can close the lid: the work goes on, and the console sleeps when it is done. You can also play and load tracks meanwhile; a track you load goes first.
@@ -130,6 +130,7 @@ Hot cues and grid changes are saved next to the track in a small `.cue3` file. S
 
 ## First start on a console
 
+- One deck is too quiet: look at the crossfader and the faders on the MIXER page. PLAY tells you when the deck is turned down. Tracks get an equal loudness by themselves; the knob GAIN corrects the rest.
 - Hold SELECT while the program starts: a test page checks sound, touch, buttons, SD card and microphone. Let it run about ten seconds.
 - The results are saved on the SD card: `3ds/dj3/log.txt` (app) or `3ds/dj3/bootlog.txt` (boot-from-SD version). The last line of `log.txt` after leaving should be `leaving`.
 - The folder `3ds/dj3` must exist on the card, or nothing can be saved. The boot-from-SD version does not create it.

@@ -17,7 +17,8 @@ typedef struct {
   track_t *t; trk_cache *c; u32 gen; bool loaded, had; // had: some audio was there at the last look
   i64 pos, rd, a, b, ghost, ga, gb, oa, ob, mute_to; // ghost wraps in ga..gb; oa..ob = the loop to restore after a roll
   int pre;                                   // rd already jumped ahead over the loop seam: rd = pos + pre * (b - a)
-  bool playing, on, touched, glide, synced, keylock, quant, slip, rev, censor, preview, stalled, align, muted;
+  bool playing, on, touched, glide, synced, keylock, quant, slip, rev, censor, preview, stalled, align, muted, dry /*nothing heard since the load*/, was_ld;
+  int lead; f32 gbpm; i32 gbeat; int soft; // head start of a track that still loads, frames; the grid seen last, and blocks during which a changed grid is followed without a jump
   bool loop, have_loop, in_set, ghost_on, gwrap, rolling, oloop, ohave, oin, kl;
   f32 loop_beats, obeats, speed, sp, bend, bend_t, corr, v, s1, scr, m, brake, spinup, rate, shift, pitch;
   f32 fg, dfg, gv, gt, last[2], level, peak;
@@ -255,7 +256,9 @@ static double phase_err(const deck_t *d, double q) { // track frames the deck is
   return wrap1(beat_at(d, d->pos) * k - M.beat * (d->mul < 0 ? 2 : 1), period(d, q) * k / F) * F / k;
 }
 static void block_sync(deck_t *d) {
-  bool ok = clock_ok(d); f32 want = 0;
+  bool ok = clock_ok(d), ld = d->t->state == TRK_LOADING; f32 want = 0;
+  if (d->t->bpm != d->gbpm || d->t->beat0 != d->gbeat) { if (d->gbpm > 0 && (ld || d->was_ld)) d->soft = 5 * SR / BLK; d->gbpm = d->t->bpm; d->gbeat = d->t->beat0; } // the loader knows the beat better now: slide there
+  d->was_ld = ld; if (d->soft) d->soft--;
   if (d->cool) d->cool--;
   if (ok) choose_mul(d);
   if (ok && d->synced) d->speed = matched(d);
@@ -278,7 +281,7 @@ static void block_sync(deck_t *d) {
       else {
         f32 x = (f32)wrap1((double)(e - d->pofs), period(d, q));
         d->estable = fabs_((f32)wrap1((double)(e - d->eprev), period(d, q))) < 100 ? d->estable + 1 : 0;
-        if (d->estable > 5 && fabs_(x) > .02f * SR && d->quant && !d->cool && !d->ghost_on) {
+        if (d->estable > 5 && fabs_(x) > (d->soft ? .12f : .02f) * SR && d->quant && !d->cool && !d->ghost_on) {
           double to = fr(d->pos) - (double)x;
           if (d->loop) { double l = fr(d->b - d->a); if (to < fr(d->a)) to += l; else if (to >= fr(d->b)) to -= l; }
           go(d, to, false); d->cool = 64; x = 0;
@@ -292,6 +295,7 @@ static void block_sync(deck_t *d) {
 }
 
 // ------------------------------------------------------------------ one control step
+static f32 auto_gain(const track_t *t) { return mx_clamp((t->gain > 0 ? t->gain : 1) * (t->even > 0 ? t->even : 1), .1f, 4); }
 static void step(deck_t *d, f32 *L, f32 *R) {
   track_t *t = d->t; f32 l[SUB], r[SUB]; bool was = d->on;
   // speeds
@@ -306,9 +310,12 @@ static void step(deck_t *d, f32 *L, f32 *R) {
   bool move = d->m > 0 || d->touched || d->glide; i64 end = (i64)track_end(d) << 32;
   bool loading = t->state == TRK_LOADING;
   if (move && loading) {                      // wait at the loaded edge. The length may still be an underestimate, so the end counts only once the track is ready
-    i64 edge = (i64)t->blocks_ready * BLK << 32, need = d->pos + (v > 0 ? qf(v * (SUB + FADE)) : 0) + ((i64)1700 << 32);
+    i64 edge = (i64)t->blocks_ready * BLK << 32, need = d->pos + (v > 0 ? qf(v * (SUB + FADE)) : 0) + ((i64)1700 << 32); bool was_st = d->stalled;
+    // Stopping again and again is worse than starting a little later: 1 s in hand before the first sound, and after every stop twice as much as before, up to 8 s
+    if (d->dry || was_st) need += v > 0 ? qf(v * (f32)d->lead) : 0;
     if (d->loop && d->pos < d->b && need > d->b + ((i64)1700 << 32)) need = d->b + ((i64)1700 << 32);
-    d->stalled = v >= 0 ? need + (d->stalled ? (i64)(SR / 4) << 32 : 0) > edge : d->pos + ((i64)300 << 32) > edge; // backwards: only from beyond the edge
+    d->stalled = v >= 0 ? need > edge : d->pos + ((i64)300 << 32) > edge; // backwards: only from beyond the edge
+    if (!d->stalled) d->dry = false; else if (!was_st && !d->dry) d->lead = mx_iclamp(d->lead * 2, SR, 8 * SR);
   } else d->stalled = false;
   if (d->stalled) move = false;
   if (move && !d->touched && !d->loop && !d->ghost_on) {
@@ -322,7 +329,7 @@ static void step(deck_t *d, f32 *L, f32 *R) {
   i64 before = d->pos;
   if (!move) { d->v = d->rate = 0; goto tail; }
   f32 g1 = mx_clamp(fabs_(v) * 16, 0, 1), av = fabs_(v);
-  d->gt += (mx_clamp(t->gain > 0 ? t->gain : 1, .1f, 4) - d->gt) * .01f; g1 *= d->gt;
+  f32 gt = auto_gain(t); if (!was) d->gt = gt; else d->gt = mx_clamp(gt, d->gt * .99966f, d->gt * 1.00034f); g1 *= d->gt; // the loader may learn more while the track is heard: 3 dB a second. A start has the right level at once
   bool kl = d->keylock && !d->touched && !d->glide && d->m >= 1 && av > .3f && av < 2.6f;
   if (on && !was) { d->on = true; d->fg = 0; d->dfg = 1.f / 64; d->rd = d->pos; d->pre = 0; d->rate = kl ? copy_sign(d->pitch, v) : v; v0 = v; d->gv = g1; d->kl = kl; }
   if (on && was && !d->touched && !d->glide && v0 * v < 0 && fabs_(v0) > .05f) { jump(d, d->pos, FADE); d->pre = 0; d->rate = kl ? copy_sign(d->pitch, v) : v; v0 = v; d->gv = g1; d->kl = kl; }
@@ -364,14 +371,14 @@ static void unload(deck_t *d) {               // the old audio is gone already: 
   if (d->on) { for (int i = 0; i < FADE; i++) { f32 w = 1 - (f32)i * (1.f / FADE); int k = (d->tp + i) & (TAILN - 1); d->tail[0][k] += d->last[0] * w; d->tail[1][k] += d->last[1] * w; } if (d->tn < FADE) d->tn = FADE; }
   d->on = false; halt(d);
   d->pos = d->rd = 0; d->cue = 0; d->pre = 0; d->loop = d->have_loop = d->in_set = d->ghost_on = d->rolling = d->censor = d->rev = d->touched = d->stalled = d->on_ok = false;
-  d->a = d->b = 0; d->loop_beats = 0; d->mul = 0; d->pofs = d->corr = 0; d->estable = d->tap_n = 0; d->gt = 1; d->mute_to = INT64_MIN;
+  d->a = d->b = 0; d->loop_beats = 0; d->mul = 0; d->pofs = d->corr = 0; d->estable = d->tap_n = 0; d->gt = 1; d->mute_to = INT64_MIN; d->dry = true; d->lead = SR; d->soft = 0; d->gbpm = 0;
 }
 static bool sync_track(int i) {
   deck_t *d = &D[i]; track_t *t = loader_track(i); bool have = t && (t->state == TRK_READY || t->state == TRK_LOADING || (t->state == TRK_ERROR && t->blocks_ready));
   bool some = have && t->blocks_ready;        // the loader empties a track a moment before it raises the generation
   if (d->loaded && (!have || t->generation != d->gen || (d->had && !some))) unload(d);
   d->had = some;
-  if (have && (!d->loaded || t->generation != d->gen)) { d->t = t; d->gen = t->generation; d->gt = mx_clamp(t->gain > 0 ? t->gain : 1, .1f, 4); }
+  if (have && (!d->loaded || t->generation != d->gen)) { d->t = t; d->gen = t->generation; d->gt = auto_gain(t); }
   if (!have) d->t = NULL;
   return d->loaded = have;
 }
@@ -383,7 +390,7 @@ void deck_init(void) {
   for (int i = 0; i <= 512; i++) make_row(K0 + 8 * i, 8, (f32)i / 512, 1, 6.2f);
   for (int s = 1; s < SETS; s++) for (int i = 0; i <= 256; i++) make_row(K1 + ((s - 1) * 257 + i) * 16, 16, (f32)i / 256, set_fc[s], 7.f);
   for (int i = 0; i < NDECK; i++) {
-    deck_t *d = &D[i]; memset(d, 0, sizeof *d); d->speed = d->sp = d->pitch = d->gt = 1; d->quant = true; d->mute_to = INT64_MIN;
+    deck_t *d = &D[i]; memset(d, 0, sizeof *d); d->speed = d->sp = d->pitch = d->gt = 1; d->quant = true; d->mute_to = INT64_MIN; d->dry = true; d->lead = SR;
     d->c = arena_alloc(sizeof(trk_cache), 32); memset(d->c, 0xFF, sizeof(u32) * 65);
   }
   gn = 0; M.bpm = 0; M.beat = 0; M.deck = -1; M.moving = false; now = 0;

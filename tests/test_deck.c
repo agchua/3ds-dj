@@ -1,4 +1,4 @@
-// python tools/cc.py test_deck.exe tests/test_deck.c core/deck.c -- [part 1..13]     with the real maths: add core/mathx.c -DREAL_MATH
+// python tools/cc.py test_deck.exe tests/test_deck.c core/deck.c -- [part 1..14]     with the real maths: add core/mathx.c -DREAL_MATH
 #include "dj.h"
 #include <math.h>
 #include <stdio.h>
@@ -170,7 +170,7 @@ static void t_scratch(void) {
 static void t_loading(void) {
   puts("loading"); tone(0, 220, .5); for (int kl = 0; kl < 2; kl++) { fresh(120, 0); deck_param_speed(0, 1.5f); c0(C_KEYLOCK, kl, 0); T[0].state = TRK_LOADING; T[0].blocks_ready = 0; run(3); c0(C_PLAY, 1, 0); int over = 0, waits = 0, was = 0;
     for (int i = 0; i < 3000; i++) { if (i > 20 && T[0].blocks_ready < N / BLK) T[0].blocks_ready += i % 5 != 0; if (i == 500) c0(C_SEEK, 0, 2000000); if (i == 700) c0(C_SEEK, 0, 1000); run(1); deck_view v = V(0); if (v.speed != 0 && v.pos > T[0].blocks_ready * (double)BLK) over++; int w = v.speed == 0; waits += w && !was; was = w; }
-    CHECK(!over && waits > 3 && V(0).playing, "played while loading%s: never past the loaded edge (%d), %d waits, largest second difference %.4f", kl ? " with keylock" : "", over, waits, kink(0)); CHECK(kink(0) < .02, "no click"); T[0].state = TRK_READY; T[0].blocks_ready = N / BLK; run(3); CHECK(V(0).speed == 1.5f, "goes on when ready"); }
+    CHECK(!over && waits > 1 && V(0).playing, "played while loading%s: never past the loaded edge (%d), %d waits, largest second difference %.4f", kl ? " with keylock" : "", over, waits, kink(0)); CHECK(kink(0) < .02, "no click"); T[0].state = TRK_READY; T[0].blocks_ready = N / BLK; run(3); CHECK(V(0).speed == 1.5f, "goes on when ready"); }
   T[0].state = TRK_EMPTY; run(2); CHECK(!V(0).loaded, "ejected");
 }
 static void t_fuzz(int count) {
@@ -250,6 +250,19 @@ static double cpu(int blocks) { clock_t t = clock(); for (int i = 0; i < blocks;
 static void t_cost(void) {
   puts("cost on this PC, with checks compiled in, ns per frame"); kicks(0, 15000, 0); f32 sp[] = {1, 1.06f, 1.5f, 2}; for (int k = 0; k < 2; k++) for (int j = 0; j < 4; j++) { fresh(SR * 60 / 15000.f, 0); c0(C_KEYLOCK, k, 0); deck_param_speed(0, sp[j]); c0(C_PLAY, 1, 0); run(5); printf("       speed %.2f keylock %d: %.1f\n", (double)sp[j], k, cpu(4000)); }
 }
+static double wrapd(double x) { return x - rint(x); }
+// First load: the track is converted while it plays. A loader that delivers `rate` times the playing speed in lumps, and does nothing for 0.4 s every 3 s
+static void slow_loader(double rate, int len, int *stops, double *wait, double *silent) {
+  tone(0, 220, .5); fresh(120, 0); track_t *t = &T[0]; t->state = TRK_LOADING; t->blocks_ready = 0; t->bpm = 0; run(2); c0(C_PLAY, 1, 0); double done = 0; bool was = false, begun = false; *stops = 0; *wait = *silent = 0;
+  for (int i = 0; i < len * SR / BLK; i++) { double s = i * (double)BLK / SR; if (fmod(s, 3) > .4) done += rate; if (i % 8 == 0 && t->state == TRK_LOADING) { if (done >= len * SR / BLK) { t->blocks_ready = N / BLK; t->state = TRK_READY; } else t->blocks_ready = (u32)done; }
+    run(1); bool go = V(0).speed != 0; if (go) begun = true; if (was && !go) ++*stops; if (!go) { if (begun) *silent += BLK / (double)SR; else *wait += BLK / (double)SR; } was = go; } }
+static void t_first_load(void) { puts("first load, converted while it plays"); static const double RATE[6] = { 5, 2, 1.3, 1, .85, .7 }; static const int MAX[6] = { 0, 0, 0, 3, 4, 5 }; static const double WAIT[6] = { .8, 1.2, 1.6, 2, 2.2, 2.6 };
+  for (int k = 0; k < 6; k++) { int n; double w, q; slow_loader(RATE[k], 100, &n, &w, &q); CHECK(n <= MAX[k] && w < WAIT[k], "converted at %.2f x playing speed: starts after %.2f s, then %d stops in 100 s, %.1f s of silence", RATE[k], w, n, q); }
+  // the beat is found and refined while the deck plays in SYNC with the other one
+  kicks(0, SR * .5, 1000); fresh(120, 0); track_t *t = &T[0]; t->state = TRK_LOADING; t->bpm = 0; mbpm = 122; mdeck = 1; T[1].bpm = 122; run(2); c0(C_SYNC, 1, 0); c0(C_PLAY, 1, 0); int jumps = 0; double far = 0, last = 0; deck_view a = V(0);
+  for (int i = 0; i < 40 * SR / BLK; i++) { if (i == 250) { t->beat0 = 1300; t->bpm = 120.4f; } if (i == 700) { t->beat0 = 17900; t->bpm = 120.05f; } if (i == 1500) { t->beat0 = 1000; t->bpm = 120; } if (i == 3000) { t->state = TRK_READY; }
+    run(1); deck_view v = V(0); double d = v.pos - a.pos - v.speed * BLK; if (fabs(d) > 60) { jumps++; if (fabs(d) > far) far = fabs(d); last = i * (double)BLK / SR; } a = v; }
+  double e = wrapd((a.pos - 1000) / (SR * .5) - mb); CHECK(jumps <= 1 && last < 3 && fabs(e) < .01, "SYNC while the beat is refined: %d jumps (largest %.0f ms, last at %.1f s), at the end %.1f ms from the beat", jumps, far * 1000 / SR, last, e * 500); }
 int main(int c, char **v) {
   int only = c > 1 ? atoi(v[1]) : 0; setvbuf(stdout, NULL, _IONBF, 0); rec = malloc(N * sizeof *rec); pcm[0] = calloc(N, 4); pcm[1] = calloc(N, 4);
   void (*t[])(void) = {t_speed, t_keylock, t_loop, t_jumps, t_sync, t_clicks, t_scratch, t_loading, t_cost};
@@ -257,6 +270,7 @@ int main(int c, char **v) {
   if (!only || only == 11) t_review();
   if (!only || only == 12) t_clickfuzz(60000);
   if (!only || only == 13) t_cache();
+  if (!only || only == 14) t_first_load();
   if (!only || only == 10) t_fuzz(1000000);
   printf(fails ? "%d FAILED" : "all passed", fails); printf(", %.1f s\n", (double)clock() / CLOCKS_PER_SEC); return fails != 0;
 }

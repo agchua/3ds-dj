@@ -18,7 +18,10 @@ bool toast_bar(int h) { bool on = U.us < note.end; if (fresh(0, 0, 320, h, on ? 
 void cues_dirty(int d) { save_at[d] = U.us + 1000000; }
 void cues_flush(int d) { if (!save_at[d]) return; save_at[d] = 0; if (U.v.d[d].loaded) loader_save_cues(d); }
 void rel_set(int s, int op, int a, int b, f32 f) { rel_fire(s); rel[s].op = op; rel[s].a = a; rel[s].b = b; rel[s].f = f; }
-void play_key(int d) { if (!U.v.d[d].loaded) toast(d ? "Deck B" : "Deck A", " is empty: load a track on the MUSIC page"); eng_cmd(C_PLAY, d, 2, 0); }
+void play_key(int d) { if (!U.v.d[d].loaded) toast(d ? "Deck B" : "Deck A", " is empty: load a track on the MUSIC page");
+  else if (!U.v.d[d].playing) { // a track that starts unheard, or much too quiet, is looked for in the wrong place: say where it is turned down
+    f32 x = pget(CH_MASTER, P_XFADE), f = mix_fader(d); bool xf = d ? x < 0.35f : x > 0.65f; if (f < 0.4f) toast(d ? "Deck B" : "Deck A", xf ? " is turned down by the crossfader" : " is turned down: its fader on the MIXER page"); }
+  eng_cmd(C_PLAY, d, 2, 0); }
 bool speed_held(int d) { const deck_view *v = &U.v.d[d]; if (!v->synced || !v->loaded || v->is_master || (U.v.master > 1 && clock_mode != -2 && !U.v.seq_run)) return false; toast("SYNC holds the tempo: switch SYNC off first", NULL); return true; }
 void auto_dj(void) { bool on = !U.v.autodj; eng_cmd(C_AUTODJ, 0, on, 0); toast(on ? "Auto DJ is on: it loads and mixes by itself" : "Auto DJ is off", NULL); }
 static bool rec_was, rec_end; void rec_key(void) { rec_end = U.v.recording; eng_cmd(C_REC, 0, !U.v.recording, 0); }
@@ -81,10 +84,11 @@ static void keys(void) { static const u16 K[2][4] = { { K_UP, K_RIGHT, K_DOWN, K
   for (int d = 0; d < 2; d++) for (int k = 0; k < 4; k++) if (dn & K[d][k]) { int slot = 1 + __builtin_ctz(K[d][k]); if (!list) deck_key(d, k, slot, sh[d]); else if (sh[d]) deck_key(d, k, slot, false); }
   for (int d = 0; d < 2; d++) if (dn & (d ? K_ZR : K_ZL)) { int slot = d ? 16 : 15; if (sh[d]) { rel_set(slot, C_CENSOR, d, 0, 0); eng_cmd(C_CENSOR, d, 1, 0); } else if (!U.v.fx_on[d]) { rel_set(slot, C_FX_ON, d, 0, 0); eng_cmd(C_FX_ON, d, 1, 0); } } }
 static f32 bend(int c) { f32 x = (f32)c * (1 / 150.0f); x = mx_clamp(x, -1, 1); return x < 0 ? -x * x : x * x; }
-static void circle(void) { static int axis, who; static f32 base[2], last; int cx = U.in.cx, cy = U.in.cy, ax = cx < 0 ? -cx : cx, ay = cy < 0 ? -cy : cy; bool l = U.in.held & K_L, r = U.in.held & K_R;
-  if (!axis) { if (ax < 30 && ay < 30) return; axis = ax > ay ? 1 : 2; who = l && !r ? 1 : r && !l ? 2 : 3; last = 9; for (int d = 0; d < 2; d++) base[d] = pget(d, P_FILTER); if (axis == 1 && who < 3) grab(who - 1, 2, true); } // one direction at a time, until the pad is back in the middle
+static void circle(void) { static int axis, who; static f32 base[2], last, held; int cx = U.in.cx, cy = U.in.cy, ax = cx < 0 ? -cx : cx, ay = cy < 0 ? -cy : cy; bool l = U.in.held & K_L, r = U.in.held & K_R;
+  if (!axis) { if (ax < 30 && ay < 30) return; axis = ax > ay ? 1 : 2; who = l && !r ? 1 : r && !l ? 2 : 3; last = 9; held = 0; for (int d = 0; d < 2; d++) base[d] = pget(d, P_FILTER); if (axis == 1 && who < 3) grab(who - 1, 2, true); } // one direction at a time, until the pad is back in the middle
   bool end = ax < 22 && ay < 22; f32 x = end ? 0 : bend(cx), y = end ? 0 : bend(cy);
-  if (axis == 1 && who == 3) { if (x != 0) pset(CH_MASTER, P_XFADE, mx_clamp(pget(CH_MASTER, P_XFADE) + x * U.dt * 1.8f, 0, 1)); }
+  if (axis == 1 && who == 3) { held += U.dt; // the thumb brushes the pad on its way to the D-pad: the first 0.15 s do not count, and a crossfader left close to the middle goes back to it
+    f32 v = pget(CH_MASTER, P_XFADE); if (end) { if (held > 0.15f && v != 0.5f && v > 0.44f && v < 0.56f) pset(CH_MASTER, P_XFADE, 0.5f); } else if (x != 0 && held > 0.15f) pset(CH_MASTER, P_XFADE, mx_clamp(pget(CH_MASTER, P_XFADE) + x * U.dt * 1.8f, 0, 1)); }
   else if (axis == 1) { if (x != last && !(holds[who - 1] & 1)) eng_cmd(C_SCRATCH, who - 1, 0, x * 3); if (end) grab(who - 1, 2, false); }
   else if (y != last) for (int d = 0; d < 2; d++) if (who >> d & 1) pset(d, P_FILTER, mx_clamp(base[d] + y * 0.5f, 0, 1));
   last = axis == 2 ? y : x; if (end) axis = 0; }

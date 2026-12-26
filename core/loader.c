@@ -236,10 +236,22 @@ static void rs_run(int d, job_t *j, const i16 *lr, int n) { // lr NULL = silence
 }
 
 // ------------------------------------------------------------------ output side
-static void analysis(int d, job_t *j, u32 frames) {
+#define USUAL .56f                      // auto gain of a usual loud record, -5 dB: the guess before anything is known. Without it a track started at once is 5 to 10 dB too loud at first
+static f32 early_gain(const job_t *j, u32 frames) { // the first seconds say little about a track (quiet intro): until about 10 s they count less than the usual value
+  f32 n = (f32)(frames / 8192), db = ana_level(j->ana); if (db <= -69) return USUAL;
+  return mx_db((n * mx_clamp(-14 - db, -12, 12) + 40 * -5.f) / (n + 40));
+}
+// Same power is not the same loudness: bass takes most of the power and the ear (and the small speakers) hear little of it. The band peaks of the waveform say how much
+// of a track is bass; it counts a quarter. 3 dB is what a usual record gets out of that, so only the difference to a usual record is corrected, at most 3 dB.
+static void even_out(track_t *t, u32 n) {
+  f32 all = 0, ear = 0;
+  for (u32 i = 0; i < n; i++) { f32 l = t->wave[i].low * (1 / 255.f), m = t->wave[i].mid * (1 / 357.f), h = t->wave[i].high * (1 / 510.f); l *= l; m = m * m + h * h; all += l + m; ear += l * .25f + m; }
+  t->even = ear > 1e-6f ? mx_db(mx_clamp(3.0103f * mx_log2(all / ear) - 3, -3, 3)) : 1;
+}
+static void analysis(int d, job_t *j, u32 frames, bool last) {
   track_t *t = &trk[d]; f32 bpm = 0, gain = 1; i32 beat0 = 0; u8 key = 255, energy = 0;
   ana_finish(j->ana, frames, &bpm, &beat0, &key, &energy, &gain);
-  t->key = key; t->energy = energy; t->gain = gain;
+  t->key = key; t->energy = energy; t->gain = last ? gain : early_gain(j, frames); if (d != BG) even_out(t, t->wave_ready);
   if (t->bpm != j->bpm0 || t->beat0 != j->beat0) return;  // tapped or shifted by the user meanwhile: keep it
   t->beat0 = j->beat0 = beat0; hal_dmb(); t->bpm = j->bpm0 = bpm;
 }
@@ -259,7 +271,8 @@ static void encode_one(int d, job_t *j) {
   u32 at = d == BG ? b & (BGB - 1) : b;
   ana_block(j->ana, x, d == BG ? &bg_wave[at] : &t->wave[at]); adpcm_encode(j->st, x, (d == BG ? bg_buf : t->audio) + at * ADPCM_BLOCK);
   hal_dmb(); t->blocks_ready = t->wave_ready = ++b; j->enc = b;
-  if (b >= j->next_guess) { j->next_guess *= 2; if (j->need_ana) analysis(d, j, b * BLK); }
+  if (b >= j->next_guess) { j->next_guess *= 2; if (j->need_ana) analysis(d, j, b * BLK, false); }
+  else if (j->need_ana && b < 2048 && !(b & 31)) t->gain = early_gain(j, b * BLK); // every 0.25 s of the first 16 s
 }
 static bool can(int d, const job_t *j) { return j->blk != j->enc && (d != BG || j->enc - j->at < BGB); } // is there something to encode, and room for it?
 static bool drain(int d, job_t *j, u32 left) { // loader thread: encode until no more than `left` blocks wait. false = a helper is in the middle of a block
@@ -317,7 +330,7 @@ static void publish(int d, job_t *j, int state, const char *err) {
   flush_save(d);                                          // still the old track's cues
   t->blocks_ready = 0; t->wave_ready = 0; t->state = (u8)state; hal_dmb();
   clean(m);
-  t->frames = umin(m->frames, t->cap_blocks * BLK); t->bpm = m->bpm; t->beat0 = m->beat0; t->key = m->key; t->energy = m->energy; t->gain = m->gain;
+  t->frames = umin(m->frames, t->cap_blocks * BLK); t->bpm = m->bpm; t->beat0 = m->beat0; t->key = m->key; t->energy = m->energy; t->gain = m->gain; t->even = 1;
   memcpy(t->title, m->title, 64); memcpy(t->artist, m->artist, 64); memcpy(t->path, j->path, 256); memcpy(t->cue, m->cue, sizeof t->cue);
   sx_copy(t->error, err, sizeof t->error); hal_dmb();
   j->bpm0 = m->bpm; j->beat0 = m->beat0; grid_ok[d] = !j->need_ana; again[d] = false;
@@ -340,7 +353,7 @@ static void fail(int d, job_t *j, const char *msg) {
 static void finish(int d, job_t *j, u32 frames) {
   track_t *t = &trk[d];
   if (!frames) { fail(d, j, "no audio in this file"); return; }
-  if (j->need_ana) analysis(d, j, frames);
+  if (j->need_ana) analysis(d, j, frames, true); else if (d != BG) even_out(t, t->wave_ready);
   grid_ok[d] = true; if (again[d]) { again[d] = false; save_req[d] = 1; }
   t->frames = frames;
   for (int i = 0; i < 8; i++) if (t->cue[i] >= frames) t->cue[i] = NO_CUE;
@@ -354,7 +367,7 @@ static void begin(int d, job_t *j) { // j->path is new; the caller holds j->busy
   stop(j); j->blk = j->enc = 0; j->want = 0;
   if (!j->path[0]) { memset(&j->m, 0, sizeof j->m); j->m.key = 255; for (int i = 0; i < 8; i++) j->m.cue[i] = NO_CUE; publish(d, j, TRK_EMPTY, ""); return; }
   j->published = j->need_ana = j->full = j->eof = j->rerr = j->kept = false; j->key = 0;
-  memset(&j->m, 0, sizeof j->m); j->m.gain = 1; j->m.key = 255; for (int i = 0; i < 8; i++) j->m.cue[i] = NO_CUE;
+  memset(&j->m, 0, sizeof j->m); j->m.gain = USUAL; j->m.key = 255; for (int i = 0; i < 8; i++) j->m.cue[i] = NO_CUE;
   j->ip = j->il = 0; j->bn = 0; j->out_lim = ANYLEN; j->next_guess = 10 * SR / BLK;
   j->skip = 0; j->limit = ANYLEN; j->in = 0; j->nmp3 = 0; j->counted = false; j->wave_done = j->got = 0;
   memset(j->st, 0, sizeof j->st);
@@ -443,7 +456,7 @@ static void step_wave(int d, job_t *j) {
   i32 n = rd(j->fd, j->wave_off + j->wave_done * 4, t->wave + j->wave_done, k * 4);
   if (n < 4) { fail(d, j, "read error"); return; }
   j->wave_done += (u32)n / 4; hal_dmb(); t->wave_ready = j->wave_done;
-  if (j->wave_done >= j->blocks) j->phase = J_BLOCKS;
+  if (j->wave_done >= j->blocks) { even_out(t, j->wave_done); j->phase = J_BLOCKS; }
 }
 static void step_blocks(int d, job_t *j) { // the first piece is small, so that the track can start at once
   track_t *t = &trk[d]; u32 k = umin(j->blocks - j->got, j->got ? 372 : 62);

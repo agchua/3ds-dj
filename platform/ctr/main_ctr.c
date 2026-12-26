@@ -7,7 +7,7 @@
 #define LINEAR (4 * FB_TOP + 2 * FB_BOT + SND_LINEAR)
 #define MIC_BYTES 0x10000u
 extern void app_init(void); extern f32 ui_depth(void); void ctr_main(void);
-video_t vid; static u16 *top[2][2], *bot[2]; static bool video, shown; static u32 page; static u64 t_begin;
+video_t vid; static u16 *top[2][2], *bot[2]; static bool video, shown, keep_top /*the upper screen keeps its picture this time*/; static u32 page, tpage; static u64 t_begin;
 static thread_t loader; static u8 loader_stack[98304] __attribute__((aligned(8))); static volatile bool loader_quit, loader_busy;
 // Old 3DS: a second worker on core 0, below the main thread. Only one of the two reads and decodes at a time (lock); the main loop chooses by how idle core 0 is. The other one encodes and analyses what is decoded
 static thread_t loader2; static u8 loader2_stack[98304] __attribute__((aligned(8))); static u32 work_lock; static volatile bool on_core0;
@@ -18,22 +18,25 @@ static thread_t vizt; static u8 viz_stack[32768] __attribute__((aligned(8))); st
 static thread_t aheadt; static u8 ahead_stack[32768] __attribute__((aligned(8))); static void viz_ahead(void *arg) { (void)arg; while (!loader_quit) if (!viz_work(true)) svc_sleep(MS(8)); }
 static void viz_boost(bool on) { svc_set_priority(aheadt.handle, on ? 0x31 : 0x33); }
 
+// How much converted music a playing deck still has in hand, seconds; large when nothing is short
+static f32 in_hand(const eng_view *v) { f32 m = 1000; for (int d = 0; d < NDECK; d++) { const track_t *t = loader_track(d); if (!v->d[d].playing || t->state != TRK_LOADING) continue; f32 s = ((f32)(t->blocks_ready * BLK) - (f32)v->d[d].pos) * (1.f / SR); if (s < m) m = s; } return m; }
+
 static volatile bool init_done; static void init(void *arg) { (void)arg; app_init(); hal_dmb(); init_done = true; }
 static void work(void *arg) { bool me0 = arg != NULL; while (!loader_quit) { if (loader2.handle && me0 != on_core0) { if (!loader_help()) svc_sleep(MS(2)); continue; }
   svc_wait(work_lock, 0, FOREVER); hal_dmb(); bool a = loader_poll(), b = eng_background(); loader_busy = a || b; hal_dmb(); svc_release_mutex(work_lock); if (!(a || b)) svc_sleep(MS(5)); } }
 
 void vid_begin(void) {
   gsp_vblanks(); hid_read(&vid.in); vid.back = page; vid.stereo = vid.in.slider3d > 0.03f; t_begin = svc_tick();
-  vid.top = (surf_t){ top[page][0], 400, 240 }; vid.topr = (surf_t){ top[page][1], 400, 240 }; vid.bot = (surf_t){ bot[page], 320, 240 }; }
+  keep_top = false; vid.top = (surf_t){ top[tpage][0], 400, 240 }; vid.topr = (surf_t){ top[tpage][1], 400, 240 }; vid.bot = (surf_t){ bot[page], 320, 240 }; }
 void vid_end(int blanks) {
-  gsp_flush(top[page][0], TOP_BYTES); if (vid.stereo) gsp_flush(top[page][1], TOP_BYTES); gsp_flush(bot[page], BOT_BYTES);
+  if (!keep_top) { gsp_flush(top[tpage][0], TOP_BYTES); if (vid.stereo) gsp_flush(top[tpage][1], TOP_BYTES); } gsp_flush(bot[page], BOT_BYTES);
   u32 us = (u32)((svc_tick() - t_begin) / 268); vid.draw_us = us; int late = gsp_vblanks();
-  gsp_present(0, top[page][0], vid.stereo ? top[page][1] : NULL, vid.stereo ? FMT_TOP3D : FMT_TOP2D); gsp_present(1, bot[page], NULL, FMT_BOTTOM);
+  if (!keep_top) gsp_present(0, top[tpage][0], vid.stereo ? top[tpage][1] : NULL, vid.stereo ? FMT_TOP3D : FMT_TOP2D); gsp_present(1, bot[page], NULL, FMT_BOTTOM);
   int need = blanks - late; if (need < 1) need = 1;                                                // at least one, so that the old picture is really off the screen
   for (int i = 0; (need > 0 || gsp_pending()) && i < 20; i++) { // the lower screen switches at its own blank, not at that of the top screen
     gsp_wait(20); need -= gsp_vblanks(); }
   vid.behind = late; if (!shown) { shown = true; gsp_black(0); }
-  page ^= 1; }
+  page ^= 1; if (!keep_top) tpage ^= 1; }
 
 static void both(void (*paint)(void *), void *ctx) { vid_begin(); vid.stereo = false; paint(ctx); vid_end(1); }
 typedef struct { const char *what; i32 r; bool go; } err_t;
@@ -101,13 +104,17 @@ void ctr_main(void) {
   while (apt_step() && !exit_asked && !ui_wants_exit()) {
     vid_begin(); ui_input(&vid.in); eng_read(&v); apt_busy = v.d[0].playing || v.d[1].playing || v.seq_run || v.recording || v.autodj || loader_prep()->state == PREP_RUN;
     ui_draw(&vid.bot); f32 depth = vid.in.slider3d * ui_depth(); if (depth < 0.03f) vid.stereo = false;
-    viz_draw(&vid.top, vid.stereo ? &vid.topr : NULL, &v, ui_viz_mode(), depth, frame++, vid.in.us); { int h[14]; for (int i = 0; i < 14; i++) h[i] = ui_viz_next(i); viz_hints(h, 14); }
+    // The music comes first: while a playing deck has little converted music in hand, the visual (often most of the work of core 0) gets a fifth of the time, then a third. The lower screen goes on as usual
+    static u64 viz_at; static u32 viz_us; f32 hand = vid.n3ds ? 1000 : in_hand(&v); u32 rest = viz_us * (hand < 4 ? 5 : 3); if (rest > 400000) rest = 400000;
+    if (hand < 10 && vid.in.us - viz_at < rest) keep_top = true;
+    else { viz_at = vid.in.us; viz_draw(&vid.top, vid.stereo ? &vid.topr : NULL, &v, ui_viz_mode(), depth, frame++, vid.in.us); viz_us = (u32)(hal_us() - viz_at); } { int h[14]; for (int i = 0; i < 14; i++) h[i] = ui_viz_next(i); viz_hints(h, 14); }
     // Picture rate: as many vertical blanks per picture as drawing needs, plus room for the loader and for a busy audio engine on the same core
     vid_end(blanks < 2 && !vid.n3ds && viz_waiting() ? 2 : blanks); u32 d = vid.draw_us; if (d > avg * 2 + 4000) d = avg * 2 + 4000; avg += ((i32)d - (i32)avg) / 4; // one slow picture (a folder being read) must not lower the rate for long
     f32 idle = 1 - (f32)avg / (f32)(blanks * 16715) - (snd.core == 2 ? 0 : v.cpu); if (idle > 0.45f) on_core0 = true; else if (idle < 0.3f) on_core0 = false;
     u32 room = 15500; bool tight = snd.core != 2 && v.cpu > 0.7f; u32 cost = avg + (shared && loader_busy ? 5000 : 0) + (tight ? 4000 : 0) + (snd.late != late0 ? 8000 : 0); late0 = snd.late;
     int want = (int)((cost + room - 1) / room); if (want < 1) want = 1; if (want > 6) want = 6;
     if (want < 2 && !vid.n3ds && avg > 8000 && loader_converting()) want = 2; // a heavy picture would leave the loader hardly any time: every second blank until the track is converted
+    if (want < 2 && hand < 10) want = 2;
     if (want > blanks) { blanks = want; calm = 0; } else if (want < blanks) { if (++calm > 15) { blanks--; calm = 0; } } else calm = 0;
     if (cost > 90000) svc_sleep(MS(3));
     if (vid.in.us > next_log) { static int logs; next_log = vid.in.us + (logs < 6 ? 10000000u : 120000000u); logs++; char b[160], *e = cat(b, "draw us "); e = sx_int(e, (i32)avg); e = cat(e, " blanks "); e = sx_int(e, blanks); e = cat(e, " audio % "); e = sx_int(e, (i32)(v.cpu * 100)); e = cat(e, " late "); e = sx_int(e, (i32)snd.late); e = cat(e, " lead "); e = sx_int(e, (i32)snd.lead); e = cat(e, " picture "); e = sx_int(e, ui_viz_mode()); e = cat(e, " per 10 s "); sx_int(e, (i32)((u64)(frame - shown) * 10000000u / (vid.in.us - since + 1))); e = b; while (*e) e++; e = cat(e, " longest wait ms "); sx_int(e, (i32)viz_longest()); shown = frame; since = vid.in.us; log_text(b); } }

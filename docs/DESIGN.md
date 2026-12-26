@@ -17,6 +17,8 @@ Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`
 - A third job without a deck buffer (`BG`) works while no deck loads: it writes blocks to the copy as they are made, through a buffer of 256 blocks. It takes interrupted tracks first (`iq`, at most 4), then the folder of `loader_prepare`. The two analysis states are shared by the three jobs; two converting decks take it from `BG`, which starts its file again later. Costs 260 KB, taken from the sampler (about 4 s of 130 s).
 - While PREPARE runs the console refuses to sleep when the lid is closed (`apt_busy`).
 - While a track is being converted and a picture takes more than 8 ms, the Old 3DS shows every second blank.
+- A deck starts a track that is still being converted with 1 s in hand; after every stall it waits for twice as much, up to 8 s (`deck_t.lead`). While less than 10 s are in hand the Old 3DS redraws the visual less often (`in_hand` in main_ctr.c). `first_play` runs this on a console slowed down three times: `python tests/sim_app/gaps.py <folder>/first_play/sound.wav` must list no breaks.
+- Loudness: `gain` (RMS) times `even` (bass counts a quarter, made from the waveform, at most 3 dB). Before 10 s are analysed the gain leans on -5 dB, that of a usual record. A deck takes the gain at once when it starts and moves by 3 dB a second while it is heard.
 - Load times on the simulated console: `python tests/sim_app/run.py loading` and `loading_heavy`; converting ahead: `prepare`, `prepare_mix`, `prepare_lid`, `one_two_one`.
 
 ## External synth (added later: engine, mixer, seq, ui and integration must include it)

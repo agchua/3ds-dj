@@ -122,11 +122,12 @@ static void copy_pat(int part, int from, int to) {
 }
 // ---- one step back
 static void swap(void *a, void *b, u32 n) { u8 *x = a, *y = b; while (n--) { u8 t = *x; *x++ = *y; *y++ = t; } }
-static void remember(void) {
+static void remember_at(const int *pat) { // one pattern of every part
   if (!U) return;
-  for (int p = 0; p < NTRK; p++) { u32 n = (u32)(NSTEP * voices(p)); int at = p < 3 ? p * NSTEP : (3 + (p - 3) * 16) * NSTEP, i = ci(p, cur[p], 0, 0); memcpy(U->c + at, S->c + i, n * sizeof(seq_cell)); memcpy(U->o + at, S->o + i, n); U->len[p] = S->len[p][cur[p]]; U->pat[p] = cur[p]; }
-  memcpy(U->fx, S->fx[cur[4]], NSTEP); memcpy(U->map, S->map[cur[4]], 16); memcpy(U->kn, S->kn, sizeof U->kn); has_u = true;
+  for (int p = 0; p < NTRK; p++) { u32 n = (u32)(NSTEP * voices(p)); int at = p < 3 ? p * NSTEP : (3 + (p - 3) * 16) * NSTEP, i = ci(p, pat[p], 0, 0); memcpy(U->c + at, S->c + i, n * sizeof(seq_cell)); memcpy(U->o + at, S->o + i, n); U->len[p] = S->len[p][pat[p]]; U->pat[p] = (u8)pat[p]; }
+  memcpy(U->fx, S->fx[pat[4]], NSTEP); memcpy(U->map, S->map[pat[4]], 16); memcpy(U->kn, S->kn, sizeof U->kn); has_u = true;
 }
+static void remember(void) { int p[NTRK]; for (int i = 0; i < NTRK; i++) p[i] = cur[i]; remember_at(p); }
 static void go_back(void) { // and again = forward
   if (!U || !has_u) return;
   for (int p = 0; p < NTRK; p++) { u32 n = (u32)(NSTEP * voices(p)); int at = p < 3 ? p * NSTEP : (3 + (p - 3) * 16) * NSTEP, i = ci(p, U->pat[p], 0, 0); swap(U->c + at, S->c + i, n * sizeof(seq_cell)); swap(U->o + at, S->o + i, n); swap(&U->len[p], &S->len[p][U->pat[p]], 1); for (int v = 0; v < voices(p); v++) La[lane(p, v)].rh = 0; }
@@ -530,7 +531,11 @@ void seq_cmd(int op, int a, int b, f32 f) {
         *c = m; } break;
     case C_SEQ_CELL: if (part && s < NSTEP) { int vo = voice_of(a, b >> 8, false); if (vo < 0) break; seq_cell *c = cell(S, a, cur[a], s, vo); int h = mx_iclamp(b >> 16 & 15, 1, 4);
         c->trig = (c->trig & 1) | (b >> 24 & 1) << 1 | (h - 1) << 2 | (b >> 20 & 7) << 4 | (b >> 25 & 1) << 7; } break;
-    case C_SEQ_CLEAR: if (part) { rec_stop(a); if (f != -1) remember(); /* f -1: the caller has done it for several parts */ int x = b >> 8 & 255, v = b >> 16 & 127;
+    case C_SEQ_CLEAR: if (part && s >= 7 && s <= 9) { // whole patterns, not only the one that plays
+        int to = b >> 8 & 15, all = b >> 12 & 1, at[NTRK]; for (int p = 0; p < NTRK; p++) { at[p] = s < 9 && (all || p == a) ? to : cur[p]; if (all || p == a) rec_stop(p); } remember_at(at);
+        for (int p = 0; p < NTRK; p++) if (all || p == a) { if (s == 8) { if (want[p] != to) copy_pat(p, want[p], to); } else for (int i = 0; i < NPAT; i++) if (s == 9 || i == to) { clear_pat(p, i); S->len[p][i] = 16; } }
+        break; }
+      if (part) { rec_stop(a); if (f != -1) remember(); /* f -1: the caller has done it for several parts */ int x = b >> 8 & 255, v = b >> 16 & 127;
         if (s == 0) clear_pat(a, cur[a]); else if (s == 1) { int vo = voice_of(a, v, true); if (vo >= 0) euclid(a, vo, v, x, b >> 24 & 31); } else if (s == 2) random_pat(a, (u32)b >> 8 & 0xFFFF, f);
         else if (s == 3) factory(a, x, cur[a]); else if (s == 4 && x < NPAT && x != cur[a]) copy_pat(a, x, cur[a]);
         else if (s == 5) { for (int p = 0; p < NTRK; p++) knobs_free(p, cur[p]); }
@@ -549,6 +554,7 @@ void seq_view(eng_view *v) {
 u32 seq_cell_get(int part, int step, int v) { if (!S || part < 0 || part >= NTRK || step < 0 || step >= NSTEP) return 0; v = voice_of(part, v, false); if (v < 0) return 0; seq_cell c = *cell(S, part, cur[part], step, v); return c.trig | c.pitch << 8 | c.start << 16 | (u32)c.filter << 24; }
 int seq_chain_get(int i, u8 e[6]) { if (!S) return 0; int n = S->nch; if (i >= 0 && i < n) memcpy(e, S->ch[i], 6); return n; }
 int seq_punch_get(int k) { return S && k >= 0 && k < NSTEP ? S->fx[cur[4]][k] : 0; }
+bool seq_used(int part, int pat) { if (!S || part < 0 || part >= NTRK || pat < 0 || pat >= NPAT) return false; const seq_cell *c = cell(S, part, pat, 0, 0); for (int n = NSTEP * voices(part); n--; c++) if (c->trig & 1) return true; return false; }
 int seq_pending(int part) { return part >= 0 && part < NTRK ? want[part] : 0; }
 u32 seq_pattern(int part, int step) {
   if (!S || part < 0 || part >= NTRK || step < 0 || step >= NSTEP) return 0;

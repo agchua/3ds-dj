@@ -121,7 +121,7 @@ static void t_storm(void) { // everything at once, with a clock that does what i
       if (!R(20)) switch (R(14)) {
         case 0: bpf = B(60 + R(140)); break; case 1: bpf = 0; break; case 2: bpf = -B(R(200)); break; case 3: beat += R(1000) * 0.03 - 15; break; case 4: beat += R(100) * 0.004 - 0.2; break;
         case 5: seq_cmd(C_SEQ_PAT, R(5), R(16), 0); break; case 6: seq_cmd(C_ARP, R(3), R(6) | R(7) << 8 | R(4) << 16, 0); break; case 7: seq_cmd(C_SCALE, R(12), R(8), 0); break; case 8: seq_cmd(C_SEQ_REC, 0, 2, 0); break;
-        case 9: if (!R(4)) seq_cmd(C_SEQ_RUN, 0, 2, 0); break; case 10: seq_cmd(C_SEQ_CLEAR, R(5), R(5) | R(65536) << 8 , 0.7f); break; case 11: seq_cmd(C_SWING, 0, 0, R(100) * 0.01f); break; case 12: seq_cmd(C_SEQ_LEN, R(5), R(40), 0); break;
+        case 9: if (!R(4)) seq_cmd(C_SEQ_RUN, 0, 2, 0); break; case 10: seq_cmd(C_SEQ_CLEAR, R(5), R(10) | R(65536) << 8 , 0.7f); break; case 11: seq_cmd(C_SWING, 0, 0, R(100) * 0.01f); break; case 12: seq_cmd(C_SEQ_LEN, R(5), R(40), 0); break;
         case 13: { int p = R(5), s = R(32); cell(p, s, R(16), R(5), R(8), R(2), R(2)); if (R(2)) seq_cmd(C_SEQ_STEP, p, s | R(128) << 8 | R(2) << 16, R(10) * 0.1f); } break; }
       if (!R(6)) { int p = R(5), n = p > 2 ? R(16) : 40 + R(40); if (down[p][n]) seq_live(p, n, 0); else seq_live(p, n, 0.1f + R(9) * 0.1f); down[p][n] = !down[p][n]; }
       blk(bpf);
@@ -237,6 +237,13 @@ static void t_mpc(void) {
   fresh(0); pv[CH_PADS][P_FILTER] = 0.5f; seq_cmd(C_SEQ_RUN, 0, 1, 0); seq_cmd(C_SEQ_REC, 0, 1, 0); blk(B(120)); while (beat < 3.95) { turn(CH_PADS, P_FILTER, (f32)(beat / 4)); blk(B(120)); } seq_cmd(C_SEQ_REC, 0, 0, 0); while (beat < 5) blk(B(120)); double ke = 0; while (beat < 7.6) { blk(B(120)); double d = fabs((double)pv[CH_PADS][P_FILTER] - (beat - 4) / 4); if (d > ke) ke = d; }
   seq_view(&v); int kn = v.knobs; autos = 0; seq_cmd(C_SEQ_RUN, 0, 0, 0); blk(B(120)); CHECK(kn == 1 && ke < 0.08 && pv[CH_PADS][P_FILTER] == 0.5f, "knob: %d lanes, off by %.3f, back to %.2f", kn, ke, (double)pv[CH_PADS][P_FILTER]); printf("knob recording: off by %.3f at most, back to its place at the stop\n", ke);
   seq_cmd(C_SEQ_RUN, 0, 1, 0); go(120, 1); turn(CH_PADS, P_FILTER, 0.9f); blk(B(120)); CHECK(pv[CH_PADS][P_FILTER] == 0.9f, "the finger wins"); seq_cmd(C_SEQ_CLEAR, 0, SEQ_KNOBS, 0); blk(B(120)); seq_view(&v); CHECK(!v.knobs && pv[CH_PADS][P_FILTER] == 0.9f, "knobs cleared");
+  // whole patterns: used, delete, copy, delete all; with and without the others
+  fresh(0); seq_cmd(C_SEQ_CLEAR, 0, SEQ_DEL_ALL(1), 0); { int u = 0; for (int p = 0; p < 5; p++) for (int i = 0; i < NPAT; i++) u += seq_used(p, i); CHECK(!u, "%d patterns left after delete all", u); }
+  step(1, 5, 60, 0.8f); step(3, 0, 2, 0.8f); step(4, 1, 50, 0.8f); seq_cmd(C_SEQ_LEN, 3, 32, 0); CHECK(seq_used(1, 0) && seq_used(3, 0) && seq_used(4, 0) && !seq_used(0, 0) && !seq_used(3, 1) && !seq_used(5, 0) && !seq_used(0, 16), "used");
+  seq_cmd(C_SEQ_CLEAR, 3, SEQ_DUP(6, 1), 0); for (int p = 0; p < 5; p++) seq_cmd(C_SEQ_PAT, p, 6, 0); seq_view(&v); CHECK(seq_used(1, 6) && seq_used(3, 6) && seq_cell_get(4, 1, 50) & 1 && v.pat_len[3] == 32 && !seq_used(0, 6) && seq_used(3, 0), "copy of all parts");
+  seq_cmd(C_SEQ_CLEAR, 3, SEQ_DEL(6, 0), 0); seq_view(&v); CHECK(!seq_used(3, 6) && v.pat_len[3] == 16 && seq_used(1, 6), "delete in one part"); seq_cmd(C_SEQ_UNDO, 0, 0, 0); seq_view(&v); CHECK(seq_used(3, 6) && v.pat_len[3] == 32, "and back");
+  seq_cmd(C_SEQ_CLEAR, 2, SEQ_DEL(0, 1), 0); CHECK(!seq_used(1, 0) && !seq_used(3, 0) && !seq_used(4, 0) && seq_used(3, 6), "delete a pattern that is not the current one"); seq_cmd(C_SEQ_UNDO, 0, 0, 0); CHECK(seq_used(1, 0) && seq_used(3, 0) && seq_used(4, 0) && seq_used(3, 6), "and back");
+  seq_cmd(C_SEQ_CLEAR, 3, SEQ_DEL_ALL(0), 0); CHECK(!seq_used(3, 0) && !seq_used(3, 6) && seq_used(1, 6), "all of one part");
   // undo
   fresh(0); step(3, 0, 1, 0.8f); step(4, 2, 50, 0.8f); seq_cmd(C_SEQ_CLEAR, 4, 0, 0); CHECK(!(seq_cell_get(4, 2, 50) & 1), "clear"); seq_cmd(C_SEQ_UNDO, 0, 0, 0); CHECK(seq_cell_get(4, 2, 50) & 1 && seq_cell_get(3, 0, 1) & 1, "undo"); seq_cmd(C_SEQ_UNDO, 0, 0, 0); CHECK(!(seq_cell_get(4, 2, 50) & 1), "redo");
   // recall: played without recording

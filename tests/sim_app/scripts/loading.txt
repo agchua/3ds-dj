@@ -1,0 +1,21 @@
+#! -t 75
+# loading times on an Old 3DS (lines "deck A ... after x s"): MP3 with nothing playing, WAV while deck A plays, a ready-made djt, then the same MP3 again
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 111 150
+5.4 touch 286 36 150
+5.6 load start
+20.0 load mp3
+30.0 touch 67 226 150
+30.5 touch 25 188 150
+31.0 touch 80 220 150
+31.5 touch 60 10 150
+32.0 touch 100 83 150
+32.4 touch 286 84 150
+32.6 load playing
+50.0 load wav
+50.2 touch 100 55 150
+50.6 touch 286 84 150
+60.0 touch 100 111 150
+60.4 touch 286 84 150
+74.0 shot end

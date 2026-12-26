@@ -1,0 +1,18 @@
+#! -t 44
+# loading time of an MP3 while a visual that is slow to draw is on the upper screen
+3.0 touch 67 226 150
+3.5 touch 25 188 150
+4.0 touch 295 188 150
+4.5 press START 100
+5.0 touch 41 156 150
+6.0 touch 304 33 150
+6.4 touch 304 33 150
+6.8 touch 100 28 200
+11.0 touch 80 220 150
+12.0 touch 60 10 150
+13.0 touch 100 111 150
+13.4 touch 286 36 150
+13.6 load before
+20.0 shot visual
+24.0 load converting
+43.0 load rest

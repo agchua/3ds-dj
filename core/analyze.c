@@ -6,7 +6,7 @@
 #define HOP 128
 #define FO ((f32)SR / HOP)            // envelope rate, 255.7 Hz
 #define NENV 184320                   // 12 minutes of hops
-#define NLAG 464                      // autocorrelation lags of 2 hops (one block): 4 beats at 68 bpm
+#define NLAG 464                      // multiple of 4; autocorrelation lags of 2 hops (one block): 4 beats at 68 bpm
 #define NFFT 2048
 #define MFFT (NFFT / 2)
 #define DEC 8
@@ -123,9 +123,13 @@ void ana_block(void *st, const i16 *lr, wave_pt *out) {
   f32 s = a->ac_v1; a->ac_v1 = 0; f32 v = s + a->ac_v2; a->ac_v2 = s; a->ac_mean += 0.005f * (v - a->ac_mean); v = (v - a->ac_mean) * (1 / 256.0f);
   if (a->nhop <= NENV) {
     int w = a->lagpos = a->lagpos ? a->lagpos - 1 : NLAG - 1; f32 *r = a->ring; r[w] = r[w + NLAG] = v; r += w;
-    if (absf(v) > 1e-4f) for (int i = 0; i < NLAG; i++) a->ac[i] += v * r[i];
+    if (absf(v) > 1e-4f) for (f32 *c = a->ac, *e = c + NLAG; c < e; c += 4, r += 4) { f32 p0 = v * r[0], p1 = v * r[1], p2 = v * r[2], p3 = v * r[3]; c[0] += p0; c[1] += p1; c[2] += p2; c[3] += p3; }
   }
-  for (int i = 0; i < BLK; i += DEC) { const f32 *p = x + i + DEC; f32 y = 0; for (int k = 0; k < TAPS; k++) y += p[k] * a->fir[k]; a->dec[a->ndec++] = y; }
+  for (int i = 0; i < BLK; i += DEC) { // the filter is symmetric: half the products. Four sums, because the ARM11 waits 8 cycles for a sum it needs again
+    const f32 *p = x + i + DEC, *q = p + TAPS - 1, *h = a->fir; f32 y0 = 0, y1 = 0, y2 = 0, y3 = 0;
+    for (int k = 0; k < TAPS / 2; k += 4, p += 4, q -= 4, h += 4) { f32 s0 = p[0] + q[0], s1 = p[1] + q[-1], s2 = p[2] + q[-2], s3 = p[3] + q[-3]; y0 += s0 * h[0]; y1 += s1 * h[1]; y2 += s2 * h[2]; y3 += s3 * h[3]; }
+    a->dec[a->ndec++] = y0 + y1 + (y2 + y3);
+  }
   a->cur_sum += sq;
   if (++a->nblk % (CHOP / BLK) == 0) { // every 0.25 s
     f32 ms = a->cur_sum * (1.0f / (2 * CHOP)); int b = mx_iclamp((int)(3.0103f * mx_log2(ms + 1e-9f) + 70), 0, 71); a->lu_sum[b] += ms; a->lu_n[b]++; a->cur_sum = 0;

@@ -37,7 +37,9 @@ The D-pad belongs to deck A, the A B X Y buttons to deck B.
 
 - The sampler can take beats from a deck, the microphone, or the whole mix, and cut a take into parts.
 - **PANIC** on the OUTPUT page ends every synth note, pad and effect that hangs, stops the sequencer and sets EQ and filters to the middle. The decks play on.
-- Patterns are kept only if you save them: SEQ, **TOOLS**, SAVE. LOAD brings them back after a restart.
+- **Record keys:** SEQ, **REC**, then open KEYS and play. The notes go into the current pattern of the part you play, again and again; REC once more ends it. Forgot REC? SEQ, TOOLS, **KEEP** writes down what you just played.
+- **Patterns:** there are 16. On SEQ tap the pattern number (**P1**, "list") to see them all: tap one to go there, **NEW** for the next empty one, **COPY** to go on with a copy, **DELETE** to empty the one you are in. ALL PARTS does this for drums, synths and pads together, ONLY for the part shown. Patterns 1 to 12 start with factory beats; **DELETE ALL** empties all 16.
+- Patterns are kept only if you save them: SEQ, **TOOLS** (or the list), SAVE. LOAD brings them back after a restart.
 - While **SYNC** is lit the tempo follows the other deck and the pitch fader does nothing. Switch SYNC off and the fader goes on from the tempo you hear.
 - If sync sounds wrong, the track's beat grid is wrong: on GRID, tap the tempo and press **BEAT 1** on the first beat of a bar.
 
@@ -99,7 +101,9 @@ Needs the [dongle](../bridge/esp32c3/README.md) (or the [Pico bridge](../bridge/
 The synth cannot answer, so the page shows what was sent last. If the effects do not react, the firmware setting in LINK is the first thing to change.
 
 ## Prepare music
-MP3 and WAV files work directly; the console finds tempo, beats and key while loading. It is faster to do this on the PC, and other formats (FLAC, M4A, OGG and more) work only this way:
+MP3 and WAV files work directly. You can play a track right after choosing it; the console converts the rest and finds tempo, beats and key meanwhile. The result is kept on the SD card, so the same track loads almost at once the next time. If it is slow the first time, choose a simple visual: slow ones share the processor with the loader.
+
+To make the first load fast as well, convert the tracks on the PC. Other formats (FLAC, M4A, OGG and more) work only this way:
 
 `python tools/djprep.py "D:/my music" out/music`
 
@@ -113,6 +117,7 @@ This needs Python and ffmpeg. Copy the contents of `out/music` to `sdmc:/music`.
 | `3ds/dj3/samples` | `01.wav` to `128.wav` for the sampler pads, 16 for each bank |
 | `3ds/dj3/samples/rec` | what you recorded or grabbed to the pads, loaded again at the next start |
 | `3ds/dj3/rec` | your recordings, WAV |
+| `3ds/dj3/cache` | converted copies of the last 64 MP3 and WAV tracks, about 2 MB for each minute of music. The oldest one makes room for a new one. You can delete the folder at any time |
 | `3ds/dj3/song1.seq` to `song8.seq` | saved patterns. Songs of the older version load; songs saved now do not load in the older version |
 
 Hot cues and grid changes are saved next to the track in a small `.cue3` file. Stop a recording before switching off; after a power cut the last two seconds may be missing.

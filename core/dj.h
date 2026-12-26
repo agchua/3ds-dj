@@ -81,6 +81,9 @@ track_t *loader_track(int deck);
 void loader_request(int deck, const char *path);                    // main thread; a newer request cancels an older one
 void loader_eject(int deck);
 bool loader_poll(void);                                             // do up to about 20 ms of work; false = idle. Loads .djt .wav .mp3, resamples to SR, analyses when not .djt
+bool loader_help(void);                                             // optional second thread: takes over a part of loader_poll's work; false = nothing to do
+void loader_keep(bool on);                                          // store converted MP3 and WAV files in sdmc:/3ds/dj3/cache (off at the start); stored ones are used in any case
+bool loader_converting(void);                                       // an MP3 or WAV is being decoded: the loader could use more computing time
 void loader_save_cues(int deck);                                    // sidecar file "<path>.cue3"; loaded automatically
 typedef struct { char name[96]; char path[256]; bool is_dir; } lib_entry;
 int  lib_scan(const char *dir, lib_entry *out, int max);            // sorted, folders first, only playable files; ".." first unless root
@@ -155,6 +158,7 @@ void eng_read(eng_view *out);                                // UI thread: consi
 #define TAP_N 2048
 void eng_tap(i16 *lr);                                       // UI thread: last TAP_N stereo frames of the master, for visuals
 bool eng_background(void);                                   // loader thread: writes the master recording to sdmc:/3ds/dj3/rec, feeds the mic, auto DJ track choice; false = idle
+bool seq_used(int part, int pat);                           // UI: is there a note in this pattern?
 u32  seq_pattern(int part, int step);                        // UI: note | on<<8 | velocity(0..127)<<16 of the current pattern (drums: bit mask of voices in 0..15; pads: the same for the chosen bank, on = mask != 0)
 extern const char *const synth_patch_name[NPART][16];        // NULL ends the list
 extern const char *const fx_name[FX_COUNT];

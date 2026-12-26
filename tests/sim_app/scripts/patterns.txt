@@ -1,0 +1,13 @@
+#! -t 11
+# the list of patterns while the pattern runs: open, new, copy, delete with its question
+3.5 touch 279 60 120
+4.0 touch 222 30 100
+4.4 touch 47 60 100
+5.0 shot list
+5.2 touch 60 142 100
+5.5 shot new
+7.5 touch 160 142 100
+8.0 touch 260 142 100
+8.6 shot ask
+9.0 touch 216 145 100
+9.8 shot after

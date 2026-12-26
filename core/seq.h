@@ -16,6 +16,9 @@ typedef struct { u8 trig, pitch, start, filter; } seq_cell;
 #define SEQ_FACTORY(pat) (3 | (pat) << 8)   // reload factory pattern 0..11 into the current pattern (synth parts and drums; does nothing for pads)
 #define SEQ_COPY(pat) (4 | (pat) << 8)      // copy pattern pat of the same part into the current one
 #define SEQ_KNOBS 5                         // the recorded knobs of all current patterns
+#define SEQ_DEL(pat, all) (7 | (pat) << 8 | (all) << 12) // empty pattern pat of this part or of all five, 16 steps long again
+#define SEQ_DUP(to, all) (8 | (to) << 8 | (all) << 12)   // copy the chosen pattern of this part or of all five to pattern `to`
+#define SEQ_DEL_ALL(all) (9 | (all) << 12)  // all 16; UNDO only knows the current ones
 #define SEQ_DOUBLE 6                        // twice as long, the second half is a copy of the first
 void seq_knob(int ch, int p, f32 v);        // audio thread: the user moves a control; recorded while the sequencer records
 void eng_auto(int ch, int p, f32 v); f32 eng_param(int ch, int p); // engine.c: a recorded knob moves; value now

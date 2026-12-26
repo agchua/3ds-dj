@@ -11,7 +11,7 @@ Written from 3dbrew, libctru and emulator sources and not from platform/ctr. It 
 Load figures: rough ARM11 model (instruction latencies, dependent results, VFP, taken branches). Cache misses, memory waits and the work of the system modules are NOT
 counted, so the console is slower than these figures, most of all for pictures that read or write much memory. "picture x ms" = work of the main thread for one picture."""
 import os, subprocess, sys, shutil
-root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')); os.chdir(root); cc = [sys.executable, 'tools/cc.py']; out = 'build/sim_app'; os.makedirs(out, exist_ok=True)
+root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')); os.chdir(root); cc = [sys.executable, 'tools/cc.py']; out = os.environ.get('SIM_OUT', 'build/sim_app'); os.makedirs(out, exist_ok=True) # SIM_OUT: another folder, so that two runs can go on at the same time
 GCC = os.path.abspath('../pico-scope/.toolchain/arm/bin/arm-none-eabi-gcc.exe'); SRC = ['tests/sim_app/' + f for f in ('main.c', 'cpu.c', 'kernel.c', 'services.c')]
 def build(): return subprocess.run(cc + ['sim_app.exe'] + SRC + ['-O3', '-fno-sanitize=undefined', '-ffp-contract=off']).returncode
 def cpu():
@@ -26,7 +26,7 @@ def card(): # every scenario starts with the same card: only the test music, not
 def scenario(name):
     card()
     p = f'tests/sim_app/scripts/{name}.txt'; opts = [w for l in open(p) if l.startswith('#!') for w in l[2:].split()]; d = f'{out}/{name}'; os.makedirs(d, exist_ok=True)
-    r = subprocess.run(cc + ['--run', os.path.abspath('build/sim_app.exe'), 'out/ctr/dj3.3dsx', '-script', p, '-out', d] + opts, capture_output=True, text=True, errors='replace'); open(d + '/log.txt', 'w').write(r.stdout + r.stderr); print(f'==== {name}: exit {r.returncode}'); return r.returncode, r.stdout + r.stderr
+    r = subprocess.run(cc + ['--run', os.path.abspath('build/sim_app.exe'), 'out/ctr/dj3.3dsx', '-script', p, '-out', d, '-sd', out + '/sd'] + opts, capture_output=True, text=True, errors='replace'); open(d + '/log.txt', 'w').write(r.stdout + r.stderr); print(f'==== {name}: exit {r.returncode}'); return r.returncode, r.stdout + r.stderr
 if __name__ == '__main__':
     a = sys.argv[1:] or ['all']; bad = 0
     if '-b' in a or not os.path.exists('build/sim_app.exe'): a = [x for x in a if x != '-b']; bad = build()

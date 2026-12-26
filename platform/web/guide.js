@@ -54,6 +54,13 @@ const LESSONS=[
  ['Tap steps 5 and 13. That puts the snare on beats two and four.',['tap',180,93],['tap',180,125],['wait',3.5]],
  ['Hold a step to change only that one. Drag PITCH, then tap DONE.',['hold',180,93,.9],['drag',127,146,185,146,1],['wait',.5],['tap',282,215],['wait',3]],
  ['To keep your beat, tap TOOLS, then SAVE.',['tap',299,61],['wait',.8],['tap',120,208],['wait',1.6]]]},
+{id:'patterns',name:'Several patterns, and deleting',fresh:true,steps:[
+ ['There are 16 patterns. In SEQUENCE, tap P1 to see them all.',menu(278,68),['tap',231,30],['wait',.5],['tap',47,61],['wait',1.2]],
+ ['NEW goes to the next empty one, at the next bar. Record there, or tap steps.',['tap',60,142],['wait',2.6]],
+ ['Tap a number to go to that pattern.',['tap',30,70],['wait',2.6]],
+ ['COPY puts this pattern into an empty one, so you can change the copy.',['tap',160,142],['wait',2.6]],
+ ['DELETE empties the pattern you are in. UNDO brings it back.',['tap',260,142],['wait',.9],['tap',216,145],['wait',1.4]],
+ ['ONLY DRUM leaves the other parts as they are. SAVE keeps everything for the next time.',['tap',235,36],['wait',1],['tap',160,178],['wait',1.2]]]},
 {id:'punch',name:'Punch effects',setup:[menu(278,68),['tap',231,30],['wait',.5]],steps:[
  ['A pattern is playing. Tap PUNCH.',play(6),['wait',.6]],
  ['Hold a field to use its effect, let go to end it. This one is LOOP 16.',['hold',30,35,2],['wait',.8]],

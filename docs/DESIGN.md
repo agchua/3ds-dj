@@ -10,6 +10,13 @@ Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`
 - No personal music, names or paths of the owner in the repository. Test sounds are generated.
 - Only edit the files you own. If an interface cannot work, say so in your result instead of changing dj.h.
 
+## Loading a track (loader.c)
+- Two halves with a ring of 64 blocks between them: `loader_poll` reads, decodes and resamples; waveform, analysis and ADPCM are done by whoever holds `job->busy`, the same thread or a second one that calls `loader_help`. On an Old 3DS the thread on the other core (30 % at most) helps this way. The result is the same bit for bit, with or without helper.
+- 44.1 and 48 kHz use a table of 1280 filter phases and the nearest one (noise -66 dB); other rates interpolate between 128 phases.
+- Converted tracks are stored as .djt in `3ds/dj3/cache` (64 files, least recently used is replaced, header written last). The key is made of path, size and the first 512 bytes. Change `KEEP_TAG` when the analysis or the format changes. Off until `loader_keep(true)`; the self-start version does not store.
+- While a track is being converted and a picture takes more than 8 ms, the Old 3DS shows every second blank.
+- Load times on the simulated console: `python tests/sim_app/run.py loading` and `loading_heavy`.
+
 ## External synth (added later: engine, mixer, seq, ui and integration must include it)
 - `OUT_MIDI`: the mixer treats it like OUT_SYNC without pulses (left = mono music, right = silent), then the engine calls `midi_render`, which writes the data signal to the right channel. The recording and the visuals still get the plain stereo master.
 - The engine calls `midi_init`, `midi_route` for C_MIDI, `midi_run` once per block next to `seq_run`, `midi_panic` on C_PANIC. Every note that goes to `syn_note` also goes to `midi_note`; when `midi_local(part)` is false the internal voice stays silent.

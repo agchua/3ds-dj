@@ -1,0 +1,10 @@
+#! -t 50
+# PREPARE goes on with the lid closed (the console stays awake for it), and it may sleep when all songs are done
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 290 166 150
+6.0 touch 216 145 150
+8.0 lid close
+47.0 lid open
+48.0 shot awake
+49.0 order

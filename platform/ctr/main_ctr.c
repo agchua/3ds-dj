@@ -99,7 +99,7 @@ void ctr_main(void) {
   r = thread_start(&vizt, viz_prep, viz_stack, sizeof viz_stack, 0x31, -2); if (r >= 0) r = thread_start(&aheadt, viz_ahead, ahead_stack, sizeof ahead_stack, 0x33, -2); log_step("visuals threads", r); if (r >= 0) viz_threads(viz_boost); log_step("places for visuals", viz_slots());
   static eng_view v; u32 frame = 0, avg = 16000; int blanks = 1, calm = 0; bool shared = loader.core == -2; u64 next_log = hal_us() + 10000000; u32 late0 = 0, shown = 0; u64 since = hal_us();
   while (apt_step() && !exit_asked && !ui_wants_exit()) {
-    vid_begin(); ui_input(&vid.in); eng_read(&v); apt_busy = v.d[0].playing || v.d[1].playing || v.seq_run || v.recording || v.autodj;
+    vid_begin(); ui_input(&vid.in); eng_read(&v); apt_busy = v.d[0].playing || v.d[1].playing || v.seq_run || v.recording || v.autodj || loader_prep()->state == PREP_RUN;
     ui_draw(&vid.bot); f32 depth = vid.in.slider3d * ui_depth(); if (depth < 0.03f) vid.stereo = false;
     viz_draw(&vid.top, vid.stereo ? &vid.topr : NULL, &v, ui_viz_mode(), depth, frame++, vid.in.us); { int h[14]; for (int i = 0; i < 14; i++) h[i] = ui_viz_next(i); viz_hints(h, 14); }
     // Picture rate: as many vertical blanks per picture as drawing needs, plus room for the loader and for a busy audio engine on the same core

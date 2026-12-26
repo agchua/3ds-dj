@@ -103,7 +103,13 @@ The synth cannot answer, so the page shows what was sent last. If the effects do
 ## Prepare music
 MP3 and WAV files work directly. You can play a track right after choosing it; the console converts the rest and finds tempo, beats and key meanwhile. The result is kept on the SD card, so the same track loads almost at once the next time. If it is slow the first time, choose a simple visual: slow ones share the processor with the loader.
 
-To make the first load fast as well, convert the tracks on the PC. Other formats (FLAC, M4A, OGG and more) work only this way:
+**PREPARE** on the MUSIC page does this for a whole folder in advance: open the folder, tap PREPARE, then START. Folders inside it are not included.
+- Expect one to two minutes for each song, so use the charger. You can close the lid: the work goes on, and the console sleeps when it is done. You can also play and load tracks meanwhile; a track you load goes first.
+- The button shows how far it is. Tap it again to stop; songs that are done stay ready. Songs with a copy say "ready" in the list and show tempo and key.
+- If you replace a track before it is fully converted, it is finished in the background, so going back to it is fast too.
+- Do not rename or move the files afterwards, or they are converted again.
+
+You can also convert the tracks on the PC, which is faster. Other formats (FLAC, M4A, OGG and more) work only this way:
 
 `python tools/djprep.py "D:/my music" out/music`
 
@@ -117,7 +123,7 @@ This needs Python and ffmpeg. Copy the contents of `out/music` to `sdmc:/music`.
 | `3ds/dj3/samples` | `01.wav` to `128.wav` for the sampler pads, 16 for each bank |
 | `3ds/dj3/samples/rec` | what you recorded or grabbed to the pads, loaded again at the next start |
 | `3ds/dj3/rec` | your recordings, WAV |
-| `3ds/dj3/cache` | converted copies of the last 64 MP3 and WAV tracks, about 2 MB for each minute of music. The oldest one makes room for a new one. You can delete the folder at any time |
+| `3ds/dj3/cache` | converted copies of up to 256 MP3 and WAV tracks, about 2 MB for each minute of music (a folder of 50 songs takes about 400 MB). 300 MB of the card always stay free. When there is no room for one more, a track you load replaces the oldest copy, and PREPARE stops. You can delete the folder at any time |
 | `3ds/dj3/song1.seq` to `song8.seq` | saved patterns. Songs of the older version load; songs saved now do not load in the older version |
 
 Hot cues and grid changes are saved next to the track in a small `.cue3` file. Stop a recording before switching off; after a power cut the last two seconds may be missing.

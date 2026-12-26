@@ -19,6 +19,7 @@ static void song_fill(int i, u32 end) { file_t *f = &F[i]; int s = f->song - 1; 
 i32 hal_read(int fd, u32 off, void *b, u32 n) { if (fd < 0 || fd >= NF || !F[fd].used) return -1; file_t *f = &F[fd]; if (off >= f->size) return 0; if (n > f->size - off) n = f->size - off; if (f->song) song_fill(fd, off + n); u8 *d = b; u32 left = n; while (left) { u8 *p = page(f, off / PG); u32 k = PG - off % PG; if (!p) return -1; if (k > left) k = left; memcpy(d, p + off % PG, k); d += k; off += k; left -= k; } return (i32)n; }
 u32 hal_size(int fd) { return fd >= 0 && fd < NF ? F[fd].size : 0; }
 void hal_close(int fd) { (void)fd; }
+u32 hal_free_mb(void) { return 0xFFFFFFFFu; }
 int hal_mkdir(const char *p) { return make(p, 1) < 0 ? -1 : 0; }
 int hal_list(const char *dir, void (*cb)(void *, const char *, bool, u32), void *ctx) { u32 n = (u32)strlen(dir); while (n && dir[n - 1] == '/') n--; int c = 0; for (int i = 0; i < NF; i++) if (F[i].used && !memcmp(F[i].path, dir, n) && F[i].path[n] == '/' && F[i].path[n + 1]) { const char *q = F[i].path + n + 1; bool sub = false; for (const char *z = q; *z; z++) if (*z == '/') sub = true; if (!sub) { cb(ctx, q, F[i].dir, F[i].size); c++; } } return c || find(dir) >= 0 || dir[n ? n - 1 : 0] == ':' ? 0 : -1; }
 u64 hal_us(void) { return (u64)js_now(); }

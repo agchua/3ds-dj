@@ -39,7 +39,7 @@ void arena_init(void *mem, u32 bytes); u32 arena_left(void);
 int  hal_open(const char *path, int write);                  // write: 0 read, 1 create/truncate, 2 read+write existing or create. <0 = error
 i32  hal_read(int fd, u32 off, void *buf, u32 n);            // bytes read, <0 = error
 i32  hal_write(int fd, u32 off, const void *buf, u32 n);
-u32  hal_size(int fd); void hal_close(int fd); int hal_mkdir(const char *path);
+u32  hal_size(int fd); void hal_close(int fd); int hal_mkdir(const char *path); u32 hal_free_mb(void) /*room on the card, 0xFFFFFFFF = unknown*/;
 int  hal_list(const char *dir, void (*cb)(void *ctx, const char *name, bool is_dir, u32 size), void *ctx); // UTF-8 names
 u64  hal_us(void);
 void hal_dmb(void);                                          // memory barrier for data shared between threads
@@ -84,6 +84,12 @@ bool loader_poll(void);                                             // do up to 
 bool loader_help(void);                                             // optional second thread: takes over a part of loader_poll's work; false = nothing to do
 void loader_keep(bool on);                                          // store converted MP3 and WAV files in sdmc:/3ds/dj3/cache (off at the start); stored ones are used in any case
 bool loader_converting(void);                                       // an MP3 or WAV is being decoded: the loader could use more computing time
+enum { PREP_OFF, PREP_RUN, PREP_DONE, PREP_MANY /*stopped after 250 files*/, PREP_FULL /*card full*/ };
+typedef struct { volatile u16 done /*looked at, with the one in work*/, total, made, failed; volatile u8 state; u8 percent; } prep_t;
+bool loader_prepare(const char *dir);                               // main thread: convert all MP3 and WAV files of this folder to the card while no deck loads, NULL = stop; false = not possible here
+const prep_t *loader_prep(void);
+const char *loader_stored(u32 *seq);                                // the file whose copy was finished last; seq counts them
+bool loader_copy(const char *path, djt_header *h);                  // head of the converted copy of a file, false = there is none
 void loader_save_cues(int deck);                                    // sidecar file "<path>.cue3"; loaded automatically
 typedef struct { char name[96]; char path[256]; bool is_dir; } lib_entry;
 int  lib_scan(const char *dir, lib_entry *out, int max);            // sorted, folders first, only playable files; ".." first unless root

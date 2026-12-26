@@ -10,6 +10,7 @@ const LESSONS=[
  ['Tap a track to select it.',['tap',90,55]],
  ['Press Y to load it on deck A.',['key',K.Y],['loaded',0]],
  ['Select another track and press A to load it on deck B.',['tap',90,83],['key',K.A],['loaded',1]],
+ ['On your 3DS, PREPARE converts a whole folder in advance, so every song in it loads at once.',['point',287,166,2]],
  ['Tap DECKS. DJ3 has worked out the tempo, the beats and the key of both.',dj(0),['wait',2]]]},
 {id:'mix',name:'Your first mix',setup:[menu(41,68),dj(0)],steps:[
  ['Deck A is orange. The D-pad controls it: press down to play.',['key',K.DOWN],['wait',3]],

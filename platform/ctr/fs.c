@@ -35,6 +35,7 @@ i32 hal_write(int fd, u32 off, const void *buf, u32 n) { u32 rep[16]; if (!get(f
 u32 hal_size(int fd) { u32 rep[16]; if (!get(fd) || CALL0(F[fd].h, 0x08040000, rep) < 0) return 0; return rep[3] ? 0xFFFFFFFFu : rep[2]; }
 void hal_close(int fd) { if (!get(fd)) return; u32 h = F[fd].h; if (F[fd].wrote) CALL0(h, 0x08090000, NULL); CALL0(h, 0x08080000, NULL); svc_close(h); F[fd].h = 0; hal_dmb(); F[fd].used = 0; }
 void fs_sync(int fd) { if (get(fd)) CALL0(F[fd].h, 0x08090000, NULL); }
+u32 hal_free_mb(void) { u32 rep[16]; if (!open_arc || CALL0(fs, 0x08140000, rep) < 0 || !rep[3]) return 0xFFFFFFFFu; return (u32)((u64)rep[3] * rep[5] >> 20); } // GetSdmcArchiveResource: sector size, cluster size, clusters, free clusters
 int hal_mkdir(const char *path) { u16 p[300]; u32 n = wide(p, path, 300); if (!n || !open_arc) return -1; return CALL(fs, 0x08090182, NULL, 0, arc[0], arc[1], 4, n, 0, D_STATIC(n, 0), P(p)); }
 int hal_list(const char *dir, void (*cb)(void *, const char *, bool, u32), void *ctx) {
   static u8 ent[32][0x228] __attribute__((aligned(8))); u16 p[300]; u32 n = wide(p, dir, 300), rep[16]; if (!n || !open_arc) return -1;

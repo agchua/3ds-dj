@@ -35,6 +35,7 @@ i32 hal_write(int fd, u32 off, const void *buf, u32 n) {
 }
 u32  hal_size(int fd) { u32 s = 0; return fd >= 0 && px_call(PX_SIZE, NULL, (u32)fd, 0, 0, NULL, 0, NULL, &s) >= 0 ? s : 0; }
 void hal_close(int fd) { if (fd >= 0) px_call(PX_CLOSE, NULL, (u32)fd, 0, 0, NULL, 0, NULL, NULL); }
+u32  hal_free_mb(void) { return 0xFFFFFFFFu; }
 int  hal_mkdir(const char *p) { return px_call(PX_MKDIR, p, 0, 0, 0, NULL, 0, NULL, NULL) < 0 ? -1 : 0; }
 int  hal_list(const char *dir, void (*cb)(void *, const char *, bool, u32), void *ctx) {
   static u8 buf[PX_DATA_SIZE] BIGBSS; static mtx lock; u32 skip = 0, more = 1; int r = 0; mtx_lock(&lock, 0);

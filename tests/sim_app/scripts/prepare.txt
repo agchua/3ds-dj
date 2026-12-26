@@ -1,0 +1,10 @@
+#! -t 75
+# PREPARE with nothing loaded and the lid closed for a while, then the MP3 comes from its copy
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 290 166 150
+6.0 touch 216 145 150
+7.0 shot start
+70.0 shot late
+71.0 touch 100 111 150
+71.4 touch 286 36 150

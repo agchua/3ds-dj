@@ -24,7 +24,7 @@ int sx_cmp_nocase(const char *a, const char *b) { while (*a && low((u8)*a) == lo
 bool sx_ends(const char *s, const char *e) { int n = (int)strlen(s), k = (int)strlen(e); return n >= k && !sx_cmp_nocase(s + n - k, e); }
 #endif
 // arena with guard zones
-static struct { u8 *p; u32 n; } al[32]; static int nal;
+static struct { u8 *p; u32 n; } al[900]; static int nal;
 #if !defined REAL && !defined REALMATH
 void *arena_alloc(u32 n, u32 a) { u8 *p = calloc(1, n + 256 + a); p += 128; p += (a - (uintptr_t)p % a) % a; memset(p - 64, 0xA5, 64); memset(p + n, 0xA5, 64); al[nal].p = p; al[nal++].n = n; return p; }
 #endif
@@ -62,7 +62,7 @@ static struct { char name[300]; u8 *d; u32 n; } fs[300]; static int nfs, opened,
 static int look(const char *p) { for (int i = 0; i < nfs; i++) if (!strcmp(fs[i].name, p)) return i; return -1; }
 static void put(const char *name, const u8 *d, u32 n) { int i = look(name); if (i < 0) { i = nfs++; sx_copy(fs[i].name, name, 300); } fs[i].d = realloc(fs[i].d, n + 1); memcpy(fs[i].d, d, n); fs[i].n = n; }
 int hal_open(const char *p, int w) { int i = look(p); if (w == 1) { put(p, (const u8 *)"", 0); i = look(p); } if (i >= 0) open_fds++, opened++; return i; }
-int hal_mkdir(const char *p) { (void)p; return 0; }
+int hal_mkdir(const char *p) { (void)p; return 0; } static u32 free_mb = 5000; u32 hal_free_mb(void) { return free_mb; }
 static void audio_thread(void);
 i32 hal_read(int f, u32 o, void *b, u32 n) { audio_thread(); now_us += n / 4; if (fail_at && o + n > fail_at) return -1; if (short_read && n > short_read) n = short_read; if (o >= fs[f].n) return 0; if (n > fs[f].n - o) n = fs[f].n - o; memcpy(b, fs[f].d + o, n); return (i32)n; }
 i32 hal_write(int f, u32 o, const void *b, u32 n) { now_us += n / 4; if (disk_full && o + n > (u32)disk_full) return -5; CHECK(o <= fs[f].n, "write behind the end of %s", fs[f].name); if (o + n > fs[f].n) { fs[f].d = realloc(fs[f].d, o + n); fs[f].n = o + n; } memcpy(fs[f].d + o, b, n); return (i32)n; }
@@ -70,7 +70,9 @@ u32 hal_size(int f) { return fs[f].n; } void hal_close(int f) { (void)f; open_fd
 void hal_dmb(void) {}
 u64 hal_us(void) { now_us += 200; audio_thread(); return now_us; }
 static const char *const names[] = { "b.MP3", "Zed", "a.wav", "c.txt", ".hid.mp3", "alpha", "C.djt", "._x.mp3", "caf\xC3\xA9.mp3" };
-int hal_list(const char *dir, void (*cb)(void *, const char *, bool, u32), void *ctx) { (void)dir; for (int i = 0; i < 9; i++) cb(ctx, names[i], i == 1 || i == 5, 1); return 9; }
+int hal_list(const char *dir, void (*cb)(void *, const char *, bool, u32), void *ctx) {
+  int l = (int)strlen(dir); if (strstr(dir, "/batch")) { for (int i = 0; i < nfs; i++) if (!strncmp(fs[i].name, dir, (size_t)l) && fs[i].name[l] == '/') cb(ctx, fs[i].name + l + 1, false, fs[i].n); return 0; }
+  for (int i = 0; i < 9; i++) cb(ctx, names[i], i == 1 || i == 5, 1); return 9; }
 
 // The imitated audio thread: one engine block every 7.8 ms. It takes generation and blocks_ready at the start of a block and copies from the
 // buffer only at the end of it: the slowest reader the design allows. Every test track for it has all bytes of a block equal to its own mark.
@@ -331,15 +333,60 @@ static void t_keep(void) {
   fA = 200; wav(44100, 2, 16, false, false, true, 44100 * 6, tone); t = load(0, "sdmc:/music/k0.wav"); CHECK(t->frames == 6 * SR && cached(0), "changed music file");
   wav(44100, 2, 16, false, false, false, 44100 * 20, tone); put("sdmc:/music/k2.wav", F, Fn); put("sdmc:/music/k3.wav", F, Fn); loader_request(0, "sdmc:/music/k2.wav"); step_until(a_ready, 100000); loader_request(0, "sdmc:/music/k3.wav"); while (loader_poll()) {} loader_request(0, "sdmc:/music/k2.wav"); while (loader_poll()) {} CHECK(t->state == TRK_READY && t->frames == 20 * SR && cached(0), "after an interrupted copy");
   loader_request(0, "sdmc:/music/k2.wav"); loader_request(1, "sdmc:/music/k3.wav"); while (loader_poll()) {} CHECK(cached(0) && cached(1), "both decks");
+  free_mb = ~0u; // room unknown: no more than 64 copies
   // 80 tracks in 64 places: the last ones are there, the oldest are gone, and no 65th file appears
   char nm[] = "sdmc:/music/m00.wav"; wav(44100, 1, 16, false, false, false, 9000, tone); for (int i = 0; i < 80; i++) { nm[13] = (char)('0' + i / 10); nm[14] = (char)('0' + i % 10); put(nm, F, Fn); loader_request(i & 1, nm); if (i & 1) while (loader_poll()) {} } CHECK(open_fds == 0, "%d files open", open_fds);
   int have = 0, files = 0; for (int i = 0; i < 80; i++) { nm[13] = (char)('0' + i / 10); nm[14] = (char)('0' + i % 10); int k = 0; for (int f = 0; f < nfs; f++) if (strstr(fs[f].name, "/cache/") && strstr(fs[f].name, ".djt")) { if (!i) files++; if (fs[f].n > 300 && !strcmp((char *)fs[f].d + offsetof(djt_header, title), nm + 12)) k = 1; char tt[4] = { nm[12], nm[13], nm[14], 0 }; if (fs[f].n > 300 && !strcmp((char *)fs[f].d + offsetof(djt_header, title), tt)) k = 1; } have += k; if (i >= 16) CHECK(k, "track %d of 80 has no copy", i); }
   CHECK(files == 64 && have == 64, "%d files, %d tracks of the last 80", files, have);
-  // card full in the middle: the track plays, the room is given back, no further attempts
+  free_mb = 5000; // card full in the middle: the track plays, the room is given back, no further attempts
   disk_full = 100000; wav(44100, 2, 16, false, false, false, 44100 * 20, tone); t = load(0, "sdmc:/music/full.wav"); CHECK(t->state == TRK_READY && !t->error[0] && open_fds == 0, "full card"); disk_full = 0; int empty = 0; for (int f = 0; f < nfs; f++) empty += strstr(fs[f].name, "/cache/") && !fs[f].n; CHECK(empty == 1, "%d empty copies after a full card", empty);
   // switched off while a copy is being written (the program ends): file closed, room given back, the copies before stay known
   loader_keep(true); fA = 300; wav(44100, 2, 16, false, false, false, 44100 * 30, tone); put("sdmc:/music/x1.wav", F, Fn); loader_request(0, "sdmc:/music/x1.wav"); while (loader_poll()) {} CHECK(cached(0), "before switching off"); put("sdmc:/music/x2.wav", F, Fn); loader_request(0, "sdmc:/music/x2.wav"); do loader_poll(); while (strcmp(t->path, "sdmc:/music/x2.wav") || t->state != TRK_READY); loader_poll(); CHECK(open_fds == 1, "is not storing"); loader_keep(false); for (int i = 0; i < 3; i++) loader_poll(); CHECK(open_fds == 0, "copy still open"); empty = 0; for (int f = 0; f < nfs; f++) empty += strstr(fs[f].name, "/cache/") && !fs[f].n; CHECK(empty >= 1 && empty <= 2, "%d empty copies after switching off", empty); loader_request(0, "sdmc:/music/x1.wav"); while (loader_poll()) {} CHECK(cached(0), "after switching off");
   loader_keep(false); printf("converted copies: %d files, checks done\n", files);
+}
+// ---- converting ahead
+static void run_idle(const char *what) { int n = 0; while (loader_poll() && n < 3000000) n++; CHECK(n < 3000000, "%s: never idle", what); CHECK(open_fds == 0, "%s: %d files open", what, open_fds); }
+static void run_free(int ms) { double t0 = secs(); while (secs() - t0 < ms * .001) loader_poll(); while (loader_poll()) {} }
+static bool as_ref(const char *path, const u8 *r, u32 len, u32 frames) { // loads the copy (the music file is blanked behind its head) and compares sound and waveform
+  int i = look(path); u8 *was = fs[i].d; fs[i].d = malloc(fs[i].n); memset(fs[i].d, 0, fs[i].n); memcpy(fs[i].d, was, 512); loader_request(0, path); while (loader_poll()) {} free(fs[i].d); fs[i].d = was;
+  const track_t *t = loader_track(0); return t->state == TRK_READY && t->blocks_ready == len && t->frames == frames && t->bpm == 128 && t->beat0 == 77 && t->key == 5 && !memcmp(t->audio, r, len * ADPCM_BLOCK) && !memcmp(t->wave, r + len * ADPCM_BLOCK, len * 4); }
+static int copies(void) { int n = 0; for (int f = 0; f < nfs; f++) n += strstr(fs[f].name, "/cache/") && strstr(fs[f].name, ".djt") && fs[f].n > 600 && !memcmp(fs[f].d, "DJT1", 4); return n; }
+static void no_copies(void) { for (int f = 0; f < nfs; f++) if (strstr(fs[f].name, "/cache/")) fs[f].n = 0; }
+static void t_ahead(bool helper) {
+  static const char *const nm[5] = { "sdmc:/batch/a.wav", "sdmc:/batch/b.wav", "sdmc:/batch/c.mp3", "sdmc:/batch/d.wav", "sdmc:/batch/e.wav" }; u8 *ref[5]; u32 len[5], fr[5]; const prep_t *p = loader_prep();
+  loader_init(4 << 20); loader_keep(false); no_copies(); free_mb = 5000;
+  for (int i = 0; i < 5; i++) { fA = 200 + 90 * i; if (i == 2) mp3(500, 2, true, false); else wav(i == 1 ? 48000 : i == 3 ? SR : i == 4 ? 22050 : 44100, 2, 16, false, false, i & 1, (u32)(i == 1 ? 48000 * 25 : 30000 * (i + 5) + 77), tone);
+    const track_t *t = load(0, nm[i]); len[i] = t->blocks_ready; fr[i] = t->frames; ref[i] = malloc(len[i] * (ADPCM_BLOCK + 4)); memcpy(ref[i], t->audio, len[i] * ADPCM_BLOCK); memcpy(ref[i] + len[i] * ADPCM_BLOCK, t->wave, len[i] * 4); }
+  CHECK(!loader_prepare("sdmc:/batch") && copies() == 0, "switched off, but prepares"); loader_keep(true);
+  if (helper) { help_run = 1; help_ended = 0; _beginthread(help_thread, 0, NULL); }
+#define WAIT(c) for (double w0 = secs(); !(c) && secs() - w0 < 20;) loader_poll()
+#define ALL5(what) for (int i = 0; i < 5; i++) CHECK(as_ref(nm[i], ref[i], len[i], fr[i]), "%s: copy of %s differs from a normal load", what, nm[i])
+  // a folder, nothing else going on
+  CHECK(loader_prepare("sdmc:/batch"), "refused"); WAIT(p->state == PREP_DONE); while (loader_poll()) {} CHECK(p->done == 5 && p->total == 5 && p->made == 5 && !p->failed && copies() == 5 && open_fds == 0, "folder: %d of %d, %d made, %d failed, %d copies, %d open", p->done, p->total, p->made, p->failed, copies(), open_fds); ALL5("folder");
+  loader_prepare("sdmc:/batch"); while (loader_poll()) {} WAIT(p->state == PREP_DONE); CHECK(p->done == 5 && !p->made && copies() == 5, "second time: %d made", p->made);
+  // decks load while a folder is being prepared: other files, the very same file, both decks at once
+  for (int round = 0; round < 12; round++) { loader_init(4 << 20); no_copies(); loader_prepare("sdmc:/batch"); for (int k = 0; k < round * 3; k++) loader_poll(); int a = round % 5, b = (round * 3 + 1) % 5; loader_request(0, nm[a]); if (round & 1) loader_request(1, nm[b]);
+    const track_t *t = loader_track(0), *u = loader_track(1); WAIT(!strcmp(t->path, nm[a]) && t->state == TRK_READY && (!(round & 1) || (!strcmp(u->path, nm[b]) && u->state == TRK_READY))); CHECK(t->blocks_ready == len[a] && !memcmp(t->audio, ref[a], len[a] * ADPCM_BLOCK) && !memcmp(t->wave, ref[a] + len[a] * ADPCM_BLOCK, len[a] * 4), "round %d: deck A", round); if (round & 1) CHECK(u->blocks_ready == len[b] && !memcmp(u->audio, ref[b], len[b] * ADPCM_BLOCK), "round %d: deck B", round);
+    WAIT(p->state == PREP_DONE); while (loader_poll()) {} CHECK(copies() == 5 && open_fds == 0, "round %d: %d copies, %d open", round, copies(), open_fds); ALL5("decks at the same time"); }
+  // 1, 2, 1: the first track is replaced in the middle, is finished by itself and then comes from its copy
+  loader_init(4 << 20); no_copies(); const track_t *t = loader_track(0); loader_request(0, nm[1]); WAIT(!strcmp(t->path, nm[1]) && t->blocks_ready > 1500); CHECK(t->state == TRK_LOADING, "too fast to interrupt"); loader_request(0, nm[0]); WAIT(!strcmp(t->path, nm[0]) && t->state == TRK_READY); run_free(100); CHECK(copies() == 2, "after 1, 2: %d copies", copies()); CHECK(as_ref(nm[1], ref[1], len[1], fr[1]), "1, 2, 1");
+  // back to track 1 before it is finished in the background, and an eject instead of a second track
+  loader_init(4 << 20); no_copies(); loader_request(0, nm[1]); WAIT(!strcmp(t->path, nm[1]) && t->blocks_ready > 1500); loader_eject(0); WAIT(t->state == TRK_EMPTY); for (int k = 0; k < 12; k++) loader_poll(); loader_request(0, nm[1]); WAIT(!strcmp(t->path, nm[1]) && t->state == TRK_READY); CHECK(t->blocks_ready == len[1] && !memcmp(t->audio, ref[1], len[1] * ADPCM_BLOCK), "back too early"); run_free(100); CHECK(copies() == 1, "back too early: %d copies", copies());
+  // stop, a new order, the end of the program in the middle
+  for (int k = 0; k < 40; k += 5) { loader_init(4 << 20); loader_keep(true); no_copies(); loader_prepare("sdmc:/batch"); for (int i = 0; i < k; i++) loader_poll(); if (k % 3 == 0) { loader_prepare(NULL); WAIT(p->state == PREP_OFF); while (loader_poll()) {} CHECK(open_fds == 0, "stop: %d files open", open_fds); loader_prepare("sdmc:/batch"); WAIT(p->state == PREP_DONE); while (loader_poll()) {} ALL5("again after a stop"); }
+    else { loader_keep(false); double w0 = secs(); while (loader_poll() && secs() - w0 < 5) {} CHECK(!loader_poll() && open_fds == 0 && p->state != PREP_RUN, "end of the program after %d steps: %d files open, state %d", k, open_fds, p->state); loader_keep(true); } }
+  // card full while writing; and almost full from the start: a folder stops, an interrupted track may take the place of the oldest copy
+  loader_init(4 << 20); no_copies(); disk_full = 400000; loader_prepare("sdmc:/batch"); WAIT(p->state != PREP_RUN && p->state != PREP_OFF); while (loader_poll()) {} CHECK(p->state == PREP_FULL && open_fds == 0, "full card: state %d, %d open", p->state, open_fds); CHECK(!loader_prepare("sdmc:/batch"), "tries again on a full card"); disk_full = 0; loader_keep(true);
+  loader_init(4 << 20); no_copies(); loader_prepare("sdmc:/batch"); WAIT(p->state == PREP_DONE); while (loader_poll()) {} put("sdmc:/batch2/z.wav", fs[look(nm[3])].d, fs[look(nm[3])].n); free_mb = 200; loader_prepare("sdmc:/batch2"); WAIT(p->state == PREP_FULL); while (loader_poll()) {} CHECK(p->state == PREP_FULL && copies() == 5 && open_fds == 0, "little room: state %d, %d copies", p->state, copies());
+  loader_request(0, "sdmc:/batch2/z.wav"); WAIT(!strcmp(t->path, "sdmc:/batch2/z.wav") && t->state == TRK_READY); while (loader_poll()) {} CHECK(copies() == 5 && as_ref("sdmc:/batch2/z.wav", ref[3], len[3], fr[3]), "little room, deck: %d copies", copies()); free_mb = 5000;
+  if (!helper) { // damaged and odd files, more than 16 files, the list's look at a copy, the index of the version before
+    char n2[] = "sdmc:/batch3/m00.wav"; wav(44100, 1, 16, false, false, false, 9000, tone); for (int i = 0; i < 40; i++) { n2[14] = (char)('0' + i / 10); n2[15] = (char)('0' + i % 10); put(n2, F, i == 7 ? 3 : i == 20 ? 40 : Fn); } put("sdmc:/batch3/x.djt", F, 100); put("sdmc:/batch3/.y.wav", F, Fn); put("sdmc:/batch3/fake.mp3", F, 0);
+    loader_init(4 << 20); no_copies(); loader_prepare("sdmc:/batch3"); WAIT(p->state == PREP_DONE); while (loader_poll()) {} CHECK(p->total == 41 && p->done == 41 && p->made == 38 && p->failed == 3 && copies() == 38 && open_fds == 0, "41 files: %d of %d, %d made, %d failed, %d copies", p->done, p->total, p->made, p->failed, copies());
+    djt_header h; u32 q; CHECK(loader_copy("sdmc:/batch3/m05.wav", &h) && h.bpm == 128 && !loader_copy("sdmc:/batch3/m07.wav", &h) && !loader_copy("sdmc:/none.wav", &h), "look at a copy"); CHECK(!strncmp(loader_stored(&q), "sdmc:/batch3/m", 14) && q, "last stored");
+    int ix = look("sdmc:/3ds/dj3/cache/index"); u32 now[514], old[130]; CHECK(fs[ix].n == sizeof now, "index has %u bytes", fs[ix].n); memcpy(now, fs[ix].d, sizeof now); memset(old, 0, sizeof old); old[0] = now[0]; old[1] = now[1]; for (int i = 0; i < 10; i++) { old[2 + i] = now[2 + i]; old[66 + i] = now[258 + i]; } char c10[] = "sdmc:/3ds/dj3/cache/10.djt", c0a[] = "sdmc:/3ds/dj3/cache/0A.djt"; put(c10, fs[look(c0a)].d, fs[look(c0a)].n); old[12] = now[12]; old[76] = now[268];
+    put("sdmc:/3ds/dj3/cache/index", (const u8 *)old, 520); loader_init(4 << 20); while (loader_poll()) {} int good = 0; for (int i = 0; i < 40; i++) { n2[14] = (char)('0' + i / 10); n2[15] = (char)('0' + i % 10); good += loader_copy(n2, &h); } CHECK(good == 11, "old index: %d of 11 copies found", good); }
+  if (helper) { help_run = 0; while (!help_ended) Sleep(1); }
+  loader_eject(0); loader_eject(1); while (loader_poll()) {} loader_keep(false); for (int i = 0; i < 5; i++) free(ref[i]); printf("converting ahead%s: checks done\n", helper ? " with a helper" : ""); run_idle("end");
 }
 static void t_long(void) { // longer than the deck buffer
   track_t *t = loader_track(0); u32 capf = t->cap_blocks * BLK; fA = 300; wav(SR, 1, 8, false, false, false, capf + 5000, tone); load(0, "long.wav"); CHECK(t->state == TRK_READY && t->frames == capf && t->error[0], "too long: %d %u", t->state, t->frames);
@@ -352,7 +399,8 @@ static void t_lib(void) {
   lib_scan("sdmc:/music", e, 20); CHECK(!strcmp(e[0].path, "sdmc:/"), "up: %s", e[0].path); n = lib_scan("sdmc:/music", e, 3); CHECK(n == 3, "max"); n = lib_scan("sdmc:/", e, 0); CHECK(n == 0, "max 0"); puts("library scan ok");
 }
 #endif
-int main(void) {
+int main(int argc, char **argv) {
+  bool ahead = argc > 1 && !strcmp(argv[1], "ahead"); (void)ahead; // a part of its own, so that both can run at the same time
 #if defined REAL || defined REALMATH
   static u8 mem[16 << 20]; arena_init(mem, sizeof mem);
 #endif
@@ -363,6 +411,7 @@ int main(void) {
   mp3(60, 0, false, true); t = load(1, "x.mp3"); CHECK(t->state == TRK_READY && t->frames == (u32)((u64)60 * 1152 * SR / 44100), "real mp3 with junk: %u", t->frames);
   t_lame(); t_cancel(); t_help();
 #else
+  if (ahead) { t_ahead(false); t_ahead(true); printf("%s, %d failures, %.1f s\n", bad ? "FAILED" : "PASSED", bad, secs() - t0); return bad != 0; }
   t_adpcm(); t_fetch(); t_review(); t_formats(); t_cues(); t_lib(); t_long(); t_cancel(); t_resample(); t_keep(); t_help();
 #endif
   t_fuzz();

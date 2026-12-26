@@ -1,0 +1,11 @@
+#! -t 60
+# track 1 (MP3) is replaced by track 2 in the middle of its conversion; it is finished in the background and then loads from its copy
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 111 150
+5.4 touch 286 36 150
+12.0 touch 100 55 150
+12.4 touch 286 36 150
+50.0 touch 100 111 150
+50.4 touch 286 36 150
+58.0 shot end

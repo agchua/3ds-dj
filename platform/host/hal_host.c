@@ -104,6 +104,7 @@ void hal_close(int fd) {
 #endif
   lock(); F[fd].used = false; host_files_open--; unlock();
 }
+u32 hal_free_mb(void) { return 0xFFFFFFFFu; }
 int hal_mkdir(const char *path) {
   pch p[1024]; if (!ready || !map(p, 1024, path, "")) return -1;
 #ifdef _WIN32

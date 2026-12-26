@@ -34,7 +34,7 @@ typedef struct {
 extern ui_t U;
 #define G (*U.g)
 // core
-void go(int page); void lay(int variant); void open_modal(void (*fn)(void)); void ask(const char *l1, const char *l2, const char *yes, void (*fn)(int), int arg); void toast(const char *a, const char *b);
+void prep_watch(void); void go(int page); void lay(int variant); void open_modal(void (*fn)(void)); void ask(const char *l1, const char *l2, const char *yes, void (*fn)(int), int arg); void toast(const char *a, const char *b);
 bool toast_bar(int h); // status strip of height h at the top: shows the message (true) or an empty strip (false)
 void play_key(int d); bool speed_held(int d); void auto_dj(void); void rec_key(void); // PLAY; true and a message while SYNC holds the tempo; AUTO DJ and RECORD on or off
 void cues_dirty(int d); void cues_flush(int d); // hot cues or grid changed: write the cue file soon / now

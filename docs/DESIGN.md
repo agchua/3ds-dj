@@ -13,9 +13,11 @@ Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`
 ## Loading a track (loader.c)
 - Two halves with a ring of 64 blocks between them: `loader_poll` reads, decodes and resamples; waveform, analysis and ADPCM are done by whoever holds `job->busy`, the same thread or a second one that calls `loader_help`. On an Old 3DS the thread on the other core (30 % at most) helps this way. The result is the same bit for bit, with or without helper.
 - 44.1 and 48 kHz use a table of 1280 filter phases and the nearest one (noise -66 dB); other rates interpolate between 128 phases.
-- Converted tracks are stored as .djt in `3ds/dj3/cache` (64 files, least recently used is replaced, header written last). The key is made of path, size and the first 512 bytes. Change `KEEP_TAG` when the analysis or the format changes. Off until `loader_keep(true)`; the self-start version does not store.
+- Converted tracks are stored as .djt in `3ds/dj3/cache` (256 files `00.djt` to `FF.djt`, least recently used is replaced, header written last; 64 files where the free space is unknown, and none that would leave less than 300 MB). The key is made of path, size and the first 512 bytes. Change `KEEP_TAG` when the analysis or the format changes. Off until `loader_keep(true)`; the self-start version does not store.
+- A third job without a deck buffer (`BG`) works while no deck loads: it writes blocks to the copy as they are made, through a buffer of 256 blocks. It takes interrupted tracks first (`iq`, at most 4), then the folder of `loader_prepare`. The two analysis states are shared by the three jobs; two converting decks take it from `BG`, which starts its file again later. Costs 260 KB, taken from the sampler (about 4 s of 130 s).
+- While PREPARE runs the console refuses to sleep when the lid is closed (`apt_busy`).
 - While a track is being converted and a picture takes more than 8 ms, the Old 3DS shows every second blank.
-- Load times on the simulated console: `python tests/sim_app/run.py loading` and `loading_heavy`.
+- Load times on the simulated console: `python tests/sim_app/run.py loading` and `loading_heavy`; converting ahead: `prepare`, `prepare_mix`, `prepare_lid`, `one_two_one`.
 
 ## External synth (added later: engine, mixer, seq, ui and integration must include it)
 - `OUT_MIDI`: the mixer treats it like OUT_SYNC without pulses (left = mono music, right = silent), then the engine calls `midi_render`, which writes the data signal to the right channel. The recording and the visuals still get the plain stereo master.

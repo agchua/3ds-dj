@@ -170,7 +170,7 @@ static void do_del(int i) { eng_cmd(C_SEQ_CLEAR, sp, SEQ_DEL(i, pall), 0); pats_
 static void do_del_all(int x) { (void)x; eng_cmd(C_SEQ_CLEAR, sp, SEQ_DEL_ALL(pall), 0); pat_go(0); pats_open(); }
 static void pats_box(void) {
   static int scan; char b[40]; int now = U.v.pattern[sp], sel = seq_pending(sp), f; bool wait = sel != now && U.v.seq_run; box(4, 4, 312, 232, "PATTERNS");
-  scan = (scan + 1) % NPAT; pused = (u16)((pused & ~(1u << scan)) | (u32)pat_used(scan) << scan); // one of them each time keeps the marks up to date
+  if (!U.draw) scan = (scan + 1) % NPAT, pused = (u16)((pused & ~(1u << scan)) | (u32)pat_used(scan) << scan); // one of them each time keeps the marks up to date
   if (btn(12, 22, 146, 28, "ALL PARTS", "drums, synths, pads", WHT, pall ? ON : 0) & EV_TAP) { pall = true; pats_open(); return; } sx_cat(sx_cat(b, "ONLY "), PNAME[sp]); if (btn(162, 22, 146, 28, b, NULL, WHT, pall ? 0 : ON) & EV_TAP) { pall = false; pats_open(); return; }
   for (int i = 0; i < NPAT; i++) { bool u = pused >> i & 1; sx_int(b, i + 1); if (btn(12 + i % 8 * 37, 54 + i / 8 * 34, 36, 32, b, u ? "notes" : "empty", WHT, (i == sel && (!wait || U.us / 200000 & 1)) || (wait && i == now) ? ON : u ? TINT : WEAK) & EV_TAP) pat_go(i); }
   if (btn(12, 126, 96, 32, "NEW", "next empty one", WHT, 0) & EV_TAP && (f = pat_free(sel)) >= 0) { pat_go(f); toast("Empty pattern. REC and play to fill it", NULL); }

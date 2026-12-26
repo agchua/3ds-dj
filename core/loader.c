@@ -43,7 +43,7 @@ typedef struct {
   char path[256]; meta_t m;
   u32 fpos, fend, astart; int ip, il;   // next file offset, end of audio, start of audio; read position and fill of ib
   u32 wave_off, audio_off, blocks, wave_done, got; // .djt
-  u32 key, size, at; int slot; bool kept; // converted copy on the card: see "converted tracks"; at = bytes of the copy written so far
+  u32 key, size; volatile u32 at; int slot; bool kept; // converted copy on the card: see "converted tracks"; at = bytes of the copy written so far (BG: blocks)
   int ch, cont; bool isfloat;           // .wav
   u32 rate, skip, limit, in, nmp3; bool counted; // input frames to drop, to keep, kept so far
   u32 blk, out_lim, next_guess; int bn; // decoded blocks, frame limit, fill of the block being made
@@ -54,13 +54,18 @@ typedef struct {
 } job_t;
 
 typedef struct { volatile u32 seq; char path[256]; } req_t;
-static track_t trk[NDECK];
-static job_t *job[NDECK];
+#define BG NDECK                        // a third "deck" without memory for a track: converts files straight to the card, see "converting ahead"
+#define BGB 256                         // its blocks between encoding and card, a power of two; written in halves of 66 sectors
+static track_t trk[NDECK + 1];
+static job_t *job[NDECK + 1];
+static void *ana_mem[2]; static u8 ana_own[2]; // two analysis states for three users; 1 + user, 0 = free
+static u8 *bg_buf; static wave_pt *bg_wave; static int bg_fd = -1; static u32 bg_aoff;
+static bool bg_cancel(bool later);
 static req_t req[NDECK][4];
-static volatile u32 ticket[NDECK], save_req[NDECK];
+static volatile u32 ticket[NDECK], save_req[NDECK + 1];
 static u32 seen[NDECK], turn;
 static bool keep_on;                    // converted tracks are stored on the card
-static bool grid_ok[NDECK], again[NDECK]; // the track's analysis values are final; cues were saved before that, save once more at the end
+static bool grid_ok[NDECK + 1], again[NDECK + 1]; // the track's analysis values are final; cues were saved before that, save once more at the end
 
 // ------------------------------------------------------------------ small helpers
 static u64 udiv64(u64 n, u32 d) { u64 q = 0, r = 0; for (int i = 63; i >= 0; i--) { r = r << 1 | (n >> i & 1); q <<= 1; if (r >= d) { r -= d; q |= 1; } } return q; }
@@ -251,21 +256,23 @@ static bool take(job_t *j) { if (__atomic_exchange_n(&j->busy, 1, __ATOMIC_ACQUI
 static void give(job_t *j) { hal_dmb(); j->busy = 0; }
 static void encode_one(int d, job_t *j) {
   track_t *t = &trk[d]; u32 b = j->enc; const i16 *x = j->ring[b & (RING - 1)];
-  ana_block(j->ana, x, &t->wave[b]); adpcm_encode(j->st, x, t->audio + b * ADPCM_BLOCK);
+  u32 at = d == BG ? b & (BGB - 1) : b;
+  ana_block(j->ana, x, d == BG ? &bg_wave[at] : &t->wave[at]); adpcm_encode(j->st, x, (d == BG ? bg_buf : t->audio) + at * ADPCM_BLOCK);
   hal_dmb(); t->blocks_ready = t->wave_ready = ++b; j->enc = b;
   if (b >= j->next_guess) { j->next_guess *= 2; if (j->need_ana) analysis(d, j, b * BLK); }
 }
+static bool can(int d, const job_t *j) { return j->blk != j->enc && (d != BG || j->enc - j->at < BGB); } // is there something to encode, and room for it?
 static bool drain(int d, job_t *j, u32 left) { // loader thread: encode until no more than `left` blocks wait. false = a helper is in the middle of a block
   if (j->blk - j->enc <= left && !j->want) return true;
   j->want = 1; if (!take(j)) return false;
-  hal_dmb(); while (j->blk - j->enc > left) encode_one(d, j);
+  hal_dmb(); while (j->blk - j->enc > left && can(d, j)) encode_one(d, j);
   j->want = 0; give(j); return true;
 }
 bool loader_help(void) { // may be called by one other thread while the loader thread works; false = nothing to do
   bool did = false;
-  for (int d = 0; d < NDECK; d++) {
-    job_t *j = job[d]; if (!j || j->want || j->blk == j->enc || !take(j)) continue;
-    hal_dmb(); for (u64 t0 = hal_us(); !j->want && j->blk != j->enc && hal_us() - t0 < SLICE_US / 2;) { hal_dmb(); encode_one(d, j); did = true; }
+  for (int d = 0; d <= BG; d++) {
+    job_t *j = job[d]; if (!j || j->want || !can(d, j) || !take(j)) continue;
+    hal_dmb(); for (u64 t0 = hal_us(); !j->want && can(d, j) && hal_us() - t0 < SLICE_US / 2;) { hal_dmb(); encode_one(d, j); did = true; }
     give(j);
   }
   return did;
@@ -316,7 +323,14 @@ static void publish(int d, job_t *j, int state, const char *err) {
   j->bpm0 = m->bpm; j->beat0 = m->beat0; grid_ok[d] = !j->need_ana; again[d] = false;
   t->generation++; hal_dmb(); j->published = true;
 }
-static void stop(job_t *j) { if (j->fd >= 0) hal_close(j->fd); j->fd = -1; j->phase = J_IDLE; }
+static void stop(job_t *j) { for (int i = 0; i < 2; i++) if (ana_own[i] && job[ana_own[i] - 1] == j) ana_own[i] = 0; if (j->fd >= 0) hal_close(j->fd); j->fd = -1; j->phase = J_IDLE; }
+static bool ana_get(int d) { // false: try again in a moment
+  for (;;) {
+    int k = -1; for (int i = 0; i < 2; i++) { if (ana_own[i] == d + 1) return true; if (!ana_own[i]) k = i; }
+    if (k >= 0) { ana_own[k] = (u8)(d + 1); job[d]->ana = ana_mem[k]; ana_init(ana_mem[k]); return true; }
+    if (d == BG || !bg_cancel(true)) return false;         // two decks convert at once: the work ahead has to wait and starts this file again later
+  }
+}
 static void fail(int d, job_t *j, const char *msg) {
   if (!j->m.title[0]) title_from_path(j->m.title, 64, j->path);
   if (!j->published) publish(d, j, TRK_ERROR, msg);
@@ -333,7 +347,8 @@ static void finish(int d, job_t *j, u32 frames) {
   if (j->full) sx_copy(t->error, "end cut off: track too long", sizeof t->error); // a note; the state is still READY
   else if (j->rerr) sx_copy(t->error, "read error: the end is missing", sizeof t->error);
   hal_dmb(); t->state = TRK_READY; stop(j);
-  if (keep_on && j->key && !j->kept && !j->full && !j->rerr) { j->at = 0; j->m.frames = frames; j->phase = J_KEEP; }
+  if (d == BG) { j->m.frames = frames; j->phase = J_KEEP; return; }
+  if (keep_on && j->key && !j->kept && !j->rerr) { j->at = 0; j->m.frames = frames; j->phase = J_KEEP; }
 }
 static void begin(int d, job_t *j) { // j->path is new; the caller holds j->busy
   stop(j); j->blk = j->enc = 0; j->want = 0;
@@ -349,10 +364,11 @@ static void go(int d, job_t *j, int phase) { // header understood: hand the deck
   if (!j->m.title[0]) title_from_path(j->m.title, 64, j->path);
   j->need_ana = phase != J_WAVE; flush_save(d); load_side(j); // the same track may be loaded again with cues not yet written
   if (j->m.analysed) j->need_ana = false;
-  if (phase != J_WAVE) { ana_init(j->ana); if (j->rate != SR) rs_init(&j->rs, j->rate); }
+  if (phase != J_WAVE && j->rate != SR) rs_init(&j->rs, j->rate);
   if (!trk[d].cap_blocks) { fail(d, j, "no memory for this deck"); return; }
   publish(d, j, TRK_LOADING, "");
-  j->next = phase; j->quiet = hal_us(); j->quiet_n = 0; j->phase = J_WAIT;
+  if (d == BG) j->next_guess = ANYLEN;
+  j->next = phase; j->quiet = d == BG ? 0 : hal_us(); j->quiet_n = 0; j->phase = J_WAIT;
 }
 
 static bool fill(job_t *j) { // tops up ib, true when something was added
@@ -438,21 +454,25 @@ static void step_blocks(int d, job_t *j) { // the first piece is small, so that 
 }
 
 // ------------------------------------------------------------------ converted tracks
-// After an MP3 or WAV has been converted, the result is stored as a .djt in KDIR, so the next load only has to read it. NKEEP files, about 8 MB for four
+// After an MP3 or WAV has been converted, the result is stored as a .djt in KDIR, so the next load only has to read it. NKEEP files 00.djt to FF.djt, about 8 MB for four
 // minutes; the one that was not used for longest makes room. The header is written last: a file that was interrupted is not valid. The folder may be deleted at any time.
 #define KDIR "sdmc:/3ds/dj3/cache"
-#define NKEEP 64
+#define NKEEP 256
 #define KEEP_TAG 0x3150454Bu            // "KEP1": change it when the analysis or the format changes, then old copies are ignored
 #define KCHUNK 32768
 typedef struct { u32 tag, key, size, path; } keep_id; // in djt_header.reserved
 static struct { u32 tag, clock, key[NKEEP], used[NKEEP]; } K; static bool k_read, k_dirty;
 static u32 fnv(u32 h, const void *p, u32 n) { const u8 *b = p; while (n--) h = (h ^ *b++) * 16777619u; return h; }
 static keep_id id_of(const job_t *j) { return (keep_id){ KEEP_TAG, j->key, j->size, fnv(0x1234567u, j->path, (u32)strlen(j->path)) }; }
-static void keep_name(char *o, int slot) { int n = sx_copy(o, KDIR "/00.djt", 40); o[n - 6] = (char)('0' + slot / 10); o[n - 5] = (char)('0' + slot % 10); }
+static void keep_name(char *o, int slot) { int n = sx_copy(o, KDIR "/00.djt", 40); o[n - 6] = "0123456789ABCDEF"[slot >> 4 & 15]; o[n - 5] = "0123456789ABCDEF"[slot & 15]; }
 static void keep_index(bool write) {
   if (write) { K.tag = KEEP_TAG; k_dirty = false; int fd = hal_open(KDIR "/index", 1); if (fd >= 0) { hal_write(fd, 0, &K, sizeof K); hal_close(fd); } return; }
   k_read = true; int fd = hal_open(KDIR "/index", 0); if (fd < 0) { memset(&K, 0, sizeof K); return; }
-  if (rd(fd, 0, &K, sizeof K) != (i32)sizeof K || K.tag != KEEP_TAG) memset(&K, 0, sizeof K);
+  i32 n = rd(fd, 0, &K, sizeof K);
+  if (n == 520 && K.tag == KEEP_TAG) { // written when there were 64 files, 00 to 63: the same names mean other numbers now
+    u32 o[128]; memcpy(o, K.key, sizeof o); memset(K.key, 0, sizeof K.key); memset(K.used, 0, sizeof K.used);
+    for (int i = 0; i < 64; i++) { int k = i / 10 * 16 + i % 10; K.key[k] = o[i]; K.used[k] = o[64 + i]; }
+  } else if (n != (i32)sizeof K || K.tag != KEEP_TAG) memset(&K, 0, sizeof K);
   hal_close(fd);
 }
 static bool keep_find(job_t *j, const u8 *head, u32 n, u32 size, djt_header *h) { // is there a converted copy of this file? Then j->fd becomes that one
@@ -462,8 +482,34 @@ static bool keep_find(job_t *j, const u8 *head, u32 n, u32 size, djt_header *h) 
   if (i == NKEEP) return false;
   keep_name(p, i); int fd = hal_open(p, 0); if (fd < 0) return false;
   keep_id want = id_of(j);
-  if (rd(fd, 0, h, sizeof *h) != (i32)sizeof *h || h->magic != DJT_MAGIC || h->version != 1 || memcmp(h->reserved, &want, sizeof want) || h->blocks > 1u << 20 || hal_size(fd) < h->audio_off + h->blocks * ADPCM_BLOCK) { hal_close(fd); return false; }
+  if (rd(fd, 0, h, sizeof *h) != (i32)sizeof *h || h->magic != DJT_MAGIC || h->version != 1 || memcmp(h->reserved, &want, sizeof want) || (h->pad[0] && h->blocks != trk[0].cap_blocks) || h->blocks > 1u << 20 || hal_size(fd) < h->audio_off + h->blocks * ADPCM_BLOCK) { hal_close(fd); return false; }
   hal_close(j->fd); j->fd = fd; j->kept = true; K.used[i] = ++K.clock; k_dirty = true; return true;
+}
+#define RESERVE_MB 300                  // stays free for recordings and everything else
+static bool k_low;                      // no room for one more: a new copy has to replace an old one
+static void bg_full(void);
+static int keep_slot(int d, u32 key) { // the place for a new copy: the old one of the same file, a free one, or the one that was not used for longest. -1 = none
+  int s = -1, n = 0; u32 mb = hal_free_mb(); for (int i = 0; i < NKEEP; i++) n += K.key[i] != 0;
+  k_low = mb == ANYLEN ? n >= 64 : mb < RESERVE_MB;
+  for (int i = 0; i < NKEEP; i++) {
+    bool busy = d != BG && bg_fd >= 0 && job[BG]->slot == i;
+    for (int k = 0; k < NDECK; k++) busy |= k != d && job[k]->phase == J_KEEP && job[k]->fd >= 0 && job[k]->slot == i;
+    if (busy) continue;
+    if (K.key[i] == key) return i;
+    if (k_low && !K.key[i]) continue;
+    if (s < 0 || (K.key[s] && (!K.key[i] || K.used[i] < K.used[s]))) s = i;
+  }
+  return s;
+}
+static char k_last[256]; static volatile u32 k_seq; // the file that was stored last
+static bool keep_head(int d, job_t *j, int fd, u32 blocks, u32 aoff) { // the last thing written: now the copy is valid
+  const track_t *t = &trk[d]; djt_header *h = (djt_header *)(void *)j->ib; keep_id id = id_of(j); memset(h, 0, sizeof *h);
+  h->magic = DJT_MAGIC; h->version = 1; h->header_bytes = h->wave_off = sizeof *h; h->rate = SR; h->frames = j->m.frames; h->blocks = blocks; h->audio_off = aoff;
+  h->bpm = j->bpm0; h->beat0 = j->beat0; h->key = t->key; h->energy = t->energy; h->gain = t->gain; for (int i = 0; i < 8; i++) h->cue[i] = NO_CUE; // cues and corrections stay in the .cue3 file
+  h->pad[0] = j->full; // the end was cut off because a deck is full: only good for the same amount of memory
+  memcpy(h->title, t->title, 64); memcpy(h->artist, t->artist, 64); memcpy(h->reserved, &id, sizeof id);
+  if (hal_write(fd, 0, h, sizeof *h) != (i32)sizeof *h) return false;
+  K.key[j->slot] = j->key; K.used[j->slot] = ++K.clock; k_dirty = true; memcpy(k_last, j->path, 256); hal_dmb(); k_seq++; return true;
 }
 static void keep_drop(job_t *j) { // give up this copy and give its room on the card back
   bool made = j->fd >= 0; char p[40]; stop(j); if (!made) return;
@@ -473,10 +519,10 @@ static void step_keep(int d, job_t *j) { // one piece of the copy
   if (!keep_on) { keep_drop(j); if (k_dirty) keep_index(true); return; } // the program ends, or the card is full
   track_t *t = &trk[d]; u32 blocks = (j->m.frames + BLK - 1) / BLK, wend = sizeof(djt_header) + blocks * 4, aoff = (wend + 511) & ~511u, end = aoff + blocks * ADPCM_BLOCK, n; const void *src; char p[40];
   if (j->fd < 0) {
-    const job_t *o = job[!d]; int other = o->phase == J_KEEP && o->fd >= 0 ? o->slot : -1, s = other == 0; // both decks may be storing
-    for (int i = 0; i < NKEEP; i++) { if (i == other) continue; if (K.key[i] == j->key) { s = i; break; } if (K.key[s] && (!K.key[i] || K.used[i] < K.used[s])) s = i; }
+    const job_t *o = job[!d]; bool twice = o->phase == J_KEEP && o->fd >= 0 && o->key == j->key; // both decks converted the same file
+    int s = twice ? -1 : keep_slot(d, j->key); if (s < 0) { j->phase = J_IDLE; return; }
     hal_mkdir("sdmc:/3ds"); hal_mkdir("sdmc:/3ds/dj3"); hal_mkdir(KDIR); keep_name(p, s); j->slot = s; K.key[s] = 0;
-    if ((j->fd = hal_open(p, 1)) < 0) { keep_on = false; j->phase = J_IDLE; return; } // no folder, no room: not tried again before the next start
+    if ((j->fd = hal_open(p, 1)) < 0) { bg_full(); j->phase = J_IDLE; return; } // no folder, no room: not tried again before the next start
     memset(j->ib, 0, 512);
   }
   if (j->at < sizeof(djt_header)) { src = j->ib; n = sizeof(djt_header) - j->at; }
@@ -484,17 +530,97 @@ static void step_keep(int d, job_t *j) { // one piece of the copy
   else if (j->at < aoff) { src = j->ib; n = aoff - j->at; }
   else if (j->at < end) { src = t->audio + (j->at - aoff); n = umin(end - j->at, KCHUNK); }
   else {
-    djt_header *h = (djt_header *)(void *)j->ib; keep_id id = id_of(j); memset(h, 0, sizeof *h);
-    h->magic = DJT_MAGIC; h->version = 1; h->header_bytes = h->wave_off = sizeof *h; h->rate = SR; h->frames = j->m.frames; h->blocks = blocks; h->audio_off = aoff;
-    h->bpm = j->bpm0; h->beat0 = j->beat0; h->key = t->key; h->energy = t->energy; h->gain = t->gain; for (int i = 0; i < 8; i++) h->cue[i] = NO_CUE; // cues and corrections stay in the .cue3 file
-    memcpy(h->title, t->title, 64); memcpy(h->artist, t->artist, 64); memcpy(h->reserved, &id, sizeof id);
-    if (hal_write(j->fd, 0, h, sizeof *h) == (i32)sizeof *h) { K.key[j->slot] = j->key; K.used[j->slot] = ++K.clock; k_dirty = true; }
+    keep_head(d, j, j->fd, blocks, aoff);
     stop(j); return;
   }
-  if (hal_write(j->fd, j->at, src, n) != (i32)n) { keep_on = k_dirty = false; keep_drop(j); return; } // card full
+  if (hal_write(j->fd, j->at, src, n) != (i32)n) { bg_full(); keep_drop(j); return; } // card full
   j->at += n;
 }
 void loader_keep(bool on) { keep_on = on; }
+
+// ---- converting ahead: whole folders, and tracks that were replaced before they were finished. Only while no deck is loading
+#define NAHEAD 250                      // files of one folder: fewer than places, so that a folder cannot push itself out
+static char p_dir[4][256], p_name[16][256], iq[4][256]; static volatile u32 p_req; static u32 p_seen; static int p_at, p_have, p_i, iq_n; static bool p_run, bg_dir; static prep_t P; // p_name: the next files of the folder
+bool loader_prepare(const char *dir) { // main thread
+  if (!keep_on || !job[BG]) return false;
+  u32 k = p_req + 1; sx_copy(p_dir[k & 3], dir ? dir : "", 256); hal_dmb(); p_req = k; return true;
+}
+const prep_t *loader_prep(void) { const track_t *t = &trk[BG]; P.percent = P.state == PREP_RUN && bg_dir && t->state == TRK_LOADING ? (u8)umin(100, t->blocks_ready * 100 / (t->frames / BLK + 1)) : 0; return &P; }
+const char *loader_stored(u32 *seq) { *seq = k_seq; hal_dmb(); return k_last; }
+static bool song(const char *n) { return n[0] != '.' && (sx_ends(n, ".mp3") || sx_ends(n, ".wav")); }
+static void ahead_cb(void *ctx, const char *name, bool is_dir, u32 size) { // counts the songs and notes the 16 from p_at on
+  int *n = ctx; (void)size; if (is_dir || !song(name)) return;
+  const char *dir = p_dir[p_seen & 3]; int l = (int)strlen(dir), k = *n - p_at; ++*n;
+  if (k < 0 || k >= 16) return;
+  char *o = p_name[k]; o[0] = 0; p_have = k + 1; if (l + 1 + (int)strlen(name) > 255) return;
+  sx_copy(o, dir, 256); if (l && o[l - 1] != '/') o[l++] = '/'; sx_copy(o + l, name, 256 - l);
+}
+static bool same(const char *a, const char *b) { return !sx_cmp_nocase(a, b); }
+static void iq_put(const char *path) { for (int i = 0; i < iq_n; i++) if (same(iq[i], path)) return; if (iq_n == 4) { memmove(iq[0], iq[1], 3 * 256); iq_n = 3; } memcpy(iq[iq_n++], path, 256); }
+static bool bg_cancel(bool later) { // gives up the file in work; later: it is started again afterwards. false = the helper is in the middle of a block
+  job_t *j = job[BG]; if (!j || (j->phase == J_IDLE && bg_fd < 0)) return true;
+  j->want = 1; if (!take(j)) return false;
+  if (later && j->phase != J_IDLE) iq_put(j->path);
+  bg_dir = false; stop(j); j->blk = j->enc = 0; trk[BG].state = TRK_EMPTY;
+  if (bg_fd >= 0) { char p[40]; hal_close(bg_fd); bg_fd = -1; keep_name(p, j->slot); int fd = hal_open(p, 1); if (fd >= 0) hal_close(fd); }
+  j->want = 0; give(j); return true;
+}
+static void bg_full(void) { keep_on = k_dirty = false; if (p_run) P.state = PREP_FULL; p_run = false; } // the next poll removes what was begun
+static bool bg_room(job_t *j) { // makes the file with an empty head and an empty waveform; true when that is done
+  if (bg_fd < 0) {
+    char p[40]; int s = keep_slot(BG, j->key);
+    if (s < 0 || (k_low && bg_dir && K.key[s] != j->key)) { if (p_run) P.state = PREP_FULL; p_run = false; bg_cancel(false); return false; } // a folder does not push out what is there
+    hal_mkdir("sdmc:/3ds"); hal_mkdir("sdmc:/3ds/dj3"); hal_mkdir(KDIR); keep_name(p, s); j->slot = s; K.key[s] = 0;
+    if ((bg_fd = hal_open(p, 1)) < 0) { bg_full(); return false; }
+    j->got = 0; bg_aoff = (sizeof(djt_header) + trk[BG].cap_blocks * (u32)sizeof(wave_pt) + 511) & ~511u; memset(bg_buf, 0, KCHUNK);
+  }
+  if (j->got < bg_aoff) { u32 n = umin(bg_aoff - j->got, KCHUNK); if (hal_write(bg_fd, j->got, bg_buf, n) != (i32)n) { bg_full(); return false; } j->got += n; }
+  j->at = 0; return j->got >= bg_aoff;
+}
+static bool bg_flush(job_t *j, u32 least) { // one piece to the card when at least `least` blocks wait
+  u32 a = j->at, n = umin(j->enc - a, BGB / 2), i = a & (BGB - 1); if (n < least || !n) return false;
+  if (hal_write(bg_fd, bg_aoff + a * ADPCM_BLOCK, bg_buf + i * ADPCM_BLOCK, n * ADPCM_BLOCK) != (i32)(n * ADPCM_BLOCK) || hal_write(bg_fd, (u32)sizeof(djt_header) + a * (u32)sizeof(wave_pt), bg_wave + i, n * (u32)sizeof(wave_pt)) != (i32)(n * sizeof(wave_pt))) bg_full();
+  hal_dmb(); j->at = a + n; return true;
+}
+static void bg_end(job_t *j) { // everything is encoded
+  if (bg_flush(j, 1) || !keep_on) return;
+  if (j->rerr) { if (bg_dir) P.failed++; j->phase = J_IDLE; bg_cancel(false); return; } // not stored, the empty file goes
+  if (!keep_head(BG, j, bg_fd, (j->m.frames + BLK - 1) / BLK, bg_aoff)) { bg_full(); return; }
+  hal_close(bg_fd); bg_fd = -1; j->phase = J_IDLE; trk[BG].state = TRK_EMPTY; if (bg_dir) P.made++; bg_dir = false; keep_index(true); // at once: a power cut costs one track at most
+}
+static bool bg_next(job_t *j) { // chooses the next file, false = nothing to do
+  const char *path;
+  if (trk[BG].state == TRK_ERROR) { trk[BG].state = TRK_EMPTY; if (bg_dir) P.failed++; bg_dir = false; }
+  if (bg_fd >= 0) { bg_cancel(false); return true; }       // it failed after its file was made
+  if (iq_n) { path = iq[0]; bg_dir = false; }
+  else if (!p_run) return false;
+  else {
+    if (p_i >= p_have) { p_at += p_have; p_have = p_i = 0; int n = 0; hal_list(p_dir[p_seen & 3], ahead_cb, &n); P.total = (u16)n; }
+    if (!p_have || P.done >= NAHEAD) { p_run = false; P.state = p_have ? PREP_MANY : PREP_DONE; return false; }
+    path = p_name[p_i++]; P.done++; bg_dir = true; if (!path[0]) { P.failed++; return true; }
+  }
+  j->want = 1; if (!take(j)) { j->want = 0; if (bg_dir) { p_i--; P.done--; } return true; }
+  char p[256]; memcpy(p, path, 256); if (!bg_dir) { iq_n--; memmove(iq[0], iq[1], 3 * 256); }
+  memcpy(j->path, p, 256); begin(BG, j); j->want = 0; give(j); return true;
+}
+static bool bg_orders(void) { // new orders and the end of the program; false = come back in a moment
+  if (!job[BG]) return true;
+  if (!keep_on) { iq_n = 0; if (p_run) { p_run = false; P.state = PREP_OFF; } return bg_cancel(false); }
+  u32 k = p_req; if (k == p_seen) return true;
+  p_run = false; if (bg_dir && !bg_cancel(false)) return false;
+  hal_dmb(); p_seen = k; p_at = p_have = p_i = 0; P.done = P.made = P.failed = P.total = 0; bg_dir = false; p_run = p_dir[k & 3][0] != 0; hal_dmb(); P.state = p_run ? PREP_RUN : PREP_OFF; return true;
+}
+bool loader_copy(const char *path, djt_header *h) { // for the list: head of the converted copy, false = there is none
+  u8 b[512]; if (!k_read) return false;
+  int fd = hal_open(path, 0); if (fd < 0) return false;
+  u32 size = hal_size(fd); memset(b, 0, sizeof b); i32 n = rd(fd, 0, b, sizeof b); hal_close(fd); if (n < 12) return false;
+  u32 key = fnv(fnv(2166136261u ^ size, path, (u32)strlen(path)), b, (u32)n); if (!key) key = 1;
+  int i = 0; while (i < NKEEP && K.key[i] != key) i++;
+  if (i == NKEEP) return false;
+  char p[40]; keep_name(p, i); if ((fd = hal_open(p, 0)) < 0) return false;
+  n = rd(fd, 0, h, sizeof *h); hal_close(fd); const keep_id *id = (const keep_id *)(const void *)h->reserved;
+  return n == (i32)sizeof *h && h->magic == DJT_MAGIC && id->tag == KEEP_TAG && id->key == key;
+}
 bool loader_converting(void) { for (int d = 0; d < NDECK; d++) if (job[d] && job[d]->phase >= J_PCM && job[d]->phase <= J_FIN) return true; return false; }
 
 // ------------------------------------------------------------------ .wav
@@ -645,8 +771,9 @@ static void step_open(int d, job_t *j) {
   if ((j->fd = hal_open(j->path, 0)) < 0) { fail(d, j, "cannot open this file"); return; }
   u32 size = hal_size(j->fd); i32 n = rd(j->fd, 0, &h, sizeof h);
   if (n < 12) { fail(d, j, n < 0 ? "read error" : "file is empty"); return; }
+  if (d == BG && h.d.magic == DJT_MAGIC) { stop(j); return; } // needs nothing
   if (h.d.magic == DJT_MAGIC) { if (n < (i32)sizeof h) fail(d, j, "damaged djt file"); else open_djt(d, j, &h.d, size); return; }
-  djt_header *c = (djt_header *)(void *)j->ib; if (keep_find(j, h.b, (u32)n, size, c)) { h.d = *c; open_djt(d, j, &h.d, hal_size(j->fd)); return; }
+  djt_header *c = (djt_header *)(void *)j->ib; if (keep_find(j, h.b, (u32)n, size, c)) { if (d == BG) { stop(j); return; } h.d = *c; j->full = c->pad[0]; open_djt(d, j, &h.d, hal_size(j->fd)); return; }
   if ((!memcmp(h.b, "RIFF", 4) || !memcmp(h.b, "RF64", 4)) && !memcmp(h.b + 8, "WAVE", 4)) { open_wav(d, j, size); return; }
   if (memcmp(h.b, "ID3", 3) && !sx_ends(j->path, ".mp3")) { fail(d, j, "not a djt, wav or mp3 file"); return; }
   u32 at = 0, end = size, k; u8 t[128];
@@ -668,14 +795,14 @@ static void step(int d, job_t *j) {
   case J_SCAN: step_scan(d, j); break;
   case J_WAIT: // the filter table is made meanwhile; it does not touch the deck buffer
     if (j->next != J_WAVE && j->rate != SR && j->rs.built <= NPH) rs_build(&j->rs);
-    else if (!waiting(j) || ++j->quiet_n > 1u << 24) j->phase = j->next; // the count is for a clock that stands still
+    else if (!waiting(j) || ++j->quiet_n > 1u << 24) { if ((j->next == J_WAVE || ana_get(d)) && (d != BG || bg_room(j))) j->phase = j->next; } // the count is for a clock that stands still
     break;
   case J_WAVE: step_wave(d, j); break;
   case J_BLOCKS: step_blocks(d, j); break;
   case J_PCM: step_pcm(d, j); break;
   case J_MP3: step_mp3(d, j); break;
   case J_END: step_end(d, j); break;
-  case J_KEEP: step_keep(d, j); break;
+  case J_KEEP: if (d == BG) bg_end(j); else step_keep(d, j); break;
   case J_FIN: finish(d, j, umin(end_frames(d, j), j->blk * BLK)); break;
   }
 }
@@ -683,7 +810,9 @@ static void pick_up(int d) {
   u32 k = ticket[d]; if (k == seen[d]) return;
   req_t *q = &req[d][k & 3]; job_t *j = job[d]; j->want = 1; if (!take(j)) return; // a helper ends its block first
   hal_dmb(); char p[256]; bool ok = q->seq == k; memcpy(p, q->path, sizeof p); hal_dmb();
-  if (ok && q->seq == k) { seen[d] = k; p[255] = 0; memcpy(j->path, p, sizeof p); begin(d, j); } // else it is still being written
+  if (ok && q->seq == k && job[BG] && job[BG]->phase != J_IDLE && p[0] && same(job[BG]->path, p)) ok = bg_cancel(false); // the deck converts it itself now
+  if (ok && q->seq == k) { seen[d] = k; p[255] = 0; bool half = (j->phase >= J_PCM && j->phase <= J_FIN && j->blk > 8 * SR / BLK) || (j->phase == J_KEEP && !j->kept); if (half && keep_on && job[BG] && !same(j->path, p)) iq_put(j->path); // to be finished ahead
+    memcpy(j->path, p, sizeof p); begin(d, j); } // else it is still being written
   j->want = 0; give(j);
 }
 bool loader_poll(void) {
@@ -695,15 +824,23 @@ bool loader_poll(void) {
   for (int d = 0; d < NDECK; d++) {
     flush_save(d); pick_up(d); pending |= ticket[d] != seen[d];
   }
+  if (!bg_orders()) return true;
   int d = turn++ & 1;
   if (job[d]->phase == J_IDLE || ((job[d]->phase == J_KEEP || waiting(job[d])) && job[!d]->phase != J_IDLE && job[!d]->phase != J_KEEP)) d = !d; // loading goes before storing
-  job_t *j = job[d]; if (j->phase == J_IDLE) { if (k_dirty && keep_on) keep_index(true); return pending; }
+  job_t *j = job[d];
+  if (j->phase == J_IDLE) {
+    if (!k_read && keep_on) keep_index(false);
+    if (k_dirty && keep_on) keep_index(true);
+    d = BG; j = job[BG]; if (!j || !keep_on || pending) return pending;
+    if (j->phase == J_IDLE) return bg_next(j);
+  }
   do {
     u32 n = j->blk - j->enc; // half full: help with the encoding; the end needs all of it
     if (n >= RING / 2 || (n && j->phase == J_FIN) || j->want) if (!drain(d, j, j->phase == J_FIN ? 0 : RING / 4) && (n > RING - STEPB || j->phase == J_FIN)) return false; // the helper is at it: come back in a moment
-    if (hal_us() - t0 < SLICE_US || n < RING / 2) step(d, j);
+    if (d == BG && j->phase >= J_PCM && j->phase <= J_FIN && bg_flush(j, BGB / 2)) {} // before there is no room for a full ring
+    else if (hal_us() - t0 < SLICE_US || n < RING / 2) step(d, j);
     u64 t = hal_us(); last = t - now; now = t; }
-  while (j->phase != J_IDLE && !waiting(j) && now - t0 + last < SLICE_US && ticket[0] == seen[0] && ticket[1] == seen[1]);
+  while (j->phase != J_IDLE && !waiting(j) && (d != BG || keep_on) && now - t0 + last < SLICE_US && ticket[0] == seen[0] && ticket[1] == seen[1]);
   return true;
 }
 
@@ -712,12 +849,15 @@ void loader_init(u32 bytes_per_deck) {
   for (int d = 0; d < NDECK; d++) {
     track_t *t = &trk[d]; job_t *j = arena_alloc(sizeof *j, 8);
     memset(t, 0, sizeof *t); t->key = 255; t->gain = 1; for (int i = 0; i < 8; i++) t->cue[i] = NO_CUE;
-    if (j) { memset(j, 0, sizeof *j); j->fd = -1; j->ana = arena_alloc(ana_state_size(), 8); j->mp3 = arena_alloc(mp3_state_size(), 8); if (!j->ana || !j->mp3) j = NULL; }
+    if (j) { memset(j, 0, sizeof *j); j->fd = -1; j->ana = ana_mem[d] = arena_alloc(ana_state_size(), 8); j->mp3 = arena_alloc(mp3_state_size(), 8); if (!j->ana || !j->mp3) j = NULL; }
     job[d] = j; seen[d] = ticket[d] = save_req[d] = 0; grid_ok[d] = again[d] = false;
     u32 n = bytes_per_deck / (ADPCM_BLOCK + sizeof(wave_pt));
     t->audio = arena_alloc(n * ADPCM_BLOCK, 32); t->wave = arena_alloc(n * (u32)sizeof(wave_pt), 32);
     t->cap_blocks = t->audio && t->wave ? n : 0;
   }
+  job_t *j = job[0] && job[1] ? arena_alloc(sizeof *j, 8) : NULL; track_t *t = &trk[BG]; memset(t, 0, sizeof *t); t->cap_blocks = trk[0].cap_blocks; // the one that works ahead: about 260 KB
+  if (j) { memset(j, 0, sizeof *j); j->fd = -1; j->mp3 = arena_alloc(mp3_state_size(), 8); bg_buf = arena_alloc(BGB * ADPCM_BLOCK, 32); bg_wave = arena_alloc(BGB * sizeof(wave_pt), 32); if (!j->mp3 || !bg_buf || !bg_wave) j = NULL; }
+  job[BG] = j; bg_fd = -1; ana_own[0] = ana_own[1] = 0; iq_n = 0; p_run = bg_dir = false; p_seen = p_req; memset(&P, 0, sizeof P); k_read = k_dirty = false;
 }
 track_t *loader_track(int deck) { return &trk[deck & 1]; }
 void loader_request(int deck, const char *path) { // lock free, so that auto DJ may call it from the loader thread as well

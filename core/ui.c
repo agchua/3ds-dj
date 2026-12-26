@@ -114,7 +114,7 @@ void ui_input(const input_t *in) { static u32 prev; static u64 rep; static int l
   U.kd = U.kr = in->held & ~prev; U.kheld = in->held; if (U.kd) rep = U.us + 350000; else if (in->held && U.us > rep) { U.kr = in->held; rep = U.us + 55000; } prev = in->held;
   bool t = in->touch; if (t) lost = 0; else if (was && !lost++) t = true; // a resistive screen drops single samples: wait one frame before believing a release
   U.td = t && !was; U.tu = !t && was; was = t; U.px = U.x; U.py = U.y; if (in->touch) { U.x = mx_iclamp(in->tx, 0, 319); U.y = mx_iclamp(in->ty, 0, 239); } if (U.td) { U.x0 = U.px = U.x; U.y0 = U.py = U.y; U.t0 = U.us; if (U.act) let_go(); U.act = 0; }
-  watch(); keys(); circle(); tilt(); ui_vis_tick(); frame();
+  watch(); prep_watch(); keys(); circle(); tilt(); ui_vis_tick(); frame();
   if (U.act && (U.tu || (!U.seen && U.act != DEAD))) let_go(); if (U.tu) U.act = 0; // its widget has gone: end what it was holding
   if (cfg_at && U.us >= cfg_at) { cfg_at = 0; hal_mkdir("sdmc:/3ds"); hal_mkdir("sdmc:/3ds/dj3"); int fd = hal_open(CFG_PATH, 1); if (fd >= 0) { hal_write(fd, 0, &cfg, sizeof cfg); hal_close(fd); } } }
 void ui_draw(surf_t *s) { cc = NULL; for (int i = 0; i < 2; i++) if (cache[i].px == s->px) { cc = &cache[i]; last_c = i; } if (!cc) { last_c ^= 1; cc = &cache[last_c]; cc->px = s->px; cc->key = DEAD; }

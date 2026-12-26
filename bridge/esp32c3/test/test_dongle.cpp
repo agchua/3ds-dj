@@ -39,15 +39,17 @@ esp_err_t adc_continuous_read(adc_continuous_handle_t, uint8_t *b, uint32_t n, u
 }
 
 // ---- what arrives: cable and Bluetooth
-struct sink_t { uint8_t m[3]; int n; uint8_t on[16][128]; int notes, offs, clocks, starts, broken; };
+struct sink_t { uint8_t m[8]; int n; uint8_t on[16][128]; int notes, offs, clocks, starts, broken, voices; uint8_t cc[16][128], prog[16], par[256]; int bend[16]; };
 static sink_t cable, air, phone; static int packets, badPackets;
-static int need(uint8_t s) { return (s & 0xE0) == 0xC0 ? 2 : 3; }
+static int need(uint8_t s) { return s == 0xF0 ? 7 : (s & 0xE0) == 0xC0 ? 2 : 3; }
 static void take(sink_t &k, uint8_t b) {
   if (b >= 0xF8) { if (b == 0xF8) k.clocks++; else k.starts++; return; }
+  if (b == 0xF7) { if (k.n == 6 && k.m[0] == 0xF0 && k.m[1] == 0x43 && k.m[2] == 0x10) { k.par[k.m[3] << 7 | k.m[4]] = k.m[5]; k.voices++; } else k.broken++; k.n = 0; return; }
   if (b & 0x80) { if (k.n) k.broken++; k.m[0] = b; k.n = 1; return; }
-  if (!k.n) { k.broken++; return; }
+  if (!k.n || k.n > 6) { k.broken++; k.n = 0; return; }
   k.m[k.n++] = b; if (k.n < need(k.m[0])) return; k.n = 0;
   if ((k.m[0] & 0xF0) == 0x90) { k.on[k.m[0] & 15][k.m[1]] = k.m[2]; if (k.m[2]) k.notes++; else k.offs++; }
+  int c = k.m[0] & 15; switch (k.m[0] >> 4) { case 11: k.cc[c][k.m[1]] = k.m[2]; break; case 12: k.prog[c] = k.m[1]; break; case 14: k.bend[c] = (k.m[1] | k.m[2] << 7) - 8192; }
 }
 static int sounding(const sink_t &k) { int n = 0; for (auto &c : k.on) for (uint8_t v : c) n += v != 0; return n; }
 void HardwareSerial::begin(unsigned long b, uint32_t c, int8_t r, int8_t t) { uartPins = b == 31250 && c == SERIAL_8N1 && r == -1 && t == 4; }
@@ -59,6 +61,7 @@ static void packet(const uint8_t *p, int n, bool ph) { // strict reader for BLE 
     if (!(p[i] & 0x80) || i + 1 >= n || !(p[i + 1] & 0x80)) { badPackets++; return; }
     int lo = p[i] & 127; if (i > 1 && lo < lastLo) hi++;
     lastLo = lo; int age = (now - (hi << 7 | lo)) & 0x1FFF; if (age > 200) badPackets++;
+    if (p[i + 1] == 0xF0) { if (i + 9 != n || p[i + 7] != p[i]) { badPackets++; return; } for (int j = 1; j < 9; j++) if (j != 7) take(k, p[i + j]); return; }
     int l = p[i + 1] >= 0xF8 ? 1 : need(p[i + 1]); if (i + 1 + l > n) { badPackets++; return; }
     for (int j = 0; j < l; j++) take(k, p[i + 1 + j]);
     i += 1 + l;
@@ -113,6 +116,11 @@ int main() {
   linkStep(); run(.1); CHECK(synthUp && !air.on[0][70] && air.on[1][71], "after a lost link: %d %d", air.on[0][70], air.on[1][71]); sim_note(1, 71, 0); run(.1); CHECK(!sounding(air), "held note must end");
   // 5d. more note offs than the queue holds
   for (int i = 0; i < 60; i++) { sim_note(i % 3, 30 + i, .5f); run(.02); } run(.3); CHECK(sounding(air) == 60, "60 notes: %d", sounding(air)); sending = false; for (int i = 0; i < 60; i++) { sim_note(i % 3, 30 + i, 0); run(.01); } run(1); sending = true; run(.5); CHECK(!sounding(air), "queue overflow: %d notes hang", sounding(air));
+  // 5e. controllers, voice number, bend and voice parameters: the same on the cable and on the air, between notes
+  cable.voices = air.voices = 0; every = 6; sim.block = play; sim_ext(1, 0xC0, 77, 0); sim_ext(2, 0xB0, 72, 99); sim_ext(1, 0xE0, 12000, 0); sim_ext(1, 0xB0, 64, 127); sim_ext(1, 0xF0, 134, 21); sim_ext(1, 0xF0, 99, 5); run(1); sim.block = nullptr; run(.2);
+  static const sink_t *const BOTH[] = { &cable, &air }; for (const sink_t *k : BOTH) CHECK(k->prog[0] == 77 && k->cc[1][72] == 99 && k->bend[0] == 12000 - 8192 && k->cc[0][64] == 127 && k->par[134] == 21 && k->par[99] == 5 && k->voices == 4 && !k->broken, "%s: voice %d, controller %d, bend %d, pedal %d, parameters %d %d, %d messages, %d broken", k == &air ? "air" : "cable", k->prog[0], k->cc[1][72], k->bend[0], k->cc[0][64], k->par[134], k->par[99], k->voices, k->broken);
+  CHECK(!badPackets, "%d bad packets", badPackets); mb.synth_up = false; run(.05); linkStep(); sim_ext(1, 0xE0, 8192, 0); sim_ext(1, 0xB0, 64, 0); run(.2); CHECK(air.bend[0] && !cable.bend[0], "test itself"); linkStep(); run(.2); CHECK(!air.bend[0] && !air.cc[0][64], "pedal and bend after a lost link: %d %d", air.bend[0], air.cc[0][64]);
+  sim_ext(3, 0xE0, 100, 0); sim_ext(3, 0xB0, 64, 127); run(.2); CHECK(air.cc[2][64] && cable.cc[2][64], "pedal"); sim.cable = 0; run(.3); CHECK(!cable.bend[2] && !cable.cc[2][64] && !air.bend[2] && !air.cc[2][64], "pedal and bend after the cable is out"); console(.4, 14000, 0, 0, 8, 83333); run(.4);
   // 6. phone as second listener, link loss, reconnect, switch off
   srv.cb->onConnect(&srv); mb.phone_sub = true; sim_note(0, 90, 1); run(.1); CHECK(phone.on[0][90] && air.on[0][90], "phone");
   mb.synth_up = false; linkStep(); CHECK(!synthUp, "loss not noticed"); linkStep(); CHECK(synthUp, "no reconnect");

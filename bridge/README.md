@@ -29,7 +29,7 @@ ground -- AGND         +--[10k]-- AGND GND -------- sleeve/
 - An ordinary Y splitter (two stereo sockets) also works, but both branches then carry both channels: connect only the tip and sleeve on the speaker branch, otherwise the right speaker plays the data, a loud 4 to 8 kHz buzz. The same happens on the console's own speakers when nothing is plugged in.
 - Resistor values at 3.3 V: 33 ohm to the supply, 10 ohm to the transmitter, from the MIDI 1.0 Electrical Specification Update, figure 1 ([PDF](https://midi.org/wp-content/uploads/wpforo/default_attachments/1709416667-ca33-MIDI-10-Electrical-Specification-Update.pdf)). Tip = pin 5, ring = pin 4, sleeve = pin 2 is TRS Type A ([Hackaday on the MIDI Association's TRS document](https://hackaday.com/2018/08/23/midi-association-releases-spec-for-trs-jacks)).
 - Current: about 7 mA through the synth's input, which the Pico's pin sinks easily. With a shorted cable the 33 ohm resistor carries up to 0.11 A and 0.38 W (hence 0.5 W). Do not use a mono plug on the MIDI side: it shorts the ring to ground all the time. The console's output only sees 1 k and a capacitor, so no direct current can flow into it.
-- The MIDI specification wants the synth's input isolated from its ground. Whether the FM-1's is, is not documented. If the speakers hum when everything is connected, run the Pico from a separate USB charger or power bank.
+- The MIDI specification wants the synth's input isolated from its ground. The FM-1's is, according to a [community firmware project](https://github.com/aroum/fm1-custom-fw); the maker does not say. If the speakers hum when everything is connected, run the Pico from a separate USB charger or power bank.
 - A synth with a 5-pin DIN input needs a Type A adapter, or a DIN socket wired to pins 4, 5 and 2 as in the table.
 
 ## Load the firmware
@@ -50,11 +50,11 @@ Set the console's volume slider to at least half. The LED on the Pico tells the 
 In the simulation the bridge works without errors when a full-scale sample gives at least 36 mV peak at the jack with 2 mV of noise, and 136 mV with 8 mV of noise and 20 mV of mains hum. The console's real output voltage is not published. If full volume gives 0.5 V peak (an assumption), these are 7 % and 27 % of full volume. A digital input would need 0.27 to 0.75 V, which is why the bridge uses the ADC.
 
 ## Set up the FM-1
-1. Player: Settings, output mode "MIDI cable"; per synth part "External": channel 1 to 16, or external only.
+1. Player: SETTINGS, OUTPUT, "MIDI". Then page FM-1, LINK: channels, firmware 15 or 16, and FM PART PLAYS IT. Page MIDI has the channels of the other parts.
 2. FM-1: press GLO. Page 1: knob 1 = Note Channel, knob 2 = Effect Channel. Page 2: knob 2 = Globe Save. (Manual, "GLO".)
 3. Give the player's part the FM-1's note channel. Keep that channel different from the Effect Channel.
 
-What is known about its MIDI input:
+All it understands, with the controller numbers and their sources: [FM1-FACTS.md](FM1-FACTS.md). In short:
 
 | Topic | Finding | Source |
 |---|---|---|
@@ -62,16 +62,17 @@ What is known about its MIDI input:
 | Type A | not in the manual; a user tried both and only Type A worked; the reviewer says the same | [Elektronauts p. 7](https://www.elektronauts.com/t/m-vave-fm-1/252170?page=7), [review](https://synthanatomy.com/2026/07/m-vave-fm-1-review-low-budget-pocket-fm-ynthesizer-with-iconic-sounds.html) |
 | Channel | note and effect channel 1 to 16 in GLO; factory setting said to be "all" for notes and 2 for effects | manual; [CC table posted by a user](https://www.elektronauts.com/uploads/short-url/o7Nia8uVqLoYuZpjD9Sw9MIc4kE.pdf) |
 | Notes | note on/off with velocity (velocity since firmware 15), 12 voices; firmware 16: 20 voices, 8 parts, each with its own channel, so several parts of the player can use it at once | manual; [firmware 15 and 16](https://synthanatomy.com/2026/10/m-vave-fm-1-a-budget-friendly-dx-7-style-desktop-fm-polysynth.html) |
-| Clock | **not in the manual.** The CC table lists F8 (follows the tempo), FA (start from step 0), FB (same as start, no resume), FC (stop) | CC table |
-| CC | the manual only says "various parameter control". The table: CC 1, CC 64, and CC 0 to 23 on the effect channel. Firmware 16: CC 7, CC 11, CC 70 to 93 | CC table; firmware article |
+| Clock | not in the manual, but in the maker's MIDI list: F8 (follows the tempo), FA (start from step 0), FB (same as start, no resume), FC (stop). SYNC must be switched on in ARP and SEQ | [MIDI list](FM1-FACTS.md) |
+| Controllers | CC 1, CC 64 and the effects: CC 0 to 23 up to firmware 15, CC 70 to 93 from firmware 16, which adds CC 7 and CC 11 | [MIDI list, release notes](FM1-FACTS.md) |
 
-Not documented: whether clock works in every firmware version, whether a menu switch is needed for it, a reaction to CC 123 "all notes off", and whether the input is isolated. The player therefore never relies on CC 123 alone: it also sends every note off.
+Not documented: whether clock works in firmware before 15, and a reaction to CC 123 "all notes off". The player therefore never relies on CC 123 alone: it also sends every note off.
 
 Because Continue starts the FM-1's sequencer from step 0, the player always starts it on a bar line, so 16-step patterns stay in time.
 
 ## How it works
 - Biphase-mark code, 8182 bit/s, 11 cells per byte: 744 bytes per second, 1.34 ms per byte. Idle is a constant 8 kHz tone. Only the time between level changes counts, so polarity and volume do not matter.
 - Measured in the simulation: a note arrives after 4.5 to 9.1 ms (5 ms on average), chords add 2.7 ms per note. Clocks come 1.8 ms late with 0.07 ms jitter; the first clock after a start is up to 4.5 ms late. The MIDI wire itself adds 0.3 ms per byte.
+- Controllers, voice number, pitch bend and single voice parameters wait until no note is due, at most 80 a second, newest value first. In the simulation 30 settings at once arrive in 0.4 s, and with two faders in motion notes come 5.9 ms late on average, 10 ms at worst. All but the voice number are sent twice.
 - Only complete messages are passed on. After a line error the rest of the message is dropped, and every note off is sent a second time, about 40 to 90 ms later when the line is free.
 - If the signal is gone for 20 ms (cable out, player closed, other output mode), the bridge releases all sounding notes and sends Stop. When the signal returns, the synth starts again at the next bar line.
 - Two private bytes on the line, never passed on: 0xFD just before every bar line, 0xF9 once a beat while the sequencer stands still. With them the bridge adds clocks that a crackle swallowed, repeats a lost Start or Stop, and starts a synth that was plugged in late. So the synth is back in step at the next bar line.

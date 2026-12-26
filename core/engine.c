@@ -126,6 +126,7 @@ void eng_do(int op, int a, int b, f32 f) {
   case C_PANIC: panic(); break;
   case C_REC: R.want = b == 2 ? !R.want : b != 0; break;
   case C_XY: xy(a, f, b * 0.001f); break;
+  case C_EXT: midi_ext(a, b & 0xF0, b >> 8 & 0x3FFF, b >> 22 & 127); break;
   case C_MIDI: if (a >= 0 && a < NPART) midi_route(a, b); break;
   }
 }

@@ -33,7 +33,7 @@ The D-pad belongs to deck A, the A B X Y buttons to deck B.
 | DJ | **DECKS** platters (SCR = scratch), pitch, waveforms, **MIXER** faders, three-band EQ, filter, CUE preview, RECORD, **LOOPS** hot cues, loops, beat jump, rolls, **TRICKS** key lock, key shift, slip, reverse, brake, who leads the tempo, **FX** two effect units with an XY pad; MORE shows the other eight of 16 effects, **MUSIC** files, auto DJ |
 | Play | **KEYS** and **XY** play the synths, **SOUND** shapes them, **DRUMS** 16 drum pads, **SAMPLE** 8 banks of 16 sampler pads, **SEQ** step sequencer for all parts, **PUNCH** effects to hold |
 | More | **VISUAL** picture for the top screen, **APPS**, **POWER** |
-| Settings | **OUTPUT** what the headphone socket carries, **SETUP**, **GRID** repair a wrong beat grid, **CLOCK** tempo without a deck, **MIDI** channels, **HELP** |
+| Settings | **OUTPUT** what the headphone socket carries, **SETUP**, **GRID** repair a wrong beat grid, **CLOCK** tempo without a deck, **MIDI** channels, **FM-1** controls for the M-VAVE FM-1, **HELP** |
 
 - The sampler can take beats from a deck, the microphone, or the whole mix, and cut a take into parts.
 - **PANIC** on the OUTPUT page ends every synth note, pad and effect that hangs, stops the sequencer and sets EQ and filters to the middle. The decks play on.
@@ -81,6 +81,22 @@ The console has one stereo socket. On its plug the tip is the left channel, the 
 - An ordinary Y adapter with two stereo sockets does not separate left from right.
 - Sync pulse and MIDI need volume: start at half or more, and turn it up if the other device misses beats.
 - Pocket Operators and Volcas expect 2 pulses per beat. On the EP-133, set the sync rate to match.
+
+## Play an M-VAVE FM-1
+Needs the [dongle](../bridge/esp32c3/README.md) (or the [Pico bridge](../bridge/README.md)). Checked in a simulation, not on a real FM-1 yet.
+1. Dongle on the headphone socket, volume at half or more, OUTPUT on **MIDI**.
+2. **FM-1** page, **LINK**: set the same channels as on the synth (GLO page 1; factory: effects on 2), choose firmware 15 or 16, tap **FM PART PLAYS IT**. KEYS, the arpeggiator and the FM track of SEQ now play the synth.
+3. To follow the tempo, switch SYNC on at the FM-1: ARP page 2, knob 4, and SEQ page 3, knob 2.
+
+| On the page | Does |
+|---|---|
+| BANK, -, + | choose one of the 128 voices, A01 to D32 |
+| PLAY | pitch bend (springs back), mod wheel, volume and expression (firmware 16), pedal |
+| TONE | algorithm, feedback and LFO speed of the voice; RELOAD brings the stored one back |
+| FILTER to PHASER | the six effects, on or off with three settings each; SEND sends all of them |
+| SILENCE | ends notes that hang |
+
+The synth cannot answer, so the page shows what was sent last. If the effects do not react, the firmware setting in LINK is the first thing to change.
 
 ## Prepare music
 MP3 and WAV files work directly; the console finds tempo, beats and key while loading. It is faster to do this on the PC, and other formats (FLAC, M4A, OGG and more) work only this way:

@@ -26,7 +26,7 @@ T = [
     ('punch', cc('test_punch.exe', 'tests/test_punch.c', 'core/punch.c', 'core/listen.c', M)),
     ('engine', cc('test_engine.exe', 'tests/test_engine.c', 'core/engine.c', 'core/punch.c', 'core/listen.c', 'core/autodj.c', 'core/app.c', M)),
     ('ui', cc('ui_sheet.exe', 'tests/ui_sheet.c', *UI, M, args=['build/ui_test', '200000'])),
-    ('user, first ten minutes', cc('test_user.exe', 'tests/test_user.c', 'platform/host/hal_host.c', *sorted([*CORE, 'core/engine.c']), '-Wno-double-promotion', '-Wno-unused-function')),
+    ('user, first ten minutes', cc('test_user.exe', 'tests/test_user.c', 'platform/host/hal_host.c', 'bridge/decode.c', *sorted([*CORE, 'core/engine.c']), '-Wno-double-promotion', '-Wno-unused-function')),
     ('djprep', run(PY, 'tools/djprep.py', '--selftest')),
     ('fat images', run(PY, 'tests/mkfat.py', 'build/fat')),
     ('fat', lambda: cc('test_fat.exe', 'tests/test_fat.c', 'platform/bare/arm9/fat.c', args=fat())),

@@ -2,7 +2,7 @@
 #include "ui_int.h"
 #define CFG_PATH "sdmc:/3ds/dj3/ui.cfg"
 #define DEAD 0xFFFFFFFFu                       // a touch that belongs to nothing any more
-static cfg_t cfg = { 0x55493333u, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, { 0 }, 0, 1, 0, { 0 } };
+static cfg_t cfg = { 0x55493333u, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, { 0 }, 0, 1, 0, { 0 }, 1, 2, 0, 0, 0, { { 0, 107, 0 }, { 1, 50, 30 }, { 40, 50, 30 }, { 30, 50, 60 }, { 30, 50, 50 }, { 30, 50, 50 } }, { 0, 0, 35 }, { 100, 127 } };
 ui_t U = { .g = &cfg };
 typedef struct { u32 key, h[190]; const u16 *px; int used; } cache_t; // what is on each of the two frame buffers
 static cache_t cache[2], *cc = cache; static int last_c;
@@ -32,9 +32,9 @@ f32 pget(int ch, int p) { for (int i = 0; i < 8; i++) if (echo[i].ttl && echo[i]
 void pset(int ch, int p, f32 v) { int k = 0; for (int i = 0; i < 8; i++) { if (echo[i].ttl && echo[i].ch == ch && echo[i].p == p) { k = i; break; } if (echo[i].ttl < echo[k].ttl) k = i; } echo[k].ch = ch; echo[k].p = p; echo[k].v = v; echo[k].ttl = 8; eng_cmd(C_PARAM, ch, p, v); }
 
 // ---- pages
-static void (*const page_fn[PG_COUNT])(void) = { home_page, decks_page, mixer_page, loops_page, tricks_page, fx_page, music_page, keys_page, xy_page, sound_page, drums_page, sample_page, seq_page, punch_page, vis_page, apps_page, out_page, prefs_page, grid_page, clock_page, midi_page, help_page, power_page, chop_page };
-static const char *const page_name[PG_COUNT] = { "", "DECKS", "MIXER", "LOOPS", "TRICKS", "FX", "MUSIC", "KEYS", "XY", "SOUND", "DRUMS", "SAMPLE", "SEQ", "PUNCH", "VISUAL", "APPS", "OUTPUT", "SETUP", "GRID", "CLOCK", "MIDI", "HELP", "POWER", "CHOP" };
-static const u8 nav_dj[] = { PG_DECKS, PG_MIXER, PG_LOOPS, PG_TRICKS, PG_FX, PG_MUSIC }, nav_play[] = { PG_KEYS, PG_XY, PG_SOUND, PG_DRUMS, PG_SAMPLE, PG_SEQ, PG_PUNCH }, nav_set[] = { PG_OUT, PG_PREFS, PG_GRID, PG_CLOCK, PG_MIDI, PG_HELP }, nav_misc[] = { PG_DECKS, PG_MIXER, PG_DRUMS, PG_VIS, PG_APPS, PG_POWER };
+static void (*const page_fn[PG_COUNT])(void) = { home_page, decks_page, mixer_page, loops_page, tricks_page, fx_page, music_page, keys_page, xy_page, sound_page, drums_page, sample_page, seq_page, punch_page, vis_page, apps_page, out_page, prefs_page, grid_page, clock_page, midi_page, help_page, power_page, chop_page, fm1_page };
+static const char *const page_name[PG_COUNT] = { "", "DECKS", "MIXER", "LOOPS", "TRICKS", "FX", "MUSIC", "KEYS", "XY", "SOUND", "DRUMS", "SAMPLE", "SEQ", "PUNCH", "VISUAL", "APPS", "OUTPUT", "SETUP", "GRID", "CLOCK", "MIDI", "HELP", "POWER", "CHOP", "FM-1" };
+static const u8 nav_dj[] = { PG_DECKS, PG_MIXER, PG_LOOPS, PG_TRICKS, PG_FX, PG_MUSIC }, nav_play[] = { PG_KEYS, PG_XY, PG_SOUND, PG_DRUMS, PG_SAMPLE, PG_SEQ, PG_PUNCH }, nav_set[] = { PG_OUT, PG_PREFS, PG_GRID, PG_CLOCK, PG_MIDI, PG_FM1, PG_HELP }, nav_misc[] = { PG_DECKS, PG_MIXER, PG_DRUMS, PG_VIS, PG_APPS, PG_POWER };
 static void let_go(void) { rel_fire(0); if (U.act) U.act = DEAD; }
 void go(int p) { let_go(); if (p == PG_HOME && U.page != PG_HOME) U.back = U.page; if (U.page == PG_CHOP && p != PG_CHOP) eng_cmd(C_AUDITION, 0, 0, 0); U.page = p; U.modal = NULL; }
 void open_modal(void (*fn)(void)) { let_go(); U.modal = fn; mgen++; }
@@ -45,7 +45,7 @@ static void header(void) { // 14 px status line: both decks, or a message
     if (fresh(x, 12, 158, 1, hi(3, (u32)lv))) { g_rect(U.s, x, 12, 158, 1, BG); g_rect(U.s, x, 12, lv, 1, DCOL(d)); }
     if (fresh(x, 0, 158, 12, hs(hs(hi(3, v->playing + 2u * v->loaded), v->loaded ? t->title : ""), b))) { g_rect(U.s, x, 0, 158, 12, BG); g_rect(U.s, x, 1, 11, 10, v->loaded ? DCOL(d) : PAN2); g_text(U.s, x + 3, 2, d ? "B" : "A", BG, 1); int w = g_textw(b, 1); if (v->playing) ic(IC_PLAY, x + 151 - w - 7, 6, DCOL(d), BG); g_text(U.s, x + 153 - w, 2, b, TXT, 1); tfit(x + 16, 2, 153 - 30 - w, v->loaded ? t->title : "no track", v->loaded ? TXT : SOFT, 0); } } }
 static void nav(void) {
-  const u8 *l = U.page <= PG_MUSIC ? nav_dj : U.page <= PG_PUNCH || U.page == PG_CHOP ? nav_play : U.page >= PG_OUT && U.page <= PG_HELP ? nav_set : nav_misc; int n = l == nav_play ? 7 : 6, w = 276 / n;
+  const u8 *l = U.page <= PG_MUSIC ? nav_dj : U.page <= PG_PUNCH || U.page == PG_CHOP ? nav_play : (U.page >= PG_OUT && U.page <= PG_HELP) || U.page == PG_FM1 ? nav_set : nav_misc; int n = l == nav_play || l == nav_set ? 7 : 6, w = 276 / n;
   if (btni(1, 212, 42, 28, IC_HOME, NULL, WHT, 0) & EV_TAP) go(PG_HOME);
   for (int i = 0; i < n; i++) if (btn(45 + i * w, 212, w - 1, 28, page_name[l[i]], NULL, WHT, U.page == l[i] || (U.page == PG_CHOP && l[i] == PG_SAMPLE) ? ON : 0) & EV_TAP) { go(l[i]); return; } }
 static void frame(void) { U.wi = 0; U.seen = false;
@@ -119,8 +119,10 @@ void ui_input(const input_t *in) { static u32 prev; static u64 rep; static int l
   if (cfg_at && U.us >= cfg_at) { cfg_at = 0; hal_mkdir("sdmc:/3ds"); hal_mkdir("sdmc:/3ds/dj3"); int fd = hal_open(CFG_PATH, 1); if (fd >= 0) { hal_write(fd, 0, &cfg, sizeof cfg); hal_close(fd); } } }
 void ui_draw(surf_t *s) { cc = NULL; for (int i = 0; i < 2; i++) if (cache[i].px == s->px) { cc = &cache[i]; last_c = i; } if (!cc) { last_c ^= 1; cc = &cache[last_c]; cc->px = s->px; cc->key = DEAD; }
   U.draw = true; U.s = s; U.npx = U.nw = 0; frame(); for (int i = U.wi; i < cc->used; i++) cc->h[i] = 0; cc->used = U.wi < 190 ? U.wi : 190; U.draw = false; }
-void ui_init(void) { cfg_t c; int fd = hal_open(CFG_PATH, 0); if (fd >= 0) { if (hal_read(fd, 0, &c, sizeof c) == (i32)sizeof c && c.magic == cfg.magic) { cfg = c; if (cfg.outmode >= OUT_COUNT) cfg.outmode = 0; if (cfg.range > 3) cfg.range = 0; if (cfg.vauto > 3) cfg.vauto = 0; cfg.tilt &= 3; cfg.curve = cfg.curve >= 0 && cfg.curve <= 1 ? cfg.curve : 0; cfg.depth = cfg.depth >= 0 && cfg.depth <= 1 ? cfg.depth : 1;
-      u8 *b[] = { &cfg.quant, &cfg.keylock, &cfg.jump, &cfg.jog, &cfg.shuffle, &cfg.favonly, &cfg.vel }; for (int i = 0; i < 7; i++) *b[i] = *b[i] != 0; cfg.latch = 0; if (cfg.viz < 0 || cfg.viz >= viz_total()) cfg.viz = 0; for (int i = 0; i < 4; i++) { int c = cfg.midi[i] & 31; cfg.midi[i] = c && c <= 16 ? cfg.midi[i] & 63 : 0; } } hal_close(fd); }
+void ui_init(void) { cfg_t c = cfg; int fd = hal_open(CFG_PATH, 0); if (fd >= 0) { if (hal_read(fd, 0, &c, sizeof c) >= (i32)offsetof(cfg_t, fm_ch) && c.magic == cfg.magic) { cfg = c; if (cfg.outmode >= OUT_COUNT) cfg.outmode = 0; if (cfg.range > 3) cfg.range = 0; if (cfg.vauto > 3) cfg.vauto = 0; cfg.tilt &= 3; cfg.curve = cfg.curve >= 0 && cfg.curve <= 1 ? cfg.curve : 0; cfg.depth = cfg.depth >= 0 && cfg.depth <= 1 ? cfg.depth : 1;
+      u8 *b[] = { &cfg.quant, &cfg.keylock, &cfg.jump, &cfg.jog, &cfg.shuffle, &cfg.favonly, &cfg.vel }; for (int i = 0; i < 7; i++) *b[i] = *b[i] != 0; cfg.latch = 0; if (cfg.viz < 0 || cfg.viz >= viz_total()) cfg.viz = 0; for (int i = 0; i < 4; i++) { int c = cfg.midi[i] & 31; cfg.midi[i] = c && c <= 16 ? cfg.midi[i] & 63 : 0; }
+      if (cfg.fm_ch < 1 || cfg.fm_ch > 16) cfg.fm_ch = 1; if (cfg.fm_fx < 1 || cfg.fm_fx > 16) cfg.fm_fx = 2; cfg.fm_old = cfg.fm_old != 0; cfg.fm_prog &= 127; cfg.fm_on &= 63; for (int i = 0; i < 18; i++) if (cfg.fm_val[i / 3][i % 3] > fm_max(i / 3, i % 3)) cfg.fm_val[i / 3][i % 3] = 0;
+      if (cfg.fm_tone[0] > 31) cfg.fm_tone[0] = 0; if (cfg.fm_tone[1] > 7) cfg.fm_tone[1] = 0; if (cfg.fm_tone[2] > 99) cfg.fm_tone[2] = 0; cfg.fm_play[0] &= 127; cfg.fm_play[1] &= 127; } hal_close(fd); }
   cache[0].px = cache[1].px = NULL; U.back = PG_DECKS; ui_dj_init(); ui_list_init(); ui_apps_init(); }
 void ui_exit(void) { want_exit = true; }
 bool ui_wants_exit(void) { return want_exit; }

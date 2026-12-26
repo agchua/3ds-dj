@@ -41,7 +41,7 @@ extern "C" {
 #define MIDI_CHAR    "7772e5db-3868-4112-a1a9-f2669d106bf3"
 
 // types first: the Arduino IDE puts its own prototypes in front of the first function
-struct dongle_msg_t { uint16_t t; uint8_t n, b[3]; };   // one MIDI message, time in ms
+struct dongle_msg_t { uint16_t t; uint8_t n, b[7]; };   // one MIDI message, time in ms. 7 bytes: a voice parameter, F0 43 10 pp qq vv F7
 struct led_in { bool signal, carrier, bt, linked; uint32_t sinceNote, sinceToggle; };
 
 static adc_continuous_handle_t adc;
@@ -57,6 +57,7 @@ static BLERemoteCharacteristic *synthChar;       // the synth's MIDI characteris
 static BLECharacteristic *ownChar;               // ours, for a phone or computer that connects to us
 static BLEServer *server;
 static uint32_t btHeld[16][4], btSent[16][4];    // on the Bluetooth side: notes sounding, notes that were ever switched on
+static uint16_t btPedal, btBent;                 // channels with the pedal down or the pitch bent there
 static volatile bool btDirty;                    // something got lost on the air: send a note off for everything that should be silent
 static volatile uint32_t phoneAt;                // when a phone connected, 0 = nothing to do
 
@@ -72,7 +73,7 @@ static void midiByte(uint8_t b) {
   Serial1.write(b);
   uint16_t now = (uint16_t)millis();
   if (b >= 0xF8) { dongle_msg_t r = { now, 1, { b, 0, 0 } }; btQueue(r); return; } // may stand in the middle of another message
-  if (b & 0x80) { m.n = 0; need = (b & 0xE0) == 0xC0 || b == 0xF1 || b == 0xF3 ? 2 : 3; } // the decoder always sends the status byte
+  if (b & 0x80 && b != 0xF7) { m.n = 0; need = b == 0xF0 ? 7 : (b & 0xE0) == 0xC0 || b == 0xF1 || b == 0xF3 ? 2 : 3; } // the decoder always sends the status byte
   else if (!m.n) return;
   m.b[m.n++] = b;
   if (m.n == need) { m.t = now; btQueue(m); m.n = 0; }
@@ -128,14 +129,20 @@ static bool btPacket(uint8_t *p, int n) {
 }
 // Packet: header (time bits 12-7), then for every message: time bits 6-0, status, data. 20 bytes fit every connection.
 static void btSend(uint32_t wait) {
+  static dongle_msg_t kept; static bool has;      // a voice parameter gets a packet of its own; it waits here while the packet before it goes out
   dongle_msg_t m; uint8_t p[20]; int n = 0; uint16_t last = 0;
-  while (n + 4 <= (int)sizeof p && xQueueReceive(outQ, &m, wait) == pdTRUE) {
+  while (n + 4 <= (int)sizeof p) {
+    if (has) { m = kept; has = false; } else if (xQueueReceive(outQ, &m, wait) != pdTRUE) break;
+    if (m.n > 3 && n) { kept = m; has = true; break; }
     wait = 0; uint16_t now = (uint16_t)millis(), t = m.t;
     if ((uint16_t)(now - t) > 100) { if (droppable(m)) continue; t = now; }  // the radio was blocked: no late notes, but every note off
     if (n && (int16_t)(t - last) < 0) t = last;                              // times in a packet never go backwards
     uint8_t c = m.b[0] & 15, k = m.b[0] >> 4; uint32_t bit = 1u << (m.b[1] & 31);
     if (k == 9 && m.b[2]) { btHeld[c][m.b[1] >> 5] |= bit; btSent[c][m.b[1] >> 5] |= bit; } else if (k == 9 || k == 8) btHeld[c][m.b[1] >> 5] &= ~bit;
+    if (k == 11 && m.b[1] == 64) btPedal = m.b[2] ? btPedal | 1u << c : btPedal & ~(1u << c);
+    if (k == 14) btBent = m.b[1] || m.b[2] != 64 ? btBent | 1u << c : btBent & ~(1u << c);
     if (!n) p[n++] = 0x80 | (t >> 7 & 0x3F);
+    if (m.n > 3) { uint8_t lo = 0x80 | (t & 0x7F); p[n++] = lo; for (int i = 0; i < m.n - 1; i++) p[n++] = m.b[i]; p[n++] = lo; p[n++] = 0xF7; break; } // the end byte has its own time
     p[n++] = 0x80 | (t & 0x7F); for (int i = 0; i < m.n; i++) p[n++] = m.b[i];
     last = t;
   }
@@ -151,11 +158,20 @@ static bool btOffs(const uint32_t set[16][4]) {  // a note off for every note in
   }
   return !n || btPacket(p, n);
 }
-static void btSilence() { for (int i = 0; i < 4 && !btOffs(btHeld); i++) {} memset(btHeld, 0, sizeof btHeld); }  // before Bluetooth goes off: no note may keep sounding
+static void btRest(uint16_t pedal, uint16_t bent) {   // pedal up and pitch to the middle on these channels
+  for (int c = 0; c < 16; c++) {
+    uint8_t p[9]; int n = 0; uint16_t now = (uint16_t)millis(); uint8_t lo = 0x80 | (now & 0x7F); p[n++] = 0x80 | (now >> 7 & 0x3F);
+    if (pedal >> c & 1) { p[n++] = lo; p[n++] = 0xB0 | c; p[n++] = 64; p[n++] = 0; }
+    if (bent >> c & 1) { p[n++] = lo; p[n++] = 0xE0 | c; p[n++] = 0; p[n++] = 64; }
+    if (n > 1 && btPacket(p, n)) { btPedal &= ~(pedal & 1u << c); btBent &= ~(bent & 1u << c); }
+  }
+}
+static void btSilence() { btRest(btPedal, btBent); for (int i = 0; i < 4 && !btOffs(btHeld); i++) {} memset(btHeld, 0, sizeof btHeld); }  // before Bluetooth goes off: no note may keep sounding
 static void btRepair() {                         // after a lost link or a full queue. rx.held = what the console holds right now
   static uint32_t keep[16][4], set[16][4];
   btDirty = false;
   for (int c = 0; c < 16; c++) for (int w = 0; w < 4; w++) { keep[c][w] = rx.held[c][w]; set[c][w] = btSent[c][w] & ~keep[c][w]; }
+  btRest(btPedal & ~rx.pedal, btBent & ~rx.bent);
   if (!btOffs(set)) return;                      // did not get through: btDirty is set again
   for (int c = 0; c < 16; c++) for (int w = 0; w < 4; w++) { btHeld[c][w] &= keep[c][w]; btSent[c][w] &= keep[c][w]; }
 }

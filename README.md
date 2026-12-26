@@ -1,7 +1,7 @@
 # DJ3
 DJ player, mixer, synth, sampler, sequencer and light show for the Nintendo 3DS. Software only, written from scratch in C without the usual homebrew libraries.
 
-**State: tested on a PC, in a browser build and in an emulator. It has not run on a real console yet.** Speed on an Old 3DS is estimated, not measured.
+**State: an earlier version runs on a real Old 3DS. The current one was tested on a PC, in a browser build and in an emulator.** The MIDI bridges have not run on real hardware yet.
 
 ## Try it without a console
 `python tools/build_page.py` makes `out/player.html` (the whole player with both screens) and `out/viewer.html` (all visuals). After it, `python tools/build_guide.py` makes `out/guide.html`, the animated user guide; `node tests/guide.mjs` checks its lessons.
@@ -17,7 +17,7 @@ Needs a console with custom firmware and the Homebrew Launcher.
 `out/dj3.firm` replaces the console's system until you switch off. Copy it to `sdmc:/luma/payloads/` and hold START while switching on. It only uses the SD card; the build refuses to finish if the code touches the internal memory's controller. **Back up the SD card first, and never install this file to the internal memory.** It cannot start Nintendo games itself: leaving it restarts into the normal system.
 
 ## External synths
-OUTPUT page: stereo, headphone cue, clock pulses (Volca, Pocket Operator, EP-133), or MIDI over the headphone cable. MIDI needs the small bridge: [ESP32-C3 dongle](bridge/esp32c3/README.md) with a printable case, or a [Raspberry Pi Pico](bridge/README.md).
+OUTPUT page: stereo, headphone cue, clock pulses (Volca, Pocket Operator, EP-133), or MIDI over the headphone cable. The FM-1 page controls voices, effects and tone of an M-VAVE FM-1. MIDI needs the small bridge: [ESP32-C3 dongle](bridge/esp32c3/README.md) with a printable case and a mixer that puts the player and an FM-1 on one headphone, or a [Raspberry Pi Pico](bridge/README.md).
 
 ## Layout
 | Folder | What |

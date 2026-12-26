@@ -1,0 +1,35 @@
+#! -t 27
+# mode MIDI: two tracks, the pattern, and faders of the FM-1 page in motion, all of it sent to the outside synth
+3.0 touch 80 220 150
+4.0 touch 60 10 150
+5.0 touch 100 55 150
+5.4 touch 286 36 150
+6.0 touch 100 111 150
+6.4 touch 286 84 150
+8.0 touch 67 226 150
+8.5 touch 25 188 150
+9.0 touch 295 188 150
+9.5 press START 100
+10.0 touch 278 70 150
+10.5 touch 230 30 100
+11.0 press START 100
+11.4 touch 199 155 100
+11.8 touch 150 138 100
+12.2 touch 262 226 100
+12.6 touch 290 34 100
+13.0 touch 250 114 100
+13.4 touch 290 34 100
+13.8 shot fm1
+14.0 load -
+16.0 load tracks, pattern and MIDI
+16.2 touch 100 70 100
+16.5 touch 35 130 100
+17.0 drag 300 150 100 150 1200
+18.3 drag 100 150 300 150 1200
+19.6 touch 35 190 100
+20.0 touch 20 70 100
+20.4 drag 100 105 300 105 1500
+22.2 drag 84 135 300 135 1500
+24.0 load with faders in motion
+24.4 touch 230 34 100
+25.0 shot end

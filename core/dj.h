@@ -119,7 +119,8 @@ enum { // op: a, b, f meanings
   C_BANK /*a 0..7: the bank that eng_view shows*/, C_KIT /*a bank, b kit of kits.h: made in the background; f 1 = only pads without an own sound*/, C_RECALL /*a pad, b beats up to the last bar line, 0 = the last f seconds: what the master has just played*/,
   C_CHOP /*a index 0..63, b frame from the start of the pad: a cut, sent before C_CHOP_GO*/, C_CHOP_GO /*a source pad, b = number of cuts | first pad<<8*/, C_AUDITION /*a pad, b first frame, f frames, 0 = stop*/, C_PAD_UNDO /*swaps with the pads before the last change*/,
   // sequencer, second part
-  C_REPEAT /*b 0 off, 1..8 = 1/4 1/8 1/8T 1/16 1/16T 1/32 1/32T 1/64: held drums and pads*/, C_LOOSE /*f 0 = exactly on the grid .. 1 = as it was played*/, C_SEQ_UNDO /*b 0 swap with the state before the last change, 1 remember the state now*/, C_SEQ_RECALL /*writes the notes just played into the patterns*/, C_CLICK /*b 0 1 2 toggle: metronome, not recorded*/, C_COUNT
+  C_REPEAT /*b 0 off, 1..8 = 1/4 1/8 1/8T 1/16 1/16T 1/32 1/32T 1/64: held drums and pads*/, C_LOOSE /*f 0 = exactly on the grid .. 1 = as it was played*/, C_SEQ_UNDO /*b 0 swap with the state before the last change, 1 remember the state now*/, C_SEQ_RECALL /*writes the notes just played into the patterns*/, C_CLICK /*b 0 1 2 toggle: metronome, not recorded*/,
+  C_EXT /*outside synth in mode OUT_MIDI: a MIDI channel 1..16, b = kind | d1<<8 | d2<<22, see midi_ext*/, C_COUNT
 };
 enum { CHAIN_ON /*b 0 1 2 toggle*/, CHAIN_ADD /*the patterns of all parts as they are now; b bars, 0 = as long as they are*/, CHAIN_DEL /*b entry*/, CHAIN_CLEAR, CHAIN_BARS /*b entry | bars<<8*/, CHAIN_JUMP /*b entry, at the next bar*/ };
 enum { PU_LOOP16 = 1, PU_LOOP12, PU_LOOP32, PU_LOOP64, PU_UNISON, PU_UNILOW, PU_OCTUP, PU_OCTDOWN, PU_STUT4, PU_STUT3, PU_SCRATCH, PU_SCRFAST, PU_SIX /*6/8, in seq.c*/, PU_RETRIG /*in seq.c*/, PU_REVERSE, PU_CLEAR };
@@ -197,6 +198,7 @@ void syn_lock(int part, f32 cutoff /*0..1 instead of the knob, below 0 = the kno
 void midi_init(void); void midi_route(int part, int b /*as C_MIDI*/); bool midi_local(int part);   // false = do not play the internal voice
 void midi_note(int part, int note, f32 vel, int offset);              // called wherever syn_note is called (vel 0 = off)
 void midi_run(double beat0, double beats_per_frame, int n, bool running); // clock 24 per beat, start, stop, continue
+void midi_ext(int ch, int kind, int d1, int d2);                      // 0xB0 controller d1 = d2, 0xC0 voice d1, 0xE0 bend d1 = 0..16383, 0xF0 DX7 voice parameter d1 = d2
 void midi_panic(void); void midi_render(i16 *lr, int n);              // mode OUT_MIDI only: overwrites the right channel
 
 // ------------------------------------------------------------------ drawing. The surface IS the 3DS frame buffer: RGB565, column major, bottom up.

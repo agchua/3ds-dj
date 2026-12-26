@@ -1,10 +1,12 @@
-# 3DS to MIDI dongle with an ESP32-C3 SuperMini
-A small box in the headphone line. The console's 3.5 mm cable goes in; music (mono), MIDI for the M-VAVE FM-1 and Bluetooth MIDI come out. The player must be in the output mode "MIDI" (page OUTPUT): music on the left channel, MIDI as a data signal on the right one (how that works: [../README.md](../README.md)).
+# 3DS to MIDI dongle and mixer with an ESP32-C3 SuperMini
+A small box in the headphone line. The console's 3.5 mm cable and the audio of the M-VAVE FM-1 go in; both together on one headphone socket, MIDI for the FM-1 and Bluetooth MIDI come out. The player must be in the output mode "MIDI" (page OUTPUT): music on the left channel, MIDI as a data signal on the right one (how that works: [../README.md](../README.md)).
 
 **State: not tried on hardware, and the sketch has not been compiled for the ESP32.** No ESP32 compiler is installed on the PC it was written on. What was checked, and what was not, is at the end.
 
 ```
-            left  ---------------------------+--> AUDIO out: tip and ring (both ears)
+            left  --+--[47]--> AUDIO tip  <--[47]-- tip  \
+                    +--[47]--> AUDIO ring <--[47]-- ring  > FM-1 IN (from the FM-1's audio output)
+                               all sleeves -------- ground
 3DS IN ---- right --[1k]--||100nF--+-- GPIO3 
             ground --+             +--[10k]-- 3.3       3.3 ---[33]--- ring  \
                      |             +--[10k]-- G       GPIO4 ---[10]--- tip    > MIDI out (TRS Type A) --> FM-1 MIDI IN
@@ -16,37 +18,41 @@ USB-C: power only
 | Qty | Part | Search words | Note |
 |---|---|---|---|
 | 1 | ESP32-C3 SuperMini, 22.5 x 18 mm, USB-C | `ESP32-C3 Super Mini` | without soldered pins if possible |
-| 3 | 3.5 mm stereo panel jack PJ-392, with nut | `PJ-392 3.5mm stereo jack panel mount` | 8 x 8 x 16 mm, 3 solder lugs, needs no circuit board ([listing with sizes](https://www.tinytronics.nl/en/cables-and-connectors/connectors/audio/audio-jack-3.5mm-female-mount-pj-392)). Not PJ-320A: that one has pins for a circuit board. |
+| 4 | 3.5 mm stereo panel jack PJ-392, with nut | `PJ-392 3.5mm stereo jack panel mount` | 8 x 8 x 16 mm, 3 solder lugs, needs no circuit board ([listing with sizes](https://www.tinytronics.nl/en/cables-and-connectors/connectors/audio/audio-jack-3.5mm-female-mount-pj-392)). Not PJ-320A: that one has pins for a circuit board. |
+| 4 | resistor 47 ohm, 1/4 W | `resistor 47 ohm 1/4W` | yellow violet black; the mixer |
 | 1 | resistor 1 k, 1/4 W | `resistor 1k 1/4W` | brown black red |
 | 2 | resistor 10 k, 1/4 W | `resistor 10k 1/4W` | brown black orange |
 | 1 | resistor 10 ohm, 1/4 W | `resistor 10 ohm 1/4W` | brown black black |
 | 1 | resistor 33 ohm, 1/2 W | `resistor 33 ohm 1/2W` | orange orange black; or two 68 ohm 1/4 W in parallel |
 | 1 | ceramic capacitor 100 nF | `104 ceramic capacitor 50V` | marked 104, either way round |
-| 2 | 3.5 mm stereo cable, plug to plug | `3.5mm aux cable male to male stereo` | console to dongle, dongle to FM-1; must have 3 contacts |
-| 2 | countersunk screw M2 x 10 | `M2x10 countersunk screw` | closes the printed case from below |
+| 3 | 3.5 mm stereo cable, plug to plug | `3.5mm aux cable male to male stereo` | console to dongle, FM-1 audio to dongle, dongle to FM-1 MIDI IN; must have 3 contacts |
+| 1 | countersunk screw M2 x 10 | `M2x10 countersunk screw` | closes the printed case from below |
 | 1 | USB-C cable and power bank or phone charger | | see "Power" |
 
-A resistor assortment covers all five values. The printed case is in `case/`. It has a light window for the blue LED only; the red power LED has no window and shows at most faintly through a light-coloured lid. Clones differ, so measure your board and jacks before printing.
+A resistor assortment covers all six values. The printed case is in `case/`. It has a light window for the blue LED only; the red power LED has no window and shows at most faintly through a light-coloured lid. Clones differ, so measure your board and jacks before printing.
 
 ## Wiring
 All four board pins that are used lie next to each other: **G, 3.3, 4, 3**. Go by the printed names, not by position. On a 3.5 mm plug: tip = left, ring = right, sleeve = ground. Find the lugs of a jack with a multimeter and a plugged-in cable before soldering.
 
 | From | Through | To |
 |---|---|---|
-| 3DS IN **tip** (left, music) | wire | AUDIO **tip** and AUDIO **ring** |
+| 3DS IN **tip** (left, music) | 47 ohm | AUDIO **tip** |
+| 3DS IN **tip** | another 47 ohm | AUDIO **ring** |
+| FM-1 IN **tip** | 47 ohm | AUDIO **tip** |
+| FM-1 IN **ring** | 47 ohm | AUDIO **ring** |
 | 3DS IN **ring** (right, data) | 1 k, then 100 nF in series | board pin **3** (GPIO3) |
 | board **3.3** | 10 k | board pin **3** |
 | board **G** | 10 k | board pin **3** |
 | board **3.3** | 33 ohm | MIDI **ring** (DIN pin 4) |
 | board pin **4** (GPIO4) | 10 ohm | MIDI **tip** (DIN pin 5) |
-| 3DS IN **sleeve**, AUDIO **sleeve**, MIDI **sleeve** | wire | board **G** |
+| 3DS IN **sleeve**, FM-1 IN **sleeve**, AUDIO **sleeve**, MIDI **sleeve** | wire | board **G** |
 
 - Nothing goes to **5V**. The blue LED (GPIO8) and the BOOT button (GPIO9) are already on the board.
 - The capacitor blocks DC, the two 10 k hold the input at half of 3.3 V, the 1 k limits the current.
 - The MIDI output works as a current loop: about 7 mA flow from 3.3 through the ring, the synth and the tip into GPIO4, where 5 mA are required. 33 and 10 ohm are the values for 3.3 V in the [MIDI electrical specification CA-033](https://midi.org/wp-content/uploads/wpforo/default_attachments/1709416667-ca33-MIDI-10-Electrical-Specification-Update.pdf).
 - GPIO2, 8 and 9 decide how the C3 starts. GPIO3 and GPIO4 have no such role. Leave GPIO2 free, and do not hold BOOT while plugging in the power unless you want to load a sketch.
 
-Before the first use, without power: no short between 3.3 and G (the meter must not show 0 ohm), no connection between AUDIO tip and board pin 3.
+Before the first use, without power: no short between 3.3 and G (the meter must not show 0 ohm), no connection between AUDIO tip and board pin 3, about 47 ohm from 3DS IN tip to AUDIO tip and to AUDIO ring, about 94 ohm between AUDIO tip and AUDIO ring (with nothing plugged in).
 
 ## Load the sketch (Arduino IDE 2)
 1. File > Preferences > Additional boards manager URLs: `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
@@ -57,15 +63,29 @@ Before the first use, without power: no short between 3.3 and G (the meter must 
 6. Serial Monitor: every 2 s a line such as `level 300  signal ok  messages 12  errors 0  ADC 83333/s  Bluetooth off`.
 
 ## Use
-1. 3DS to 3DS IN, speakers or headphones to AUDIO, MIDI to the FM-1's MIDI IN, USB-C to power. Volume of the console at least half.
-2. Player: page OUTPUT, choose "MIDI". Page MIDI: set a channel with + for each part (POLY, FM, ACID, DRUM); "OUTSIDE ONLY" silences the player's own voice.
+1. 3DS to 3DS IN, the FM-1's audio output to FM-1 IN, speakers or headphones to AUDIO, MIDI to the FM-1's MIDI IN, USB-C to power. Volume of the console at least half.
+2. Player: page OUTPUT, choose "MIDI". Page FM-1, LINK: channels, firmware, FM PART PLAYS IT. Page MIDI: channels of the other parts; "OUTSIDE ONLY" silences the player's own voice.
 3. FM-1: GLO button. Page 1: knob 1 = Note Channel (same as the part), knob 2 = Effect Channel (a different one). Page 2: knob 2 = Globe Save.
 
-Clock: the FM-1's manual does not list it. A user's table says it follows clock, start and stop. Notes work without it.
+4. Clock: switch SYNC on at the FM-1, ARP page 2 (knob 4) and SEQ page 3 (knob 2). What else it understands: [FM1-FACTS.md](../FM1-FACTS.md).
 
-**Never plug headphones straight into the console in this mode:** the right side carries the data as a loud buzz. Both ears of a headphone are in parallel on AUDIO, so use 32 ohm or more.
+### The mixer
+Four resistors, no chip and no power, so it works with the USB cable unplugged and adds no delay. Balance: the player with its MASTER fader (leave the console's slider up, the data needs it), the FM-1 with its own volume knob. The FM-1 stays stereo; the player is mono in this mode because the data uses the other side.
 
-**AUDIO needs a stereo plug (3 contacts).** A mono plug (2 contacts) connects ring and sleeve and so shorts the console's left output. Likewise use a stereo cable for MIDI, and plug it in at both ends before the dongle gets power: while a plug slides in, its tip can touch ground.
+| On AUDIO | Loss with both devices connected (calculated, `test/mixer.py`) |
+|---|---|
+| 16 ohm earphones | 14 dB |
+| 32 ohm headphones | 11 dB |
+| 64 ohm headphones | 9 dB |
+| speakers or mixer with line input | 6 dB |
+
+- That is clearly quieter than a direct connection. If it is too quiet on headphones, put any small headphone amplifier on AUDIO; use headphones of 32 ohm or more.
+- Run the FM-1 on its battery. If it and the dongle hang on the same charger, a ground loop can hum.
+- The FM-1's speaker goes silent while its audio output is plugged in.
+
+**Never plug headphones straight into the console in this mode:** the right side carries the data as a loud buzz. 
+
+**Use a stereo plug (3 contacts) on AUDIO.** A mono plug (2 contacts) silences one side of the FM-1; the resistors protect both devices. Use a stereo cable for MIDI, and plug it in at both ends before the dongle gets power: while a plug slides in, its tip can touch ground.
 
 ### LED (blue)
 | LED | Meaning |
@@ -101,7 +121,7 @@ The dongle needs its own supply. The 3DS has no USB or other power output, and n
 - 83333 samples are 5 per half bit. `front.c` finds the moment of each edge between two samples. It also measures the real sample rate against the crystal and corrects for it.
 
 ## Checked and not checked
-Run it again with `python bridge/esp32c3/test/run.py`. It compiles the sketch with a stand-in for the Arduino core on the PC and feeds it the real encoder (`core/midi.c`) through a simulated headphone output, capacitor and ADC. It also reports when `dongle/decode.c` or `decode.h` differs from the original in `bridge/`; then copy the file again.
+Run it again with `python bridge/esp32c3/test/run.py`. `python bridge/esp32c3/test/mixer.py` calculates the mixer. The first one compiles the sketch with a stand-in for the Arduino core on the PC and feeds it the real encoder (`core/midi.c`) through a simulated headphone output, capacitor and ADC. It also reports when `dongle/decode.c` or `decode.h` differs from the original in `bridge/`; then copy the file again.
 
 | Checked in the simulation | Result |
 |---|---|
@@ -110,8 +130,10 @@ Run it again with `python bridge/esp32c3/test/run.py`. It compiles the sketch wi
 | ADC really running at 76000 instead of 83333 per second | measured, signal decoded |
 | Console cable pulled out with a note sounding: silent, or 0.02 / 0.3 / 1.5 V of mains hum on the open cable; ADC stops | notes end, no false notes |
 | Bluetooth in normal use | cable and air identical, no malformed packet |
+| FM-1 controls: voice, effects, bend, pedal, voice parameters | the same on cable and air; pedal and bend go back to rest when the cable or the link is lost |
+| Mixer, every load and plug, 1.5 V from both devices | hottest resistor 48 mW, 3DS sees at least 23 ohm and FM-1 47 ohm even if AUDIO is shorted |
 | 2 s radio stall, radio buffers full for 1.5 s, note released while the link was lost, 60 note offs at once, switching off | no hanging note |
 
 - The calls were compared with the headers of Arduino core 3.3.13 (Bluetooth, serial port) and ESP-IDF 5.5 (ADC), read online as summaries. A type or include error can still show up in the first real compile.
-- **Not checked:** compiling and linking for the C3, program size, task and memory limits, the real Bluetooth stack, the C3's ADC noise with the radio on, the console's output voltage (not published), the FM-1.
+- **Not checked:** compiling and linking for the C3, program size, task and memory limits, the real Bluetooth stack, the C3's ADC noise with the radio on, the console's output voltage (not published), the loudness and noise of the mixer, the printed case, the FM-1.
 - First things to look at on the real board: `level` in the Serial Monitor (above 50 is comfortable), `errors` staying at 0 with Bluetooth on, `ADC` close to 83333.

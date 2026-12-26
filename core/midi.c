@@ -22,9 +22,12 @@
 #define REPEAT (SR / 25)       // a note off is repeated at least about this much later, so that one crackle in the plug cannot hit both
 #define BAR_MARK 0xFD
 #define STOPPED 0xF9
+#define CTLN 40                // waiting controller values
+#define CTL_GAP (SR / 80)      // at least this long from one controller message to the next: notes find the line free most of the time
 
 typedef struct { u32 t; u8 b[3]; } msg_t;
 typedef struct { u32 t; u8 b; } rt_t;
+typedef struct { u8 b[6], n, left; u32 at, ord; } ctl_t; // left: how often it still has to be sent, 0 = free
 enum { T_STOP, T_WAIT /*for the bar line*/, T_ARMED /*start byte is scheduled*/, T_RUN };
 
 static struct {
@@ -35,12 +38,13 @@ static struct {
   u32 again[3][16][4]; u16 again_ch[3];    // per MIDI channel: notes whose off is sent once more when the line is free. 2 = new, 1 = waiting, 0 = due
   msg_t q[QN]; u32 qr, qw;
   rt_t rt[RTN]; u32 rr, rw; u32 next_tick; bool has_next;
+  ctl_t ctl[CTLN]; u32 ctl_next, ctl_ord; u16 bent, pedal, wheel; // bent ...: MIDI channels that are not at rest
   int spp;                                 // song position to send, -1 none
   u32 quiet_until, again_next;
   // clock
   int tstate; bool started; double end, last_beat0; i32 tick; // tick = number of the next clock
   // byte sender
-  u8 cur[3], cur_n, cur_i, status, rs_left; bool cur_low; u32 bits; int nbits, sub, level, idle; i32 amp;
+  u8 cur[6], cur_n, cur_i, status, rs_left; bool cur_low; u32 bits; int nbits, sub, level, idle; i32 amp;
 } m;
 
 static const u8 drum_note[16] = { 36, 38, 42, 46, 39, 37, 45, 48, 50, 49, 51, 56, 75, 70, 54, 62 }; // General MIDI, for the drum part
@@ -104,8 +108,37 @@ void midi_note(int part, int note, f32 vel, int offset) {
   } else if (*h & k) { *h &= ~k; off(part, note, t); }
 }
 
+// Controllers, voice number, pitch bend and single voice parameters for the synth. The line is slow: only the newest value of each waits, and
+// it goes out when no note is due. All but the voice number are sent a second time a little later, in case a crackle swallows the first one.
+void midi_ext(int ch, int kind, int d1, int d2) {
+  if (ch < 1 || ch > 16 || !m.active) return;
+  int c = ch - 1; u8 b[6] = { (u8)(kind | c), (u8)(d1 & 127), (u8)(d2 & 127) }, n = 3; bool one = false;
+  switch (kind) {
+  case 0xB0: if (d1 == 1) m.wheel = (u16)((m.wheel & ~(1u << c)) | (u32)(d2 > 0) << c); else if (d1 == 64) m.pedal = (u16)((m.pedal & ~(1u << c)) | (u32)(d2 > 0) << c); break;
+  case 0xC0: n = 2; one = true; break;
+  case 0xE0: b[2] = (u8)(d1 >> 7 & 127); one = true; m.bent = (u16)((m.bent & ~(1u << c)) | (u32)(d1 != 8192) << c); break;
+  case 0xF0: if (d1 < 0 || d1 > 155) return; // DX7 voice parameter, F0 43 10 pp qq vv; the bridge adds the F7
+    b[0] = 0xF0; b[1] = 0x43; b[2] = 0x10; b[3] = (u8)(d1 >> 7); b[4] = (u8)(d1 & 127); b[5] = (u8)(d2 & 127); n = 6; break;
+  default: return;
+  }
+  ctl_t *k = NULL, *old = &m.ctl[0];
+  for (int i = 0; i < CTLN && (!k || !k->left); i++) { ctl_t *x = &m.ctl[i];
+    if (x->left && x->b[0] == b[0] && (one || !memcmp(x->b + 1, b + 1, n == 6 ? 4 : 1))) k = x; else if (!x->left && !k) k = x;
+    if ((i32)(x->ord - old->ord) < 0) old = x; }
+  if (!k) k = old;                         // full: the oldest gives way
+  if (!k->left || before(m.now, k->at)) { k->at = m.now; k->ord = ++m.ctl_ord; } // one that is already waiting keeps its place
+  memcpy(k->b, b, sizeof b); k->n = n; k->left = kind == 0xC0 ? 1 : 2;
+  if (m.ctl_next - m.now > CTL_GAP) m.ctl_next = m.now;
+}
+
 void midi_panic(void) {
   m.qr = m.qw; m.cur_n = m.cur_i = m.status = 0; // a message cut in half is dropped by the bridge
+  memset(m.ctl, 0, sizeof m.ctl);
+  for (int c = 0; c < 16 && m.active; c++) {
+    if (m.bent >> c & 1) push(m.now, 0xE0 | c, 0, 64, true);
+    if (m.pedal >> c & 1) push(m.now, 0xB0 | c, 64, 0, true);
+    if (m.wheel >> c & 1) push(m.now, 0xB0 | c, 1, 0, true); }
+  m.bent = m.pedal = m.wheel = 0;
   for (int p = 0; p < NPART; p++) if (chan(p) >= 0 && m.active) {
     release(p, m.now); push(m.now, 0xB0 | chan(p), 123, 0, true);
     memset(m.again[2][chan(p)], 255, sizeof m.again[2][0]); m.again_ch[2] |= (u16)(1u << chan(p)); // synths that ignore "all notes off": every note off, one by one, when the line is free
@@ -122,7 +155,7 @@ static void start_at(i32 tick, u32 t) {    // tick is on a bar line. From the to
 }
 
 void midi_run(double beat0, double beats_per_frame, int n, bool running) {
-  if (m.active && !--m.active) { m.qr = m.qw; m.rr = m.rw; m.spp = -1; memset(m.held, 0, sizeof m.held); memset(m.again_ch, 0, sizeof m.again_ch); memset(m.again, 0, sizeof m.again); }
+  if (m.active && !--m.active) { m.qr = m.qw; m.rr = m.rw; m.spp = -1; memset(m.held, 0, sizeof m.held); memset(m.again_ch, 0, sizeof m.again_ch); memset(m.again, 0, sizeof m.again); memset(m.ctl, 0, sizeof m.ctl); m.bent = m.pedal = m.wheel = 0; }
   double b = beat0;
   if (!running && beat0 == m.last_beat0) b = m.end; // the master stands still: the clock runs on so that the synth keeps the tempo
   m.last_beat0 = beat0;
@@ -170,6 +203,10 @@ static bool next_msg(u32 t) {
     if ((q->b[0] & 0xF0) == 0x90 && q->b[2] && t - q->t > STALE) continue;
     b = q->b; break;
   }
+  if (!b && !before(t, m.ctl_next)) {      // a controller, the one that has waited longest
+    ctl_t *k = NULL; for (int i = 0; i < CTLN; i++) { ctl_t *x = &m.ctl[i]; if (x->left && !before(t, x->at) && (!k || (i32)(x->ord - k->ord) < 0)) k = x; }
+    if (k) { memcpy(m.cur, k->b, 6); m.cur_n = k->n; m.cur_i = 0; m.cur_low = false; m.ctl_next = t + CTL_GAP; k->left--; k->at = t + REPEAT; k->ord = ++m.ctl_ord; goto status; }
+  }
   if (!b && !m.again_ch[0] && (m.again_ch[1] | m.again_ch[2]) && !before(t, m.again_next)) { // everything moves up one stage
     memcpy(m.again[0], m.again[1], sizeof m.again[0]); memcpy(m.again[1], m.again[2], sizeof m.again[0]); memset(m.again[2], 0, sizeof m.again[0]);
     m.again_ch[0] = m.again_ch[1]; m.again_ch[1] = m.again_ch[2]; m.again_ch[2] = 0; m.again_next = t + REPEAT;
@@ -182,6 +219,8 @@ static bool next_msg(u32 t) {
   }
   if (!b) return false;
   memcpy(m.cur, b, 3); m.cur_n = 3; m.cur_i = 0; m.cur_low = low;
+status:
+  if (m.cur[0] >= 0xF0) { m.status = 0; return true; }
   if (m.cur[0] == m.status && m.rs_left) { m.cur_i = 1; m.rs_left--; } // running status, only inside a burst
   else { m.status = m.cur[0]; m.rs_left = 7; }
   return true;

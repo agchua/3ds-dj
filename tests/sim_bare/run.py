@@ -141,13 +141,13 @@ def sc(name, opt, end, text): S[name] = (opt.split(), end, '\n'.join(x.strip() f
 VARS = '\n'.join('print ' + v for v in ('snd_blocks', 'snd_late', 'snd_drift', 'clk_mul', 'sys_switches'))
 def tap(x, y, ms=250): return f'touch {x} {y}\nwait 90\nrelease\nwait {ms}\n'
 sc('boot', '', 'END', f'wait 1500\nshot a_start\nwait 1500\nshot b_later\nwait 1000\n{VARS}\nend')
-MUSIC = 'wait 3600\n' + tap(80, 220, 700) + tap(60, 12, 1500)            # home page, both decks, list of songs
+MUSIC = 'wait 6000\n' + tap(80, 220, 700) + tap(60, 12, 1500)            # home page, both decks, list of songs
 LOAD = MUSIC + tap(60, 54, 300) + tap(286, 36, 1500) + tap(60, 111, 300) + tap(286, 84, 1500) + tap(67, 226, 500)   # a .djt song on deck A, an MP3 on deck B
 sc('play', 'limit=30000', 'END', LOAD + 'shot a_loaded\n' + tap(25, 188, 3000) + 'shot b_playing\n' + tap(295, 188, 3000) + f'shot c_both\n{VARS}\nend')
 SELF = 'wait 1\ndown SELECT\nwait 2500\nup SELECT\nwait 300\n'
 sc('selftest', '', 'END', SELF + 'shot a_page\ndown A\nwait 1000\nup A\nwait 300\ntap X\nwait 500\nshot b_written\ntap Y\nwait 600\nshot c_mic\ntap Y\nwait 200\npad 1200 -900\ntouch 200 100\nwait 200\nshot d_touch\nrelease\npad 0 0\ntap B\nwait 300\nshot e_3d\ntap B\nwait 200\ntap DOWN\nwait 200\nshot g_clock\ntap START\nwait 2500\nshot f_player\nend')
-sc('poweroff', '', 'POWEROFF', 'wait 3600\nmcu 1\nwait 300\nshot a_menu\ntap B\nwait 300\nshot b_back\nmcu 4\nwait 300\ntap X\nwait 3000\nend')
-sc('restart', '', 'RESTART', 'wait 3600\nmcu 4\nwait 300\n' + tap(100, 80, 3000) + 'end')
+sc('poweroff', '', 'POWEROFF', 'wait 6000\nmcu 1\nwait 300\nshot a_menu\ntap B\nwait 300\nshot b_back\nmcu 4\nwait 300\ntap X\nwait 3000\nend')
+sc('restart', '', 'RESTART', 'wait 6000\nmcu 4\nwait 300\n' + tap(100, 80, 3000) + 'end')
 sc('nocard', 'card=none', 'END', 'wait 2500\nshot a_note\ntap A\nwait 2500\nshot b_player\nend')
 sc('nofolder', '', 'END', 'wait 2500\nshot a_note\ntap A\nwait 2500\nshot b_player\nend')
 sc('protected', 'wp=1', 'END', LOAD + tap(25, 188, 1500) + 'shot a_playing\nend')
@@ -157,27 +157,27 @@ sc('nomcu', 'mcu=0', 'END', 'wait 2500\nshot a_note\ntap A\nwait 2500\nshot b_pl
 sc('dark', 'screens=0', 'RESTART', 'wait 1500\ntap A\nwait 3000\nend')
 sc('n3ds', 'n3ds=1', 'END', SELF + 'down ZL\nwait 200\nshot a_zl\nup ZL\ndown ZR\nwait 200\nshot b_zr\nup ZR\ntap START\nwait 2500\nshot c_player\nend')
 sc('n3ds804', 'n3ds=1 mul=3 a9late=700', 'END', LOAD + tap(25, 188, 1500) + 'shot a_playing\n' + VARS + '\nend')
-sc('late11', 'a11late=900 posreg=0', 'END', 'wait 4500\nshot a_player\n' + VARS + '\nend')
+sc('late11', 'a11late=900 posreg=0', 'END', 'wait 7000\nshot a_player\n' + VARS + '\nend')
 sc('threed', '', 'END', LOAD + tap(25, 188, 500) + 'slider 200\nwait 1500\nshot a_3d\nslider 0\nwait 700\nshot b_2d\nend')
 sc('threed60', 'three60=1', 'END', LOAD + tap(25, 188, 500) + 'slider 200\nwait 1500\nshot a_3d\nslider 0\nwait 700\nshot b_2d\nend')
-sc('lid', '', 'END', 'wait 3600\nlid 0\nwait 600\nshot a_closed\nlid 1\nwait 600\nshot b_open\njack 1\nwait 500\nend')
+sc('lid', '', 'END', 'wait 6000\nlid 0\nwait 600\nshot a_closed\nlid 1\nwait 600\nshot b_open\njack 1\nwait 500\nend')
 sc('eject', '', 'END', LOAD + tap(25, 188, 500) + 'eject\nwait 2500\nshot a_after\nend')
-sc('crash', 'exc=1', 'RESTART', 'wait 4000\npoke ui_draw E7F000F0\nwait 1800\nshot a_crash\ndown START\nwait 4000\nend')
-sc('crash9', 'exc=1', 'END', 'wait 4000\npoke fat_list E7F000F0\n' + tap(80, 220, 700) + tap(60, 12, 1500) + 'shot a_after\ntap B\nwait 500\nshot b_on\nend')
+sc('crash', 'exc=1', 'RESTART', 'wait 6500\npoke ui_draw E7F000F0\nwait 1800\nshot a_crash\ndown START\nwait 4000\nend')
+sc('crash9', 'exc=1', 'END', 'wait 6500\npoke fat_list E7F000F0\n' + tap(80, 220, 700) + tap(60, 12, 1500) + 'shot a_after\ntap B\nwait 500\nshot b_on\nend')
 
 REC = LOAD + tap(25, 188, 1200) + tap(113, 226, 400) + tap(287, 160, 4000)
 sc('record', 'limit=40000', 'POWEROFF', REC + 'shot a_recording\n' + tap(287, 160, 700) + tap(67, 226, 400) + tap(142, 145, 3500) + f'shot b_done\n{VARS}\nmcu 1\nwait 300\ntap X\nwait 4000\nend')
 sc('recoff', 'limit=40000', 'POWEROFF', REC + 'mcu 1\nwait 300\ntap X\nwait 6000\nend')                    # switched off while a recording runs
 sc('flaky', 'flaky=40', 'END', LOAD + tap(25, 188, 2500) + 'shot a_playing\n' + VARS + '\nend')                 # every 40th data command of the card fails once
 sc('flakyrec', 'flaky=23 limit=40000', 'POWEROFF', S['record'][2].rsplit('end', 1)[0] + 'end')
-sc('slow', 'slow=2', 'END', LOAD.replace('wait 3600', 'wait 7000').replace('wait 1500', 'wait 5000') + tap(25, 188, 2000) + tap(295, 188, 3000) + f'shot a_both\n{VARS}\nend')  # a processor at half the assumed speed
+sc('slow', 'slow=2', 'END', LOAD.replace('wait 6000', 'wait 11000').replace('wait 1500', 'wait 5000') + tap(25, 188, 2000) + tap(295, 188, 3000) + f'shot a_both\n{VARS}\nend')  # a processor at half the assumed speed
 sc('tour', 'limit=40000', 'END', LOAD + tap(25, 188, 300) + tap(20, 226, 300) + tap(40, 155, 500) + 'shot a_visuals\n' + tap(20, 226, 300) + tap(120, 68, 400) + 'touch 40 180\nwait 600\nshot b_synth\nrelease\nwait 200\n' + tap(20, 226, 300) + tap(200, 68, 400) + tap(60, 60, 400) + 'shot c_pads\n' + tap(20, 226, 300) + tap(280, 68, 400) + 'shot d_seq\n' + tap(20, 226, 300) + tap(200, 155, 400) + f'shot e_settings\n{VARS}\nend')
-PLAYING = 'wait 3600\n' + tap(80, 220, 700) + tap(60, 12, 1500) + tap(60, 54, 300) + tap(286, 36, 1500) + tap(67, 226, 400) + tap(25, 188, 200) + tap(20, 226, 300) + tap(40, 155, 300)
+PLAYING = 'wait 6000\n' + tap(80, 220, 700) + tap(60, 12, 1500) + tap(60, 54, 300) + tap(286, 36, 1500) + tap(67, 226, 400) + tap(25, 188, 200) + tap(20, 226, 300) + tap(40, 155, 300)
 def slow_tap(x, y, ms): return f'touch {x} {y}\nwait 170\nrelease\nwait {ms}\n'
 for k in range(5): sc(f'visuals{k + 1}', 'limit=60000', 'END', PLAYING + slow_tap(302, 32, 130) * (2 * k) + slow_tap(100, 28, 100) + ''.join(slow_tap(287, 73, 230) + (f'shot v{i + 1:02d}\n' if i % 2 else '') for i in range(26)) + VARS + '\nend')   # two groups of visuals each; every picture runs for a moment
-sc('cardlate', 'detect=450', 'END', 'wait 4500\nshot a_player\nend')
+sc('cardlate', 'detect=450', 'END', 'wait 7000\nshot a_player\nend')
 sc('must_fail_port', '', 'STOPPED', 'wait 600\npoke port_sd E3A00001\nwait 3000\nend')                           # the simulator must notice these two
-sc('must_fail_cache', '', 'END', 'wait 3000\npoke cache_clean_all E12FFF1E\nwait 400\nend')
+sc('must_fail_cache', '', 'END', 'wait 6500\npoke cache_clean_all E12FFF1E\nwait 400\nend')
 
 def check_selftest(snd, z, out):
     l, r, _ = snd; e = 0

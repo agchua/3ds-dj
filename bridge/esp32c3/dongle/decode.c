@@ -21,10 +21,12 @@ int brx_get(brx_t *d) {
 }
 
 // ------------------------------------------------------------------ bytes to messages: only whole messages reach the synth
+static void mark(uint16_t *m, int c, bool on) { *m = (uint16_t)(on ? *m | 1u << c : *m & ~(1u << c)); }
 static void message(brx_t *d) {
-  uint8_t b[3] = { d->status, d->dat[0], d->dat[1] }; int c = b[0] & 15, k = b[0] >> 4; uint32_t bit = 1u << (b[1] & 31);
+  uint8_t b[7] = { d->status, d->dat[0], d->dat[1], d->dat[2], d->dat[3], d->dat[4], 0xF7 }; int c = b[0] & 15, k = b[0] >> 4; uint32_t bit = 1u << (b[1] & 31);
   if (k == 9 && b[2]) d->held[c][b[1] >> 5] |= bit; else if (k == 9 || k == 8) d->held[c][b[1] >> 5] &= ~bit;
-  put(d, b, 1 + d->need); d->messages++;
+  else if (k == 14) mark(&d->bent, c, b[1] || b[2] != 64); else if (k == 11 && b[1] == 64) mark(&d->pedal, c, b[2]); else if (k == 11 && b[1] == 1) mark(&d->wheel, c, b[2]);
+  put(d, b, b[0] == 0xF0 ? 7 : 1 + d->need); d->messages++; // the F7 of a voice parameter is added here
 }
 static void rt(brx_t *d, uint8_t b) {
   if (b == 0xF8) d->clocks++; else { d->clocks = 0; d->run = b != 0xFC; }
@@ -42,7 +44,7 @@ static void midi_in(brx_t *d, uint8_t b) {
   if (b >= 0xF8) { rt(d, b); return; }
   if (b & 0x80) {
     d->status = b; d->got = 0; int k = b >> 4;
-    d->need = k == 15 ? (b == 0xF2 ? 2 : b == 0xF1 || b == 0xF3 ? 1 : 0) : k == 12 || k == 13 ? 1 : 2;
+    d->need = k == 15 ? (b == 0xF0 ? 5 /*43 10 pp qq vv: one voice parameter*/ : b == 0xF2 ? 2 : b == 0xF1 || b == 0xF3 ? 1 : 0) : k == 12 || k == 13 ? 1 : 2;
     if (!d->need) d->status = 0;
     return;
   }
@@ -57,8 +59,12 @@ static void lost(brx_t *d) {                // cable out: silence every note the
     bool any = false;
     for (int n = 0; n < 128; n++) if (d->held[c][n >> 5] >> (n & 31) & 1) { uint8_t b[3] = { (uint8_t)(0x90 | c), (uint8_t)n, 0 }; put(d, b, 3); any = true; }
     if (any) { uint8_t b[3] = { (uint8_t)(0xB0 | c), 123, 0 }; put(d, b, 3); }
+    if (d->pedal >> c & 1) { uint8_t b[3] = { (uint8_t)(0xB0 | c), 64, 0 }; put(d, b, 3); }
+    if (d->wheel >> c & 1) { uint8_t b[3] = { (uint8_t)(0xB0 | c), 1, 0 }; put(d, b, 3); }
+    if (d->bent >> c & 1) { uint8_t b[3] = { (uint8_t)(0xE0 | c), 0, 64 }; put(d, b, 3); }
     memset(d->held[c], 0, sizeof d->held[c]);
   }
+  d->bent = d->pedal = d->wheel = 0;
   rt(d, 0xFC);
 }
 void brx_time(brx_t *d, uint32_t t) { if (d->carrier && (int32_t)(t - d->t_valid) > (int32_t)LOST) lost(d); }

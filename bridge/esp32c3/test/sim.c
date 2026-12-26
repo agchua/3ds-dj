@@ -27,4 +27,5 @@ unsigned short sim_adc(void) {
   return (unsigned short)(u < 0 ? 0 : u > 4095 ? 4095 : u);
 }
 void sim_note(int part, int note, float vel) { midi_note(part, note, vel, 0); }
+void sim_ext(int ch, int kind, int d1, int d2) { midi_ext(ch, kind, d1, d2); }
 void sim_route(int part, int ch) { midi_route(part, ch); }

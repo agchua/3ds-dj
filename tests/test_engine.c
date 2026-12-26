@@ -61,7 +61,7 @@ void smp_view(eng_view *v) { v->voices = 0; v->pad_full = (u16)vtick; v->param[C
 static bool srun; static double send, sjump; static bool sseen;
 void seq_init(void) { srun = false; } void seq_cmd(int op, int a, int b, f32 f) { (void)a; (void)f; if (op == C_SEQ_RUN) srun = b == 2 ? !srun : b; } void seq_live(int p, int n, f32 v) { (void)p; (void)n; (void)v; notes++; }
 void seq_run(double b, double k, int n) { if (!srun) sseen = false; if (sseen && fab(b - send) > sjump) sjump = fab(b - send); send = b + k * n; sseen = srun; } void seq_view(eng_view *v) { v->seq_run = srun; vtick++; v->swing = (f32)(vtick & 0xFFFFF); }
-void midi_init(void) { } void midi_route(int p, int b) { (void)p; (void)b; midis++; } void midi_run(double b, double k, int n, bool r) { static bool was; (void)b; (void)k; (void)n; midi_runs++; if (r && !was) midi_starts++; was = r; } void midi_panic(void) { offs++; } void midi_render(i16 *l, int n) { for (int i = 0; i < n; i++) l[i * 2 + 1] = 777; }
+void midi_init(void) { } void midi_ext(int c, int k, int a, int b) { (void)c; (void)k; (void)a; (void)b; } void midi_route(int p, int b) { (void)p; (void)b; midis++; } void midi_run(double b, double k, int n, bool r) { static bool was; (void)b; (void)k; (void)n; midi_runs++; if (r && !was) midi_starts++; was = r; } void midi_panic(void) { offs++; } void midi_render(i16 *l, int n) { for (int i = 0; i < n; i++) l[i * 2 + 1] = 777; }
 
 // ------------------------------------------------------------------ loader: tracks from .djt headers in the memory file system, wave made up
 static struct { char path[256]; int wait, open; } L[2]; static int load_ms = 1500, nloads; static char order[32][256]; static u32 init_bytes; static u32 seq_no, t_loader, t_viz, t_eng, t_ui;

@@ -1,12 +1,12 @@
-"""In-line 3DS -> MIDI dongle case for an ESP32-C3 SuperMini.  All sizes in mm.
+"""In-line 3DS -> MIDI dongle and FM-1 mixer case for an ESP32-C3 SuperMini.  All sizes in mm.
   python dongle_case.py                build: STEP + STL of body and lid, assembly STEP
   python dongle_case.py --check1       fit: solids, files, interference, plugs      (run after a build)
   python dongle_case.py --check2       walls, overhangs, screws, tab
   python dongle_case.py --check3       assembly order
   python dongle_case.py --draw         the pictures (small numpy painter, one process, no GPU)
 Print: PETG or PLA, 0.2 mm layers, 0.4 nozzle, no supports, both parts as exported (the lid lies on its outer face); light colour for the lid.
-Frame: x = 0 is the 3DS end, x = L the output end, USB-C looks to -y, z = 0 is the underside.
-Assembly order: wires on the jacks -> jacks in from above, long lug up (the lid ribs hold it), nuts on -> board down into its slot -> lid hook in, lid down -> two screws from below."""
+Frame: x = 0 is the input end (3DS and FM-1 audio), x = L the output end (MIDI and AUDIO), USB-C looks to -y, z = 0 is the underside.
+Assembly order: wires on the jacks -> jacks in from above, long lug up (the lid ribs hold it), nuts on -> board down into its slot -> lid hook in, lid down -> one screw from below."""
 import copy, os, sys
 from math import cos, radians, sin, sqrt
 import numpy as np
@@ -36,12 +36,13 @@ WALL, END, FLOOR, ROOF = 2.0, 1.8, 1.8, 1.8
 CLR = 0.25                                  # board to case, each side
 CHAMFER, SOFT = 2.0, 3.5                    # 45 degree lower edge (prints without support) and the radius that softens it
 CHAMFER_T, SOFT_T = 1.3, 2.4                # the same for the upper edge; smaller, so the rim of the lid stays blunt
-R_IN, R_OUT = 9.5, 6.0                      # plan corner radii at the 3DS end / at the output end
+R_IN, R_OUT = 6.0, 6.0                      # plan corner radii at the input end / at the output end
 COLLAR_R, COLLAR = 4.4, 0.4                 # flat rings the jack nuts sit on
 JACK_PITCH, HOLE_D, LUG_ROOM = 12.0, 6.3, 6.0   # LUG_ROOM = jack body to board; the long lug lies above the board edge
+BAY = 17.0                                  # input jack bodies to board: lugs, screw, ten resistors and the capacitor
 UNDER = 2.0                                 # room under the board for wires and joints
-SCREW_X, SCREW_Y = 6.2, 7.4                 # 2 x M2 x 10 countersunk, from below
-SCREW_L, HEAD_D, THRU_D, PILOT_D, POST_R, POST_Z, BOSS_R = 10.0, 4.0, 2.3, 1.6, 2.4, 5.4, 2.2
+SCREW_X, SCREW_Y = 16.8, 0.0                # M2 x 10 countersunk, from below, between the lugs of the input jacks; the hook holds the other end
+SCREW_L, HEAD_D, THRU_D, PILOT_D, POST_R, POST_Z, BOSS_R = 10.0, 4.0, 2.3, 1.6, 2.4, 3.3, 2.2
 TAB_W, TAB_T, TAB_CUT, TAB_ROOT, TAB_TIP, NUB_GAP = 5.4, 1.0, 0.6, 8.5, 3.0, 0.3
 EYE_H = 4.2                                 # lanyard eye, thickness
 SKIN, WIN_D = 0.6, 2.6                      # thin spot over the LED
@@ -55,20 +56,22 @@ JZ = FLOOR + .4 + JACK_D / 2                # jack axis
 SEAM = JZ + JACK_D / 2 + .4                 # body / lid parting plane = inner face of the roof
 H = SEAM + ROOF
 BODY_IN = JACK_TOTAL - THREAD_L             # jack body behind the wall
-XB = END + BODY_IN + LUG_ROOM                 # board from XB to XB + PCB_W
+XB = END + BODY_IN + BAY                 # board from XB to XB + PCB_W
 L = XB + PCB_W + LUG_ROOM + BODY_IN + END
 IW = PCB_L + 2 * CLR; W = IW + 2 * WALL
 YB = -IW / 2 + CLR                          # USB edge of the board
 ZB, ZT = FLOOR + UNDER, FLOOR + UNDER + PCB_T
 XU = XB + PCB_W / 2                         # USB centre
 ZU = ZT + USB_H / 2
+EYE = (24.0, W / 2 + 1.55)
 RECESS_Y = YB - USB_OUT                     # recess floor = mouth of the socket
 BOOT = (XB + BOOT_V, YB + BOOT_U); LED = (XB + LED_V, YB + LED_U); RST = (XB + RST_V, YB + RST_U); PWR = (XB + PWR_V, YB + PWR_U)
-JACKS = [("3DS IN", 0, 0., -1), ("MIDI", L, JACK_PITCH / 2, 1), ("AUDIO", L, -JACK_PITCH / 2, 1)]
+JACKS = [("3DS IN", 0, JACK_PITCH / 2, -1), ("FM-1 IN", 0, -JACK_PITCH / 2, -1), ("MIDI", L, JACK_PITCH / 2, 1), ("AUDIO", L, -JACK_PITCH / 2, 1)]
 
 
 def box(x0, x1, y0, y1, z0, z1): return Pos((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2) * Box(x1 - x0, y1 - y0, z1 - z0)
 def cyl(x, y, z0, z1, r, r2=None): return Pos(x, y, (z0 + z1) / 2) * (Cylinder(r, z1 - z0) if r2 is None else Cone(r, r2, z1 - z0))
+def ycyl(x, y0, y1, z, r): return Pos(x, (y0 + y1) / 2, z) * Rot(90, 0, 0) * Cylinder(r, y1 - y0)
 def xcyl(x0, x1, y, z, r): return Pos((x0 + x1) / 2, y, z) * Rot(0, 90, 0) * Cylinder(r, x1 - x0)
 
 
@@ -90,9 +93,9 @@ def shell():
 
 
 def collars():
-    c = xcyl(-COLLAR, 3, 0, JZ, COLLAR_R)
-    p = JACK_PITCH / 2
-    c = c + xcyl(L - 3, L + COLLAR, p, JZ, COLLAR_R) + xcyl(L - 3, L + COLLAR, -p, JZ, COLLAR_R) + box(L - 3, L + COLLAR, -p, p, JZ - COLLAR_R, JZ + COLLAR_R)
+    p = JACK_PITCH / 2; c = None
+    for a, b in ((-COLLAR, 3), (L - 3, L + COLLAR)):
+        for q in (xcyl(a, b, p, JZ, COLLAR_R), xcyl(a, b, -p, JZ, COLLAR_R), box(a, b, -p, p, JZ - COLLAR_R, JZ + COLLAR_R)): c = q if c is None else c + q
     z = JZ - COLLAR_R + 1.2                                   # lower side bevelled at 45 degrees: no ledge in the air while printing
     for x, d in ((-COLLAR, -1), (L + COLLAR, 1)): c -= Pos(0, W, 0) * extrude(Plane.XZ * make_face(Polyline((x, z), (x - d * 4, z - 4), (x + d, z - 4), (x + d, z), close=True)), 2 * W)
     return c
@@ -116,29 +119,27 @@ def make_body():
     room = Pos(0, 0, FLOOR) * room
     room = chamfer(room.faces().sort_by(Axis.Z)[0].edges(), 1.0)
     b = s - room + (collars() - box(END, L - END, -W, W, -1, H + 1) - box(-9, L + 9, -W, W, SEAM, H + 9))
-    for x, y in ((SCREW_X, SCREW_Y), (SCREW_X, -SCREW_Y)): b += cyl(x, y, 1, POST_Z, POST_R)
+    b += cyl(SCREW_X, SCREW_Y, 1, POST_Z, POST_R)
     xl, xr, ya = XB - CLR, XB + PCB_W + CLR, YB + PCB_L
     for x0, x1, u0, u1 in ((xl - 1.6, xl, xl - 1.6, XB + 1.5), (xr, xr + 1.6, XB + PCB_W - 1.5, xr + 1.6)):      # corner seats at the antenna end
         b += box(u0, u1, ya - 2.0, IW / 2 + .5, 1, ZB) + box(x0, x1, ya - 1.1, IW / 2 + .5, 1, ZT + .8)
     b += box(XU - 2.5, XU + 2.5, -IW / 2 - .5, YB + 4.5, 1, ZB)                                                 # seat under the USB socket
-    # lanyard eye in the free corner
-    k = R_IN * (1 - 1 / sqrt(2)); ex, ey = k - 1.55, W / 2 - k + 1.55
-    ring = cyl(ex, ey, 0, EYE_H, 3.6) + Pos(ex, ey, EYE_H / 2) * Rot(0, 0, -45) * Pos(2.3, 0, 0) * Box(4.6, 7.2, EYE_H)
+    # lanyard eye on the long side opposite the USB socket
+    ex, ey = EYE
+    ring = cyl(ex, ey, 0, EYE_H, 3.6) + box(ex - 3.6, ex + 3.6, W / 2 - 1.5, ey, 0, EYE_H)
     ring = chamfer(ring.faces().filter_by(Plane.XY).edges(), .6)
     b += ring - extrude(outline(WALL), H)
     b -= chamfer_hole(ex, ey, 1.55, EYE_H)
     # holes, and round pockets for the jack bodies
     for n, xe, y, d in JACKS: b -= xcyl(*sorted((xe - d * END, xe - d * (END + BODY_IN + .5))), y, JZ, JACK_D / 2 + .2)
-    b -= xcyl(-3, END + .5, 0, JZ, HOLE_D / 2)
-    for s_ in (1, -1): b -= xcyl(L - END - .5, L + 3, s_ * JACK_PITCH / 2, JZ, HOLE_D / 2)
-    for s_ in (1, -1):
-        b -= cyl(SCREW_X, s_ * SCREW_Y, -1, 9, THRU_D / 2) + cyl(SCREW_X, s_ * SCREW_Y, 0, HEAD_D / 2 - THRU_D / 2 + .25, HEAD_D / 2 + .25, THRU_D / 2)
+    for s_ in (1, -1): b -= xcyl(L - END - .5, L + 3, s_ * JACK_PITCH / 2, JZ, HOLE_D / 2) + xcyl(-3, END + .5, s_ * JACK_PITCH / 2, JZ, HOLE_D / 2)
+    b -= cyl(SCREW_X, SCREW_Y, -1, 9, THRU_D / 2) + cyl(SCREW_X, SCREW_Y, 0, HEAD_D / 2 - THRU_D / 2 + .25, HEAD_D / 2 + .25, THRU_D / 2)
     b -= usb_recess() + box(XU - USB_W / 2 - .2, XU + USB_W / 2 + .2, -W, YB + .01, ZT - .15, H + 1)
     b -= hook(.2)
-    for x0 in (10.5, L - 17.5):                               # side grips
+    for x0 in (7.5, L - 17.5):                               # side grips
         for i in range(5):
             for s_ in (1, -1): b -= Pos(x0 + 1.8 * i, s_ * (W / 2 + .25), 6.2) * Rot(0, 0, 45) * Box(.92, .92, 6.4)
-    b -= text_below("3DS-DJ", L / 2 + 3, 3.4, 6.5) + text_below("L MUSIC   R MIDI", L / 2 + 3, -4.4, 3.2)
+    b -= text_below("3DS-DJ", L / 2 + 9, 3.4, 6.5) + text_below("L MUSIC   R MIDI", L / 2 + 9, -4.4, 3.2)
     return finish(b & box(-20, L + 20, -40, 40, -1, SEAM), "dongle_body")
 
 
@@ -153,10 +154,10 @@ def usb_recess():
 
 def make_lid():
     s = shell() & box(-20, L + 20, -40, 40, SEAM, H + 1)
-    for s_ in (1, -1): s += cyl(SCREW_X, s_ * SCREW_Y, POST_Z + .1, SEAM + .5, BOSS_R)
+    s += cyl(SCREW_X, SCREW_Y, POST_Z + .1, SEAM + .5, BOSS_R)
     s += hook()
     # guide lips along the sides
-    for x0, x1 in ((10.5, 17.0), (L - 17.5, L - 8)):
+    for x0, x1 in ((7.5, 17.0), (L - 17.5, L - 8)):
         for s_ in (1, -1):
             a, b = sorted((s_ * (IW / 2 - .15), s_ * (IW / 2 - 1.35))); s += box(x0, x1, a, b, SEAM - 1.2, SEAM + .5)
     # tongue closes the slot over the USB socket and holds it down
@@ -180,9 +181,9 @@ def make_lid():
     s -= u - fillet(box(x0, x1, y0, TAB_ROOT + 1, -1, H + 2).edges().filter_by(Axis.Z).sort_by(Axis.Y)[:2], 2.0)
     s += cyl(x, y, ZT + BTN_H + NUB_GAP, H - TAB_T + .1, 1.2, 1.5)
     s -= cyl(x, y, H - .3, H + 1, 1.5)
-    for s_ in (1, -1): s -= cyl(SCREW_X, s_ * SCREW_Y, 0, SCREW_L + .9, PILOT_D / 2)
+    s -= cyl(SCREW_X, SCREW_Y, 0, SCREW_L + .9, PILOT_D / 2)
     # labels
-    s -= text("3DS IN", 11.4, 0) + text("MIDI", L - 10.9, JACK_PITCH / 2 - .4) + text("AUDIO", L - 10.9, -JACK_PITCH / 2 + .4) + text("USB", XU, -8.35, 3.4) + text("BT", BOOT[0], 3.6, 3.2, TEXT_B)
+    s -= text("3DS IN", 13.0, JACK_PITCH / 2 - .4) + text("FM-1 IN", 13.0, -JACK_PITCH / 2 + .4) + text("MIDI", L - 10.9, JACK_PITCH / 2 - .4) + text("AUDIO", L - 10.9, -JACK_PITCH / 2 + .4) + text("USB", XU, -8.35, 3.4) + text("BT", BOOT[0], 3.6, 3.2, TEXT_B)
     s -= Pos(0, 0, H - LINE_T) * (extrude(outline(LINE_IN), 1) - extrude(outline(LINE_IN + LINE_W), 1))
     return finish(s, "dongle_lid")
 
@@ -229,17 +230,16 @@ def make_parts():
     out.append(lab(box(XU - 3.5, XU + 3.5, YB + PCB_L - 2.3, YB + PCB_L - .3, ZT, ZT + 1), "antenna", "#b4372f"))
     for i in range(8):                                        # solder joints with cut wire ends
         for v in (PIN_EDGE, PCB_W - PIN_EDGE): out.append(lab(cyl(XB + v, YB + PIN_FIRST + i * PIN_PITCH, ZB - 1.0, ZT + 1.0, .85) - box(0, L, -30, 30, ZB, ZT), "joint", "#b8bcc2"))
-    for k, (x, y, z) in enumerate(RES): out.append(lab(xcyl(x - 3.15, x + 3.15, y, z, 1.2) + xcyl(x - 4.4, x + 4.4, y, z, .3), f"resistor {k + 1}", "#d9b98a"))
+    for k, (x, y, z) in enumerate(RES): out.append(lab(ycyl(x, y - 3.15, y + 3.15, z, 1.2) + ycyl(x, y - 4.4, y + 4.4, z, .3), f"resistor {k + 1}", "#d9b98a"))
     out.append(lab(fillet(box(*CAP).edges().filter_by(Axis.Y), 1.2), "capacitor 100 nF", "#c98a2b"))
-    for s_ in (1, -1):
-        out.append(lab(cyl(SCREW_X, s_ * SCREW_Y, .15, 1.15, 1.9, 1.0) + cyl(SCREW_X, s_ * SCREW_Y, 1.1, .15 + SCREW_L, 1.0), "screw M2 x 10", "#aeb3ba"))
+    out.append(lab(cyl(SCREW_X, SCREW_Y, .15, 1.15, 1.9, 1.0) + cyl(SCREW_X, SCREW_Y, 1.1, .15 + SCREW_L, 1.0), "screw M2 x 10", "#aeb3ba"))
     return out
 
 
-# 1 k, 2 x 10 k, 10 ohm, 2 x 68 ohm (side by side = 33 ohm 0.5 W), all 0.25 W: body 6.3 x 2.4; ceramic 100 nF
-RES = [(13.3, 6.1, 3.7), (13.3, 9.0, 3.7), (13.3, 9.6, 6.9), (13.3, -6.1, 3.7), (13.3, -9.0, 3.7), (13.3, -9.6, 6.9)]
-HALF_W = 9.4                                 # y of the 1/2 W alternative
-CAP = (10.8, 15.8, -7.9, -4.7, 5.2, 10.0)
+# across the bay, in two layers: 4 x 47 ohm (mixer), 1 k, 2 x 10 k, 10 ohm, 2 x 68 ohm (one above the other = 33 ohm 0.5 W), all 0.25 W: body 6.3 x 2.4; ceramic 100 nF
+RX = [21.9, 24.8, 27.7]
+RES = [(RX[0], 5.1, 3.5), (RX[0], 5.1, 6.3), (RX[0], -5.1, 3.5), (RX[0], -5.1, 6.3), (RX[1], -5.1, 3.5), (RX[1], -5.1, 6.3), (RX[1], 5.1, 3.5), (RX[1], 5.1, 6.3), (RX[2], 5.1, 3.5), (RX[2], 5.1, 6.3)]
+CAP = (26.3, 29.5, -9.0, -4.0, 2.6, 7.4)
 
 
 def wire_space():
@@ -247,7 +247,7 @@ def wire_space():
     return [lab(box(XB + 2.6, XB + PCB_W - 2.6, YB + 6.2, YB + PCB_L - 2.4, FLOOR + .1, ZB - .1), "wire space under the board", "#8fd3a8"),
             lab(box(XB + PCB_W + .3, XB + PCB_W + LUG_ROOM - .3, -9, 9, FLOOR + .1, JZ - 1.5), "wire space under the output lugs", "#8fd3a8"),
             lab(box(XB + PCB_W + .3, XB + PCB_W + LUG_ROOM - .3, -2.7, 2.7, JZ - 1.4, SEAM - .2), "wire space between the output lugs", "#8fd3a8"),
-            lab(box(END + BODY_IN + LUG_SHORT + .3, XB - .3, -9, 9, JZ - 1, JZ + 1.8), "wire space input lugs to board", "#8fd3a8")]
+            lab(box(END + BODY_IN + LUG_LONG + .3, XB - .3, -9, 9, 7.8, SEAM - .2), "wire space input lugs to board", "#8fd3a8")]
 
 
 # ---------------- checks (every number is measured on the finished solids)
@@ -295,7 +295,7 @@ def check(body, lid, parts, wires, part):
         if p.label == "joint" and a + b < 1e-3: continue
         ok(a < 1e-3 and (b < 1e-3 or screw), f"{p.label}: body {a:.3f} gap {body.distance_to(p):.2f}; lid {b:.3f} gap {lid.distance_to(p):.2f}" + (" (thread bite)" if screw else ""))
     j = [p for p in parts if p.label == "joint"]; print(f"     joints: smallest gap to body {min(body.distance_to(p) for p in j):.2f}, to lid {min(lid.distance_to(p) for p in j):.2f}")
-    hw = xcyl(8.9, 17.9, -HALF_W, 3.8, 1.6); v = common(hw, body) + common(hw, lid) + sum(common(hw, p) for p in parts if not p.label.startswith(("resistor 4", "resistor 5", "capacitor"))); ok(v < 1e-3, f"one 1/2 W resistor 9 x 3.2 instead of the two 68 ohm: cut {v:.3f} mm3, gap to body {body.distance_to(hw):.2f}, to the jack {min(p.distance_to(hw) for p in parts if p.label.startswith('jack')):.2f}, to the lid {lid.distance_to(hw):.2f}")
+    hw = ycyl(RX[2], .1, 9.1, 4.5, 1.6); v = common(hw, body) + common(hw, lid) + sum(common(hw, p) for p in parts if not p.label.startswith(("resistor 9", "resistor 10"))); ok(v < 1e-3, f"one 1/2 W resistor 9 x 3.2 instead of the two 68 ohm: cut {v:.3f} mm3, gap to body {body.distance_to(hw):.2f}, to the next part {min(p.distance_to(hw) for p in parts if not p.label.startswith(('resistor 9', 'resistor 10'))):.2f}, to the lid {lid.distance_to(hw):.2f}")
     n = 0
     for i, p in enumerate(parts):
         for q in parts[i + 1:]:
@@ -306,11 +306,10 @@ def check(body, lid, parts, wires, part):
     print("-- plugs from outside")
     pl = box(XU - PLUG_W / 2, XU + PLUG_W / 2, -40, RECESS_Y - .05, ZU - PLUG_H / 2, ZU + PLUG_H / 2)
     ok(common(pl, body) + common(pl, lid) < 1e-3, f"USB overmould {PLUG_W} x {PLUG_H}: side play 0.45, upper/lower play 0.30, socket mouth {abs(RECESS_Y - (-W / 2)):.2f} below the outside, level with the recess floor")
-    r = JACK_PITCH / 2 - .25; pg = [xcyl(L + COLLAR + NUT_T + .1, L + 30, s * JACK_PITCH / 2, JZ, r) for s in (1, -1)]
+    r = JACK_PITCH / 2 - .25; pg = [xcyl(-30, -COLLAR - NUT_T - .1, s * JACK_PITCH / 2, JZ, r) for s in (1, -1)] + [xcyl(L + COLLAR + NUT_T + .1, L + 30, s * JACK_PITCH / 2, JZ, r) for s in (1, -1)]; ok(sum(common(p, body) for p in pg) < 1e-3, "3.5 mm plugs at both ends clear the case")
     print(f"     two 3.5 mm plugs side by side: up to {2 * r:.1f} mm diameter each; gap between the nuts {JACK_PITCH - NUT_OD:.2f}; thread stands {THREAD_L - END - COLLAR - NUT_T:.2f} mm out of the nut")
     for n, xe, y, d in JACKS:                                 # turning the jack about its axis must be stopped by the lid
         lg = [p for p in parts if p.label == "jack PJ-392 lugs " + n][0]; k = next((k for k in range(1, 40) if common(Pos(0, y, JZ) * Rot(k, 0, 0) * Pos(0, -y, -JZ) * lg, lid) > 1e-3), 99); ok(k <= 15, f"jack {n}: lid ribs stop it after about {k} degrees of turning")
-    ln = min(body.distance_to(xcyl(-30, -COLLAR - .1, 0, JZ, 6)), 99); print(f"     12 mm plug at 3DS IN to lanyard eye: {ln:.2f}")
     return done(bad)
 
 
@@ -330,11 +329,11 @@ def check2(body, lid, parts, ok, end):
         groups = {}
         for (x, y, z), g_ in zip(c, ar): kk = (int(round(x / 6) * 6), int(round(y / 6) * 6), float(round(z, 1))); groups[kk] = groups.get(kk, 0) + g_
         print(f"     {s.label}: {ar.sum():.1f} mm2 steeper than 45 degrees off the bed;", "; ".join(f"{a:.1f} near {k_}" for k_, a in sorted(groups.items(), key=lambda t: -t[1])[:8]))
-    k = R_IN * (1 - 1 / sqrt(2)); e = box(-9, 9, -.02, .02, -1, 9); cut = Pos(k - .1, W / 2 - k + .1, 0) * Rot(0, 0, 45) * e & body      # section where the eye meets the wall
-    print(f"     lanyard eye: joined to the wall over {cut.volume / .04:.1f} mm2 (section just outside the corner), ring wall {3.6 - 1.55:.2f} x {EYE_H}")
+    cut = box(EYE[0] - 9, EYE[0] + 9, W / 2 + .08, W / 2 + .12, -1, 9) & body                                                             # section where the eye meets the wall
+    print(f"     lanyard eye: joined to the wall over {cut.volume / .04:.1f} mm2 (section just outside the wall), ring wall {3.6 - 1.55:.2f} x {EYE_H}")
     print("-- screws, hook, tab")
     tip = .15 + SCREW_L
-    ok(tip - POST_Z > 3.5 and H - (SCREW_L + .9) >= 1.2, f"2 x M2 x {SCREW_L:.0f} countersunk: {tip - POST_Z - .1:.2f} mm in the lid boss, pilot {PILOT_D}, boss wall {BOSS_R - PILOT_D / 2:.2f}, {SCREW_L + .9 - tip:.2f} free below the tip, {H - SCREW_L - .9:.2f} roof left")
+    ok(tip - POST_Z > 3.5 and H - (SCREW_L + .9) >= 1.2, f"M2 x {SCREW_L:.0f} countersunk: {tip - POST_Z - .1:.2f} mm in the lid boss, pilot {PILOT_D}, boss wall {BOSS_R - PILOT_D / 2:.2f}, {SCREW_L + .9 - tip:.2f} free below the tip, {H - SCREW_L - .9:.2f} roof left")
     for z in (.2, .4, .6): 
         if common(copy.copy(lid).moved(Location((0, 0, z))), body) > 1e-3: break
     lift = z; vb = common(Pos(0, 0, .8) * lid & box(L - 8, L + 2, -5, 5, 0, H), body); ok(vb > .3, f"hook: catches after {lift:.1f} mm of lift, overlap at 0.8 mm lift {vb:.2f} mm3, reach {.8 + .2:.1f} mm x 5.2 mm wide, pocket leaves {COLLAR + END - 1.0:.2f} mm wall")
@@ -411,7 +410,7 @@ def draw(body, lid, parts):
     paint([(T(m, below), c) for m, c in out], (.10, -.45, 1.0), "dongle_underside", 1300)
     flip = np.array([[1, 0, 0, 0], [0, -1, 0, 36], [0, 0, -1, H], [0, 0, 0, 1.]]); ins = []                   # lid turned over, behind the body
     for m, p in pm:
-        dx = (-7 if "3DS" in p.label else 7) if p.label.startswith("nut") else 0; m = m.copy()
+        dx = (-7 if p.label.endswith(" IN") else 7) if p.label.startswith("nut") else 0; m = m.copy()
         m.apply_translation((dx, 0, -13 if p.label.startswith("screw") else 0)); ins.append((m, p.hexc))
     paint([(mb, c1), (T(ml, flip), c2)] + ins, (.22, -.62, 1.0), "dongle_open", 1700)
 

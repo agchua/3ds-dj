@@ -39,6 +39,7 @@ X(add) int d_add(u32 off, u32 n, int first) { static int fd; char *p = addp; if 
 X(key) void d_key(u32 held, int cx, int cy, int touch, int tx, int ty) { in.held = held; in.cx = (i16)cx; in.cy = (i16)cy; in.touch = touch; in.tx = (i16)tx; in.ty = (i16)ty; }
 X(frame) void d_frame(void) { in.us = hal_us(); in.slider3d = 0; ui_input(&in); surf_t T = { fbT, 400, 240 }, B = { fbB, 320, 240 }; ui_draw(&B); eng_read(&V); viz_draw(&T, NULL, &V, ui_viz_mode(), 0, fr++, in.us); conv(fbT, 400, rgba[0]); conv(fbB, 320, rgba[1]); }
 X(top) u8 *d_top(void) { return rgba[0]; } X(bottom) u8 *d_bottom(void) { return rgba[1]; }
+X(line) int d_line(void) { static eng_view v; eng_read(&v); return v.outmode == OUT_SYNC || v.outmode == OUT_MIDI; } // the right side carries clicks or data, not music
 X(title) const char *d_title(void) { return viz_title(ui_viz_mode(), NULL, NULL); }
 // ---- film: a 960x540 picture made of both screens or one large visual, with captions (tools/film.mjs)
 static u16 cv[960 * 540]; static u8 rgb[960 * 540 * 3]; static int vmode = -1; static u64 vus = 1000000; static u32 vfr;

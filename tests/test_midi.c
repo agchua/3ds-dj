@@ -84,7 +84,7 @@ static double min_peak(chan_t c, double secs) { // lowest volume without a singl
 // ------------------------------------------------------------------ 2. messages through the public interface
 typedef struct { u8 b[3]; double t; } rec_t;
 static rec_t got[60000]; static int ngot; static double clk[60000]; static int nclk; static struct { u8 b; double t; } sys[512]; static int nsys;
-static u8 ms[3]; static int mn;
+static u8 ms[3]; static int mn; static u8 sx[8]; static int sxn, nvoice; static struct { u8 cc[16][128], prog[16], par[256]; int bend[16], n[16]; double t[4096]; int nt; } X;
 static struct { bool run; i32 pos, from; u8 on[16][128]; int stuck; } Y; // the synth: sequencer position in clocks, sounding notes, note-ons for a note whose note off never came
 static void synth(int b) {
   if (b == 0xF8) { if (Y.run) Y.pos++; } else if (b == 0xFA) { Y.run = true; Y.pos = -1; } else if (b == 0xFB) { Y.run = true; Y.pos = Y.from - 1; } else if (b == 0xFC) Y.run = false;
@@ -95,9 +95,14 @@ static void sink(void *ctx, int b, double t) { (void)ctx;
   if (b >= 0xF8) synth(b);
   if (b == 0xF8) { if (nclk < 60000) clk[nclk++] = t; return; }
   if (b > 0xF8) { if (nsys < 512) { sys[nsys].b = (u8)b; sys[nsys++].t = t; } return; }
+  if (b == 0xF7) { CHECK(sxn == 5 && sx[0] == 0x43 && sx[1] == 0x10, "voice parameter of %d bytes", sxn); X.par[sx[2] << 7 | sx[3]] = sx[4]; X.n[15]++; nvoice++; sxn = 0; return; }
+  if (b == 0xF0) { CHECK(!mn && !sxn, "message cut in half"); sxn = 0; ms[0] = 0xF0; mn = -1; return; }
+  if (mn == -1 && !(b & 128)) { if (sxn < 5) sx[sxn++] = (u8)b; if (sxn == 5) mn = 0; return; }
   if (b & 128) { CHECK(!mn, "message cut in half"); ms[0] = (u8)b; mn = 1; return; }
   CHECK(mn > 0, "data byte without status"); if (mn <= 0) return;
-  ms[mn++] = (u8)b; if (mn == 3) { mn = 0; synth_msg(ms); if (ngot < 60000) { memcpy(got[ngot].b, ms, 3); got[ngot++].t = t; } }
+  ms[mn++] = (u8)b; int k = ms[0] >> 4, ch = ms[0] & 15; if (mn == 2 && k == 12) { mn = 0; X.prog[ch] = ms[1]; X.n[k]++; return; }
+  if (mn == 3 && (k == 11 || k == 14)) { X.n[k]++; if (X.nt < 4096) X.t[X.nt++] = t; if (k == 11) X.cc[ch][ms[1]] = ms[2]; else X.bend[ch] = (ms[1] | ms[2] << 7) - 8192; if (k == 14) { mn = 0; return; } }
+  if (mn == 3) { mn = 0; synth_msg(ms); if (ngot < 60000) { memcpy(got[ngot].b, ms, 3); got[ngot++].t = t; } }
 }
 static sim_t S; static brx_t D; static double beat, bpf; static u32 pos;
 static void begin(chan_t c, u32 seed, double bpm) { midi_init(); sim_init(&S, c, seed); brx_init(&D); ngot = nclk = nsys = mn = 0; memset(&Y, 0, sizeof Y); beat = 0; bpf = bpm / 60 / SR; pos = 0; }
@@ -266,6 +271,20 @@ static void test_analog(void) { // moving the volume slider, music leaking into 
   printf("counter wrap: %u errors, %d messages\n", D.errors, ngot); CHECK(!D.errors, "wrap");
 }
 
+static void test_ext(void) { // controllers of the outside synth: newest value, sent twice, never in the way of notes, back at rest at the end
+  begin(GOOD, 500, 120); memset(&X, 0, sizeof X); nvoice = 0; midi_route(0, 1); midi_ext(1, 0xB0, 72, 5); for (int i = 0; i < 12; i++) block(false, true); CHECK(!X.cc[0][72], "sent although the mode was off");
+  for (int i = 0; i < 24; i++) midi_ext(2, 0xB0, 70 + i, i + 1); midi_ext(1, 0xC0, 100, 0); midi_ext(1, 0xC0, 127, 0); midi_ext(1, 0xF0, 134, 31); midi_ext(1, 0xF0, 0, 99); midi_ext(1, 0xE0, 16383, 0); midi_ext(1, 0xB0, 64, 127); midi_ext(1, 0xB0, 1, 9); midi_ext(1, 0xF0, 156, 1); midi_ext(0, 0xB0, 1, 1); midi_ext(17, 0xB0, 1, 1);
+  int i0 = 0; bool all = false; for (; i0 < 200 && !all; i0++) { block(true, true); all = X.prog[0] == 127 && X.par[134] == 31 && X.par[0] == 99 && X.bend[0] == 8191 && X.cc[0][64] == 127 && X.cc[0][1] == 9; for (int i = 0; i < 24; i++) all &= X.cc[1][70 + i] == i + 1; }
+  printf("30 settings at once: all there after %.0f ms\n", i0 * BLK * 1e3 / SR); CHECK(all, "settings missing"); for (int i = 0; i < 100; i++) block(true, true); CHECK(X.n[12] == 1, "voice number sent %d times", X.n[12]); CHECK(X.n[11] == 53 /* 26 twice, and all notes off at the start */ && X.n[14] == 2 && nvoice == 4, "each twice: %d %d %d", X.n[11], X.n[14], nvoice);
+  // a fader that never stops, with notes
+  double lat = 0, worst = 0; int nn = 0; X.nt = 0; ngot = 0; for (int i = 0; i < 2000; i++) { midi_ext(2, 0xB0, 72, i & 127); midi_ext(1, 0xE0, i * 8 & 16383, 0); double t = (double)pos / SR; int g = ngot; if (i % 8 == 0) midi_note(0, 40 + i / 8 % 40, .5f, 0); block(true, true); if (i % 8 == 0) { for (int k = 0; k < 3; k++) { i++; block(true, true); } for (; g < ngot; g++) if (got[g].b[0] == 0x90 && got[g].b[2]) { double l = got[g].t - t; lat += l; nn++; if (l > worst) worst = l; break; } } if (i % 8 == 4) midi_note(0, -1, 0, 0); }
+  printf("two faders in motion: %d values in %.1f s; notes: %d, delay mean %.1f ms, worst %.1f ms\n", X.nt, 2000. * BLK / SR, nn, lat / nn * 1e3, worst * 1e3); CHECK(nn == 250 && worst < .02 && X.nt > 500, "notes under fader motion"); CHECK(!D.errors, "line errors");
+  midi_note(0, 60, 1, 0); midi_ext(1, 0xB0, 64, 127); for (int i = 0; i < 40; i++) block(true, true); CHECK(X.cc[0][64] == 127 && X.bend[0], "test itself"); midi_panic(); for (int i = 0; i < 40; i++) block(true, true); CHECK(!X.cc[0][64] && !X.bend[0] && !X.cc[0][1] && !replay(), "panic: pedal %d, bend %d, wheel %d", X.cc[0][64], X.bend[0], X.cc[0][1]);
+  midi_ext(1, 0xB0, 64, 127); midi_ext(1, 0xE0, 3, 0); for (int i = 0; i < 40; i++) block(true, true); for (int i = 0; i < 12; i++) block(true, false); CHECK(!X.cc[0][64] && !X.bend[0], "cable out: pedal %d, bend %d", X.cc[0][64], X.bend[0]);
+  int lost = 0; for (int k = 0; k < 40; k++) { begin(GOOD, 520 + (u32)k, 120); memset(&X, 0, sizeof X); for (int i = 0; i < 12; i++) block(true, true); midi_ext(1, 0xB0, 70, 127); S.c.noise = 400; block(true, true); S.c.noise = 2; for (int i = 0; i < 30; i++) block(true, true); lost += X.cc[0][70] != 127; } // a crackle right on it
+  printf("a switch under a crackle: %d of 40 lost\n", lost); CHECK(!lost, "switch lost"); mn = sxn = 0;
+}
+
 int main(int argc, char **argv) {
   bool quick = argc > 1 && !strcmp(argv[1], "quick"); double T = quick ? 4 : 20;
   if (argc > 1 && !strcmp(argv[1], "trouble")) { test_heal(8); test_stuck(6); test_route_crackle(); test_analog(); return fails != 0; }
@@ -288,6 +307,6 @@ int main(int argc, char **argv) {
   // 4. everything else
   test_clock(); test_continue(); test_notes(GOOD, "notes", quick ? 1000 : 8000);
   chan_t c = { .peak = .05, .invert = 1, .lp = 12000, .ppm = -10000, .noise = 2, .hum = 5 }; test_notes(c, "notes, worst channel", quick ? 500 : 3000);
-  test_chord(); test_dropouts(); test_garbage(); test_heal(quick ? 3 : 8); test_stuck(quick ? 2 : 6); test_route_crackle(); test_analog();
+  test_chord(); test_ext(); test_dropouts(); test_garbage(); test_heal(quick ? 3 : 8); test_stuck(quick ? 2 : 6); test_route_crackle(); test_analog();
   printf(fails ? "%d FAILED\n" : "all passed\n", fails); return fails != 0;
 }

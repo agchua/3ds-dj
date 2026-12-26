@@ -13,6 +13,7 @@ Shared rules for every module. Interfaces: `core/dj.h` (frozen) and `core/viz.h`
 ## External synth (added later: engine, mixer, seq, ui and integration must include it)
 - `OUT_MIDI`: the mixer treats it like OUT_SYNC without pulses (left = mono music, right = silent), then the engine calls `midi_render`, which writes the data signal to the right channel. The recording and the visuals still get the plain stereo master.
 - The engine calls `midi_init`, `midi_route` for C_MIDI, `midi_run` once per block next to `seq_run`, `midi_panic` on C_PANIC. Every note that goes to `syn_note` also goes to `midi_note`; when `midi_local(part)` is false the internal voice stays silent.
+- `C_EXT` (page FM-1) calls `midi_ext`: a table of waiting controller values, newest wins, sent in the gaps between notes. The bridge passes them on and adds the F7 of a voice parameter. New settings go to the end of `cfg_t`, so older files still load and older versions can read newer files.
 - UI: output mode "MIDI cable" in Settings with a one-line explanation, and per synth part an "External" choice (off, channel 1-16, external only).
 
 ## Pocket sampler functions (punch.c, listen.c, seq.c, sampler.c)

@@ -16,12 +16,13 @@
 #define WHT RGB(208,216,224)
 #define RED RGB(248,56,48)
 #define DCOL(d) ((d) ? CYA : ORA)
-enum { PG_HOME, PG_DECKS, PG_MIXER, PG_LOOPS, PG_TRICKS, PG_FX, PG_MUSIC, PG_KEYS, PG_XY, PG_SOUND, PG_DRUMS, PG_SAMPLE, PG_SEQ, PG_PUNCH, PG_VIS, PG_APPS, PG_OUT, PG_PREFS, PG_GRID, PG_CLOCK, PG_MIDI, PG_HELP, PG_POWER, PG_CHOP, PG_COUNT };
+enum { PG_HOME, PG_DECKS, PG_MIXER, PG_LOOPS, PG_TRICKS, PG_FX, PG_MUSIC, PG_KEYS, PG_XY, PG_SOUND, PG_DRUMS, PG_SAMPLE, PG_SEQ, PG_PUNCH, PG_VIS, PG_APPS, PG_OUT, PG_PREFS, PG_GRID, PG_CLOCK, PG_MIDI, PG_HELP, PG_POWER, PG_CHOP, PG_FM1, PG_COUNT };
 enum { EV_DOWN = 1, EV_MOVE = 2, EV_TAP = 4 /*released inside*/, EV_HOLD = 8 /*once, after half a second*/, EV_OFF = 16 /*released anywhere*/, EV_ON = 32 /*still held*/ };
 enum { ON = 1, WEAK = 2, BIG = 4, TINT = 8 /*accent coloured text while off*/ };
 enum { IC_PLAY = 1, IC_PAUSE, IC_HOME, IC_DISC, IC_KEYS, IC_PADS, IC_SEQ, IC_EYE, IC_GAME, IC_GEAR, IC_POWER, IC_STAR, IC_REC };
 typedef struct { // saved to SD
   u32 magic; u8 quant, keylock, jump, jog, range, tilt, outmode, vauto, shuffle, favonly, vel, latch, midi[4]; f32 curve, depth; i32 viz; u8 fav[32];
+  u8 fm_ch, fm_fx, fm_old, fm_prog, fm_on, fm_val[6][3], fm_tone[3], fm_play[2]; // outside synth M-VAVE FM-1. New fields only at the end: older files are shorter and leave them as they are
 } cfg_t;
 typedef struct {
   surf_t *s; bool draw; eng_view v; input_t in; cfg_t *g;
@@ -38,6 +39,7 @@ bool toast_bar(int h); // status strip of height h at the top: shows the message
 void play_key(int d); bool speed_held(int d); void auto_dj(void); void rec_key(void); // PLAY; true and a message while SYNC holds the tempo; AUTO DJ and RECORD on or off
 void cues_dirty(int d); void cues_flush(int d); // hot cues or grid changed: write the cue file soon / now
 void tap_tempo(void); void set_master(int a); extern int clock_mode; // clock_mode: last C_MASTER, -1 automatic
+int fm_max(int e, int k); // highest value of setting k of effect e of the FM-1
 void rel_set(int slot, int op, int a, int b, f32 f); void rel_fire(int slot);   // command to send when the touch (slot 0) or button (1 + bit) ends
 f32 pget(int ch, int p); void pset(int ch, int p, f32 v); void cfg_dirty(void);
 void grab(int d, int who /*1 finger, 2 circle pad*/, bool on); // platter held: C_TOUCH goes out for the first and after the last of the two
@@ -63,6 +65,6 @@ static inline u32 hf(u32 h, f32 v) { return hi(h, (u32)(i32)(v * 512)); }
 char *sx_cat(char *end, const char *s); char *sx_time(char *d, i32 sec);
 void home_page(void); void decks_page(void); void mixer_page(void); void loops_page(void); void tricks_page(void); void fx_page(void); void music_page(void);
 void keys_page(void); void xy_page(void); void sound_page(void); void drums_page(void); void sample_page(void); void seq_page(void); void punch_page(void); void chop_page(void);
-void vis_page(void); void apps_page(void); void out_page(void); void prefs_page(void); void grid_page(void); void clock_page(void); void midi_page(void); void help_page(void); void power_page(void);
+void vis_page(void); void apps_page(void); void out_page(void); void prefs_page(void); void grid_page(void); void clock_page(void); void midi_page(void); void fm1_page(void); void help_page(void); void power_page(void);
 void ui_dj_init(void); void ui_list_init(void); void ui_apps_init(void); void ui_vis_tick(void); void deck_zoom(int d, int x, int y, int w, int h); void ui_exit(void); void latch_clear(void);
 f32 ui_depth(void); // 3D depth chosen in the settings, 0..1; multiply with the console's slider

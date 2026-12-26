@@ -5,6 +5,7 @@
 #include "sampler.h"
 #include "seq.h"
 #include "song.h"
+#include "../bridge/decode.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +13,14 @@
 void app_init(void);
 static int fails, passes; static u16 px[320 * 240]; static surf_t S = { px, 320, 240 }; static input_t in = { .us = 1000000 }; static eng_view v; static double owed; static i16 out[BLK * 2]; static f32 peak;
 static void check(bool ok, const char *w, double x) { printf("  %s %s (%.3f)\n", ok ? "ok  " : "FAIL", w, x); if (ok) passes++; else fails++; }
-static void fr(int n) { while (n--) { in.us += 16667; for (owed += 16667e-6 * SR; owed >= BLK; owed -= BLK) { eng_render(out, BLK); for (int i = 0; i < BLK * 2; i++) { f32 a = fabsf((f32)out[i]) / 32768; if (a > peak) peak = a; } } loader_poll(); eng_background(); ui_input(&in); ui_draw(&S); } eng_read(&v); }
+// the synth at the far end of the cable: right channel -> bridge -> MIDI bytes
+static brx_t D; static bool wire; static double wt; static i16 last_r; static struct { u8 m[8], cc[16][128], prog[16], par[256]; int n, bend[16], on[16], bad; } F;
+static void synth(int b) {
+  if (b >= 0xF8) return;
+  if (b & 128 && b != 0xF7) { F.bad += F.n > 1; F.n = 0; } if (F.n == 7) { F.bad++; return; } F.m[F.n++] = (u8)b; int k = F.m[0] >> 4, c = F.m[0] & 15; if (F.n < (k == 15 ? 7 : k == 12 ? 2 : 3)) return; F.n = 0;
+  if (k == 15) { if (b == 0xF7) F.par[F.m[3] << 7 | F.m[4]] = F.m[5]; else F.bad++; } else if (k == 12) F.prog[c] = F.m[1]; else if (k == 11) F.cc[c][F.m[1]] = F.m[2]; else if (k == 14) F.bend[c] = (F.m[1] | F.m[2] << 7) - 8192; else if (k == 9 && F.m[2]) F.on[c]++; }
+static void line(void) { u16 a[256]; int k = 0; for (; wt < BLK; wt += (double)SR / BRX_RATE) { int i = (int)wt; double x = i ? out[i * 2 - 1] : last_r, y = out[i * 2 + 1]; a[k++] = (u16)(2048 + (x + (y - x) * (wt - i)) * .02); if (k == 256) { brx_adc(&D, a, k); k = 0; } } if (k) brx_adc(&D, a, k); wt -= BLK; last_r = out[BLK * 2 - 1]; for (int b; (b = brx_get(&D)) >= 0;) synth(b); }
+static void fr(int n) { while (n--) { in.us += 16667; for (owed += 16667e-6 * SR; owed >= BLK; owed -= BLK) { eng_render(out, BLK); if (wire) line(); for (int i = 0; i < BLK * 2; i++) { f32 a = fabsf((f32)out[i]) / 32768; if (a > peak) peak = a; } } loader_poll(); eng_background(); ui_input(&in); ui_draw(&S); } eng_read(&v); }
 static void key(u32 k) { in.held = k; fr(4); in.held = 0; fr(4); }
 static void with(u32 hold, u32 k) { in.held = hold; fr(2); in.held = hold | k; fr(4); in.held = hold; fr(2); in.held = 0; fr(4); }
 static void tap(int x, int y) { in.touch = true; in.tx = (i16)x; in.ty = (i16)y; fr(4); in.touch = false; fr(5); }
@@ -77,6 +85,14 @@ int main(void) {
   go(PG_SEQ); fr(2); tap(180, 30); tap(60, 160); in.touch = true; in.tx = 20; in.ty = 92; fr(45); in.touch = false; fr(5); check(U.modal != NULL, "holding a step opens it", 0); drag(120, 107, 25, 0); drag(120, 140, 30, 0); drag(120, 173, 40, 0); u32 lk = seq_cell_get(4, 0, 1); check((lk >> 8 & 255) > 64 && (lk >> 16 & 255) > 10 && lk >> 24 > 110, "pitch, start and filter locked", lk); tap(275, 107); check(!(seq_cell_get(4, 0, 1) >> 8 & 255) && seq_cell_get(4, 0, 1) >> 24 > 110, "OWN frees one of them", 0); tap(283, 215); check(!U.modal, "DONE", 0);
   tap(258, 60); tap(262, 78); tap(283, 215); tap(80, 60); fr(200); tap(258, 60); tap(262, 78); check(v.chain_n == 2, "two lines in the chain", v.chain_n); tap(262, 44); fr(5); check(v.chain_on, "CHAIN IS ON", 0); int p0 = v.pattern[4], sw = 0; for (int i = 0; i < 700; i++) { fr(1); if (v.pattern[4] != p0) p0 = v.pattern[4], sw++; } check(sw >= 3, "patterns change by themselves", sw); tap(262, 44); tap(283, 215); tap(230, 30); fr(30); check(!v.seq_run && !v.chain_on, "stopped", 0); eng_cmd(C_CHAIN, CHAIN_CLEAR, 0, 0); eng_cmd(C_SEQ_PAT, 4, 0, 0); fr(3);
   go(PG_MUSIC); fr(3); pick("one"); key(K_Y); ready(0); go(PG_DECKS); fr(2); if (v.d[0].synced) key(K_UP); pset(0, P_SPEED, 1); fr(4); key(K_DOWN); for (int i = 0; i < 9; i++) { in.held = K_L; fr(2); in.held = K_L | K_SELECT; fr(3); in.held = 0; fr(25); } check(fabsf(loader_track(0)->bpm - 120) < 1.5f, "L + SELECT taps the grid (120)", (double)loader_track(0)->bpm); fr(200); check(size_of("sdmc:/music/House/one.wav.cue3") > 0, "and it is saved next to the track", size_of("sdmc:/music/House/one.wav.cue3"));
+  puts("FM-1 page, up to the bytes that reach the synth"); go(PG_FM1); fr(2); tap(100, 34); check(U.page == PG_OUT, "leads to OUTPUT first", U.page); tap(100, 138); brx_init(&D); wire = true; fr(30); check(v.outmode == OUT_MIDI, "MIDI mode", v.outmode); tap(262, 226); check(U.page == PG_FM1, "FM-1 is in the bar below", U.page);
+  tap(177, 34); tap(177, 34); fr(30); check(F.prog[0] == 2, "+ twice: voice A03", F.prog[0]); tap(25, 34); fr(30); check(F.prog[0] == 34, "BANK: B03", F.prog[0]); tap(73, 34); fr(30); check(F.prog[0] == 33, "- : B02", F.prog[0]);
+  tap(100, 70); tap(35, 130); fr(40); check(F.cc[1][70] == 127 && F.cc[1][72] == 107, "filter on, with its settings", F.cc[1][72]); drag(300, 150, -120, 0); fr(40); check(F.cc[1][72] > 40 && F.cc[1][72] < 70, "cutoff follows the finger", F.cc[1][72]); tap(200, 110); fr(40); check(F.cc[1][71] == 1, "band pass", F.cc[1][71]); tap(35, 130); fr(40); check(!F.cc[1][70], "filter off", F.cc[1][70]);
+  tap(140, 70); tap(35, 190); fr(60); check(F.cc[1][76] == 50 && F.cc[1][77] == 30 && F.cc[1][93] == 50, "SEND: all effects", F.cc[1][93]);
+  tap(60, 70); drag(84, 110, 100, 0); fr(40); check(F.par[134] > 8 && F.par[134] < 20, "algorithm as a voice parameter", F.par[134]); tap(20, 70); tap(35, 120); fr(20); check(F.cc[0][64] == 127, "pedal", F.cc[0][64]);
+  in.touch = true; in.tx = 190; in.ty = 105; fr(3); while (in.tx < 250) { in.tx += 5; fr(1); } fr(20); int up = F.bend[0]; in.touch = false; fr(20); check(up > 2000 && !F.bend[0], "bend, and back by itself", up); drag(84, 135, 80, 0); fr(20); check(F.cc[0][1] > 30, "mod wheel", F.cc[0][1]); tap(230, 34); fr(30); check(!F.cc[0][64] && !F.cc[0][1], "SILENCE lets the pedal go", F.cc[0][64]);
+  tap(290, 34); tap(250, 114); check(U.g->midi[1] == 33, "FM part on channel 1, outside only", U.g->midi[1]); tap(250, 74); tap(170, 114); check(U.g->fm_old && U.g->fm_fx == 3, "firmware 15, effects on 3", U.g->fm_fx); tap(290, 34); tap(140, 70); tap(35, 190); fr(60); check(F.cc[2][6] == 50 && F.cc[2][7] == 30, "old numbers on the new channel", F.cc[2][6]);
+  go(PG_KEYS); fr(2); U.part = 1; fr(2); tap(20, 200); fr(20); check(F.on[0] > 0, "KEYS plays the synth", F.on[0]); check(!F.bad && !D.errors, "no broken message", F.bad + (int)D.errors); wire = false; eng_cmd(C_OUTMODE, 0, 0, 0); eng_cmd(C_MIDI, 1, 0, 0); U.part = 0; fr(60);
   go(PG_OUT); fr(2); tap(50, 185); key(K_START); fr(20);
   check(host_files_open == 0, "files left open", host_files_open); printf("%s: %d checks passed, %d failed\n", fails ? "FAILED" : "all passed", passes, fails); return fails != 0;
 }

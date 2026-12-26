@@ -100,6 +100,14 @@ const LESSONS=[
  ['Sync pulse sends clicks to a Volca or Pocket Operator. MIDI is for the small bridge box.',['tap',150,103],['wait',1.4],['tap',150,138],['wait',1.4]],
  ['Never listen to the right side in those two modes, it is loud. Go back to Stereo first.',['tap',150,33],['wait',1.4]],
  ['PANIC ends notes and effects that hang. The decks play on.',['tap',52,185],['wait',1.4]]]},
+{id:'fm1',name:'Play an M-VAVE FM-1',steps:[
+ ['With the dongle on the headphone socket: SETTINGS, then MIDI.',menu(199,155),['wait',.4],['tap',150,138],['wait',.8]],
+ ['FM-1 opens the page for the synth.',['tap',262,226],['wait',.8]],
+ ['LINK has the channels, the same as on the synth. FM PART PLAYS IT lets KEYS and SEQ play it.',['tap',290,34],['wait',1],['tap',250,114],['wait',1.2],['tap',290,34],['wait',.4]],
+ ['Plus and minus choose one of its 128 voices, BANK jumps by 32.',['tap',177,34],['wait',.4],['tap',177,34],['wait',.4],['tap',25,34],['wait',.8]],
+ ['The six effects have a tab each. Switch the filter on and drag Cutoff.',['tap',100,70],['wait',.4],['tap',35,130],['wait',.4],['drag',300,150,150,150,1.4],['drag',150,150,270,150,1.2],['wait',.4]],
+ ['PLAY has pitch bend, which springs back, and the mod wheel.',['tap',20,70],['wait',.3],['drag',190,105,280,105,1.2],['wait',.5],['drag',84,135,220,135,1.2],['wait',.4]],
+ ['SILENCE ends notes that hang. The page shows what was sent last, the synth cannot answer.',['tap',230,34],['wait',1.2]]]},
 {id:'leave',name:'Leave DJ3',setup:[menu(41,68),dj(0)],steps:[
  ['START brings you back to the menu from any page.',['key',K.START],['wait',1]],
  ['Tap POWER.',['tap',278,155],['wait',.8]],
